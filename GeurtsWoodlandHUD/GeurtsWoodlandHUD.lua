@@ -54,7 +54,7 @@ local GROUP_PREVIEW_UPDATE = ADDON .. "GroupAlertPreview"
 local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
-local indicatorLayout = { width = 360, height = 91, inset = 9, statusX = 93 }
+local indicatorLayout = { width = 360, height = 91, inset = 9, statusX = 93, matrixPaddingX = 8, matrixPaddingY = 6 }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
 
@@ -160,7 +160,7 @@ local DEFAULTS = {
     healthSectionWidth = 100,
     showIndicators = true, unlockIndicators = false, repairWarningPercent = 20,
     showInventoryShortcuts = true, showReloadButton = true,
-    showMatrixChat = true,
+    showMatrixChat = true, showMatrixChatFont = true,
     chatSidePadding = 10, chatTopPadding = 12, chatBottomPadding = 10,
     chatOpacity = 90, chatFadeAmount = 65,
     scale = 100, playerWidth = 100, playerHeight = 100, groupWidth = 100, groupHeight = 100, opacity = 100,
@@ -203,7 +203,12 @@ local matrix = {
     panelTexture = "/" .. ADDON .. "/MatrixPanel.dds",
     fonts = {}, captions = {}, decorations = {}, resourceTitles = {},
     frames = {},
-    chat = { originalAlpha = {} },
+    compass = {
+        active = false, originalAlpha = {},
+        halfSpan = 54, step = 5, headingWidth = 100, tickLabelWidth = 34,
+        directions = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"},
+    },
+    chat = { originalAlpha = {}, originalInheritance = {}, buffers = {}, labelFonts = {} },
     resourcePaddingX = 18, resourcePaddingY = 8,
     skillPaddingX = 18, skillPaddingY = 12,
 }
@@ -468,16 +473,142 @@ function matrix.UpdateChatPadding(container)
         math.max(rightInset, sides), math.max(bottomInset, bottom))
 end
 
-function matrix.UpdateChatOpacity()
+function matrix.UpdateChatOpacity(container)
     local chat = matrix.chat
     local maximum = settings.chatOpacity / 100
-    local minimum = maximum * (1 - settings.chatFadeAmount / 100)
-    if chat.minimumAlpha == minimum and chat.maximumAlpha == maximum then return end
-    chat.minimumAlpha, chat.maximumAlpha = minimum, maximum
+    local visibleFraction = math.max(0.22, 1 - settings.chatFadeAmount / 100)
+    local minimum = maximum * visibleFraction
+    if chat.minimumAlpha == minimum and chat.maximumAlpha == maximum and chat.contentAlpha == visibleFraction then return end
+    chat.minimumAlpha, chat.maximumAlpha, chat.contentAlpha = minimum, maximum, visibleFraction
     for _, animation in ipairs(chat.animations) do
         animation:Stop()
         animation:SetMinMaxAlpha(minimum, maximum)
         animation:GetControl():SetAlpha(chat.focused and maximum or minimum)
+    end
+    container.fadeAnim = container.fadeAnim or ZO_AlphaAnimation:New(container.control)
+    container.fadeAnim:Stop()
+    container.fadeAnim:SetMinMaxAlpha(visibleFraction, 1)
+    container.control:SetAlpha(chat.focused and 1 or visibleFraction)
+end
+
+function matrix.PlayChatFade(container, focused, delay)
+    local chat = matrix.chat
+    chat.focused = focused
+    local method = focused and "FadeIn" or "FadeOut"
+    container.fadeAnim:SetMinMaxAlpha(chat.contentAlpha, 1)
+    container.fadeAnim[method](container.fadeAnim, delay, 350)
+    for _, animation in ipairs(chat.animations) do animation[method](animation, delay, 350) end
+end
+
+function matrix.MakeChatPartInheritAlpha(control, latestNativeValue)
+    if not control or not control.GetInheritsAlpha or not control.SetInheritAlpha then return end
+    local original = matrix.chat.originalInheritance
+    if latestNativeValue or original[control] == nil then original[control] = control:GetInheritsAlpha() end
+    control:SetInheritAlpha(true)
+end
+
+function matrix.KeepChatInputVisible(entry)
+    if entry.fadeAnim then entry.fadeAnim:Stop() end
+    entry:GetControl():SetAlpha(1)
+end
+
+function matrix.RestoreChatBuffer(system, container, buffer, state)
+    buffer:SetLineFade(state.fadeBegin, state.fadeDuration)
+    buffer:SetLinesInheritAlpha(system.platformSettings.linesInheritAlpha)
+    if state.fontSize then buffer:SetFont(container:GetChatFontFormatString(state.fontSize)) end
+end
+
+function matrix.UpdateChatText(system, container, forceFont)
+    local chat = matrix.chat
+    local fontEnabled = settings.showMatrixChatFont
+    local chatSize = system:GetFontSizeFromSetting()
+    local shownBuffers, shownLabels = {}, {}
+    local function StyleLabel(label)
+        if not label or not fontEnabled then return end
+        shownLabels[label] = true
+        if chat.labelFonts[label] then return end
+        local size = label:GetFontSize()
+        if size > 0 then
+            chat.labelFonts[label] = label:GetFont()
+            label:SetFont(string.format(matrix.font, size))
+            chat.tabLayoutDirty = true
+        end
+    end
+
+    for _, window in ipairs(container.windows or {}) do
+        local buffer = window.buffer
+        if buffer then
+            shownBuffers[buffer] = true
+            local state = chat.buffers[buffer]
+            if not state then
+                local fadeBegin, fadeDuration = buffer:GetLineFade()
+                state = { fadeBegin = fadeBegin, fadeDuration = fadeDuration }
+                chat.buffers[buffer] = state
+                buffer:SetLineFade(0, 0)
+                buffer:SetLinesInheritAlpha(true)
+                buffer:ShowFadedLines()
+            end
+            local size = window.fontSize or chatSize
+            if fontEnabled and (forceFont or state.fontSize ~= size) then
+                state.fontSize = size
+                buffer:SetFont(string.format(matrix.font, size))
+            elseif not fontEnabled and state.fontSize then
+                buffer:SetFont(container:GetChatFontFormatString(size))
+                state.fontSize = nil
+            end
+        end
+        if window.tab then StyleLabel(window.tab:GetNamedChild("Text")) end
+    end
+    for buffer, state in pairs(chat.buffers) do
+        if not shownBuffers[buffer] then
+            matrix.RestoreChatBuffer(system, container, buffer, state)
+            chat.buffers[buffer] = nil
+        end
+    end
+    StyleLabel(system.friendsLabel)
+    StyleLabel(system.mailLabel)
+    StyleLabel(system.notificationsLabel)
+    for label, font in pairs(chat.labelFonts) do
+        if not shownLabels[label] then
+            label:SetFont(font)
+            chat.labelFonts[label] = nil
+            chat.tabLayoutDirty = true
+        end
+    end
+    if chat.tabLayoutDirty and not container.isDragging and not container.resizing then
+        container:PerformLayout()
+        chat.tabLayoutDirty = false
+    end
+
+    if fontEnabled and (forceFont or chat.entryFontSize ~= chatSize) then
+        chat.entryFontSize = chatSize
+        system.textEntry:SetFont(string.format(matrix.font, chatSize))
+    elseif not fontEnabled and chat.entryFontSize then
+        system.textEntry:SetFont(system:GetTextEntryFontString(chatSize))
+        chat.entryFontSize = nil
+    end
+end
+
+function matrix.RestoreChatText(system, container)
+    local chat = matrix.chat
+    for buffer, state in pairs(chat.buffers) do
+        matrix.RestoreChatBuffer(system, container, buffer, state)
+        chat.buffers[buffer] = nil
+    end
+    local hadStyledLabels = next(chat.labelFonts) ~= nil
+    for label, font in pairs(chat.labelFonts) do
+        label:SetFont(font)
+        chat.labelFonts[label] = nil
+    end
+    if hadStyledLabels then container:PerformLayout() end
+    chat.tabLayoutDirty = false
+    if chat.entryFontSize then
+        system.textEntry:SetFont(system:GetTextEntryFontString(system:GetFontSizeFromSetting()))
+        chat.entryFontSize = nil
+    end
+    for control, inherits in pairs(chat.originalInheritance) do
+        control:SetInheritAlpha(inherits)
+        chat.originalInheritance[control] = nil
     end
 end
 
@@ -498,13 +629,28 @@ function matrix.CreateChatFrame(system, container, editBackdrop)
 
     SecurePostHook(container, "FadeIn", function(_, delay)
         if not chat.active then return end
-        chat.focused = true
-        for _, animation in ipairs(chat.animations) do animation:FadeIn(delay or 0, 350) end
+        matrix.PlayChatFade(container, true, delay or 0)
     end)
     SecurePostHook(container, "FadeOut", function(_, delay)
-        if not chat.active or container.fadeInReferences > 0 or system:IsTextEntryOpen() then return end
-        chat.focused = false
-        for _, animation in ipairs(chat.animations) do animation:FadeOut(delay or 3000, 350) end
+        if not chat.active or container.fadeInReferences > 0 then return end
+        if system:IsTextEntryOpen() then
+            matrix.PlayChatFade(container, true, 0)
+        else
+            matrix.PlayChatFade(container, false, delay or 3000)
+        end
+    end)
+    for _, event in ipairs({"FadeIn", "FadeOut"}) do
+        SecurePostHook(system.textEntry, event, function(entry)
+            if chat.active then matrix.KeepChatInputVisible(entry) end
+        end)
+    end
+    SecurePostHook(system, "SetupNotifications", function()
+        if not chat.active then return end
+        matrix.MakeChatPartInheritAlpha(system.notificationsButton, true)
+        matrix.MakeChatPartInheritAlpha(system.notificationsLabel, true)
+    end)
+    SecurePostHook(system, "SetFontSize", function()
+        if chat.active then matrix.UpdateChatText(system, container, true) end
     end)
 
     chat.tabUnderline = matrix.Solid(chat.body, DL_CONTROLS, 0.40, 1, 0.64, 0.95)
@@ -526,6 +672,11 @@ function matrix.UpdateChatFrame()
         and keyboard and container and editBackdrop
     if not visible then
         if not chat.active then return end
+        chat.active = false
+        matrix.RestoreChatText(chat.system, chat.container)
+        if chat.focused then chat.container:FadeIn(0) else chat.container:FadeOut(0) end
+        local entry = chat.system.textEntry
+        if chat.system:IsTextEntryOpen() then entry:FadeIn() else entry:FadeOut() end
         for control, alpha in pairs(chat.originalAlpha) do
             control:SetAlpha(alpha)
             chat.originalAlpha[control] = nil
@@ -536,12 +687,12 @@ function matrix.UpdateChatFrame()
         for _, animation in ipairs(chat.animations) do animation:Stop() end
         chat.body:SetHidden(true)
         chat.input:SetHidden(true)
-        chat.active = false
         return
     end
 
     if not chat.body then matrix.CreateChatFrame(system, container, editBackdrop) end
     if not chat.active then
+        chat.system, chat.container = system, container
         chat.window = container.control
         chat.originalInsets = {chat.window:GetClampedToScreenInsets()}
         chat.sides, chat.top, chat.bottom = nil, nil, nil
@@ -556,9 +707,15 @@ function matrix.UpdateChatFrame()
         chat.body:SetHidden(false)
         chat.input:SetHidden(false)
         chat.active = true
+        matrix.KeepChatInputVisible(system.textEntry)
+        for _, key in ipairs({"friendsButton", "friendsLabel", "mailButton", "mailLabel",
+            "notificationsButton", "notificationsLabel", "mailGlow", "notificationsGlow"}) do
+            matrix.MakeChatPartInheritAlpha(system[key])
+        end
     end
     matrix.UpdateChatPadding(container)
-    matrix.UpdateChatOpacity()
+    matrix.UpdateChatOpacity(container)
+    matrix.UpdateChatText(system, container)
 
     local function MuteChrome(control)
         if control and chat.originalAlpha[control] == nil then
@@ -917,21 +1074,26 @@ function matrix.PositionIndicators()
     local panel = indicators.control
     local isMatrix = activePalette == THEMES.matrix
     local showShortcuts, showReload = settings.showInventoryShortcuts, settings.showReloadButton
+    local paddingX = isMatrix and indicatorLayout.matrixPaddingX or 0
+    local paddingY = isMatrix and indicatorLayout.matrixPaddingY or 0
+    local width = indicatorLayout.width + 2 * paddingX
     local height = isMatrix and 80 or indicatorLayout.height
     if not (showShortcuts or showReload) then height = height - 25 end
-    panel:SetHeight(height)
-    indicators.background:SetHeight(height)
+    height = height + 2 * paddingY
+    panel:SetDimensions(width, height)
+    indicators.background:SetDimensions(width, height)
     for _, item in ipairs(indicators.positions) do
         local control, standard, terminal = unpack(item)
-        local x, y, width = unpack(isMatrix and terminal or standard)
-        AnchorControl(control, TOPLEFT, panel, x, y)
-        control:SetWidth(width)
+        local x, y, labelWidth = unpack(isMatrix and terminal or standard)
+        AnchorControl(control, TOPLEFT, panel, x + paddingX, y + paddingY)
+        control:SetWidth(labelWidth)
     end
+    AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -indicatorLayout.inset - paddingX, 5 + paddingY)
     local buttons = indicators.buttons
     local rowWidth = (showShortcuts and buttons.shortcutWidth or 0) + (showReload and buttons.reloadWidth or 0)
     if showShortcuts and showReload then rowWidth = rowWidth + buttons.reloadGap end
-    local left = (indicatorLayout.width - rowWidth) / 2
-    local y = isMatrix and 55 or 65
+    local left = (width - rowWidth) / 2
+    local y = isMatrix and 55 + paddingY or 65
     for index, button in ipairs(buttons.shortcuts) do
         button:SetHidden(not showShortcuts)
         AnchorControl(button, TOPLEFT, panel, left + (index - 1) * (buttons.width + buttons.gap), y)
@@ -947,10 +1109,119 @@ local function AnchorIndicators()
     panel:ClearAnchors()
     if position then
         panel:SetAnchor(TOPLEFT, root, TOPLEFT, position.x, position.y)
+    elseif matrix.compass.active then
+        panel:SetAnchor(TOP, matrix.compass.panel, BOTTOM, 0, 8)
     elseif ZO_CompassFrame then
         panel:SetAnchor(TOP, ZO_CompassFrame, BOTTOM, 0, 8)
     else
         panel:SetAnchor(TOP, root, TOP, 0, 84)
+    end
+end
+
+function matrix.CreateCompass(native)
+    local compass = matrix.compass
+    local panel = Backdrop(native, 1, 1, 0, 0, COLORS.panel, COLORS.border)
+    panel:ClearAnchors()
+    panel:SetAnchor(TOPLEFT, native, TOPLEFT, -13, -2)
+    panel:SetAnchor(BOTTOMRIGHT, native, BOTTOMRIGHT, 13, 24)
+    panel:SetDrawTier(DT_LOW)
+    panel:SetMouseEnabled(false)
+    matrix.RoundPanel(panel)
+    compass.panel = panel
+
+    local heading = Label(panel, compass.headingWidth, 17, 0, 0, 14, COLORS.gold, TEXT_ALIGN_CENTER, true, true)
+    AnchorControl(heading, BOTTOM, panel, 0, -5)
+    compass.heading = heading
+    for row = 0, 4 do
+        local caret = matrix.Solid(panel, DL_CONTROLS, 0.53, 1, 0.69, 1)
+        caret:SetDimensions(9 - 2 * row, 1)
+        caret:SetAnchor(TOP, panel, TOP, 0, 6 + row)
+    end
+
+    compass.ticks = {}
+    local tickRadius = math.ceil(compass.halfSpan / compass.step)
+    for offset = -tickRadius, tickRadius do
+        local mark = matrix.Solid(panel, DL_CONTROLS, 0.51, 0.78, 0.63, 0.70)
+        local label = Label(panel, compass.tickLabelWidth, 16, 0, 0, 11, COLORS.muted, TEXT_ALIGN_CENTER, false, true)
+        compass.ticks[#compass.ticks + 1] = {offset = offset * compass.step, mark = mark, label = label}
+    end
+end
+
+function matrix.SetCompassChromeHidden(hidden)
+    local originalAlpha = matrix.compass.originalAlpha
+    if hidden then
+        for _, name in ipairs({"ZO_CompassFrameCenter", "ZO_CompassFrameLeft", "ZO_CompassFrameRight",
+                "BUI_Compass_Edge"}) do
+            local control = _G[name]
+            if control then
+                originalAlpha[control] = control:GetAlpha()
+                control:SetAlpha(0)
+            end
+        end
+    else
+        for control, alpha in pairs(originalAlpha) do
+            control:SetAlpha(alpha)
+            originalAlpha[control] = nil
+        end
+    end
+end
+
+function matrix.UpdateCompass()
+    local compass = matrix.compass
+    local native = ZO_Compass
+    local active = ticking and activePalette == THEMES.matrix and native ~= nil and ZO_CompassFrame ~= nil
+        and not native:IsControlHidden() and not ZO_CompassFrame:IsControlHidden()
+        and not (COMPASS_FRAME and COMPASS_FRAME:GetBossBarActive())
+    if active ~= compass.active then
+        if active and not compass.panel then matrix.CreateCompass(native) end
+        compass.active = active
+        compass.panel:SetHidden(not active)
+        matrix.SetCompassChromeHidden(active)
+        AnchorIndicators()
+    end
+    if not active then return end
+
+    local cameraHeading = GetPlayerCameraHeading()
+    if not cameraHeading then return end
+    -- ESO camera yaw increases counterclockwise. Bearings increase clockwise from north.
+    local bearing = -math.deg(cameraHeading) % 360
+    local width = native:GetWidth()
+    if width <= 0 then return end
+    local degrees = math.floor(bearing + 0.5) % 360
+    if degrees ~= compass.degrees then
+        local direction = compass.directions[math.floor((bearing + 22.5) / 45) % 8 + 1]
+        compass.heading:SetText(string.format("%s %03d°", direction, degrees))
+        compass.degrees = degrees
+    end
+    if bearing == compass.bearing and width == compass.width then return end
+    compass.bearing, compass.width = bearing, width
+
+    local base = math.floor(bearing / compass.step) * compass.step
+    local pixelsPerDegree = width / (2 * compass.halfSpan)
+    local headingClearance = (compass.headingWidth + compass.tickLabelWidth) / 2 + 5
+    for _, tick in ipairs(compass.ticks) do
+        local angle = base + tick.offset
+        local number = angle % 360
+        local delta = angle - bearing
+        local x = delta * pixelsPerDegree
+        local inside = math.abs(delta) <= compass.halfSpan
+        local cardinal = number % 90 == 0
+        local major = number % 15 == 0
+        tick.mark:SetHidden(not inside or math.abs(x) < 7)
+        if inside then
+            tick.mark:SetDimensions(cardinal and 2 or 1, major and 7 or 4)
+            AnchorControl(tick.mark, TOP, compass.panel, x, 7)
+        end
+        local showLabel = inside and math.abs(x) >= headingClearance and (cardinal or number % 30 == 0)
+        tick.label:SetHidden(not showLabel)
+        if showLabel then
+            AnchorControl(tick.label, BOTTOM, compass.panel, x, -5)
+            if tick.number ~= number then
+                local text = cardinal and compass.directions[number / 45 + 1] or string.format("%03d", number)
+                tick.label:SetText(text)
+                tick.number = number
+            end
+        end
     end
 end
 
@@ -995,16 +1266,17 @@ end
 local function CreateIndicators()
     local width, height = indicatorLayout.width, indicatorLayout.height
     local inset, statusX = indicatorLayout.inset, indicatorLayout.statusX
+    local paddingX, paddingY = indicatorLayout.matrixPaddingX, indicatorLayout.matrixPaddingY
     local titleWidth, statusWidth = statusX - inset - 2, width - statusX - inset
     local capacityWidth = (width - 2 * inset - 20) / 2
     local bankX = width - inset - capacityWidth
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     local background = Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
-    matrix.Corners(background)
+    matrix.RoundPanel(background)
     for _, y in ipairs({25, 50}) do
         local line = matrix.Decoration(matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
         line:SetDimensions(width - 2 * inset, 1)
-        line:SetAnchor(TOPLEFT, panel, TOPLEFT, inset, y)
+        line:SetAnchor(TOPLEFT, panel, TOPLEFT, inset + paddingX, y + paddingY)
     end
     panel:SetClampedToScreen(true)
     panel:SetHandler("OnMoveStop", function()
@@ -1041,9 +1313,8 @@ local function CreateIndicators()
     for _, x in ipairs({94, 213}) do
         local line = matrix.Decoration(matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
         line:SetDimensions(1, 12)
-        line:SetAnchor(TOPLEFT, panel, TOPLEFT, x, 31)
+        line:SetAnchor(TOPLEFT, panel, TOPLEFT, x + paddingX, 31 + paddingY)
     end
-    AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -inset, 5)
     indicators.foodTimer:SetHidden(true)
     local buttonWidth, buttonGap = 64, 7
     local reloadWidth, reloadGap = 74, 14
@@ -3041,6 +3312,7 @@ local function ApplySettings()
     indicatorPanel:SetMouseEnabled(settings.unlockIndicators)
     matrix.PositionIndicators()
     AnchorIndicators()
+    matrix.UpdateCompass()
     matrix.UpdateChatFrame()
     ApplyDefaultGroupVisibility()
     nextDetailRefresh = 0
@@ -3057,6 +3329,7 @@ local function UpdateRunning()
         EVENT_MANAGER:RegisterForUpdate(ADDON, 125, Refresh)
     else
         EVENT_MANAGER:UnregisterForUpdate(ADDON)
+        matrix.UpdateCompass()
         alertResize.Stop()
         alertResize.ResetResources()
         ClearSkillPresses()
@@ -3112,6 +3385,7 @@ local function CreateUI()
     groupWindow:SetHidden(true)
     groupHeading = Label(groupWindow, GROUP_CARD_WIDTH, 20, 0, 0, 15, COLORS.gold, nil, true)
     CreateIndicators()
+    root:SetHandler("OnUpdate", matrix.UpdateCompass)
     skillMotion.CreateFloatLane()
     local fragment = ZO_HUDFadeSceneFragment:New(root)
     fragment:RegisterCallback("StateChange", function(_, newState)
@@ -3466,9 +3740,10 @@ local function RegisterSettings()
         { name = "Chat", controls = {
             { type = "header", name = "Chat window appearance" },
             Checkbox("Matrix chat frame", "showMatrixChat", "Restyles the keyboard chat frame, input box, and active tab when Matrix is selected."),
+            Checkbox("Matrix chat font", "showMatrixChatFont", "Uses the resource panel's monospace typeface at your chosen chat text size."),
             Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the active Matrix frame and input border."),
             Slider("Idle fade amount (%)", "chatFadeAmount", 0, 100,
-                "Changes how much the Matrix frame fades when idle, independently of ESO's chat opacity settings. Zero keeps the frame at full configured opacity."),
+                "Dims the Matrix frame, messages, and buttons together when idle. A minimum brightness keeps them visible."),
             { type = "header", name = "Frame padding" },
             Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),
             Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
