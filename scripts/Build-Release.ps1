@@ -20,7 +20,7 @@ $zip = [IO.Compression.ZipFile]::Open($temporaryArchive, [IO.Compression.ZipArch
 try {
     $zip.CreateEntry('GeurtsWoodlandHUD/') | Out-Null
     foreach ($name in @(
-        'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsSettingsMenu.lua',
+        'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsQuestTracker.lua', 'GeurtsSettingsMenu.lua',
         'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
         'MatrixPanel.dds'
     )) {

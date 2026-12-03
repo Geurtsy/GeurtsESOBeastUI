@@ -16,6 +16,10 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         Manifest, "GeurtsWoodlandHUD.lua", "GeurtsSettingsMenu.lua", "Bindings.xml",
         "AttributeBars.dds", "ButtonBevel.dds",
     ];
+    private static readonly string[] AdditionalFiles =
+    [
+        "GeurtsQuestTracker.lua", "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt", "MatrixPanel.dds", "README.txt",
+    ];
     private static readonly string[] LibraryFiles =
     [
         SettingsLibrary + ".addon", "LibAddonMenu-2.0.lua", "LICENSE", "exampleoptions.lua",
@@ -53,9 +57,12 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         var installedLibrary = false;
         await ReplacePackageAsync(parent, Folder, async stage =>
         {
-            ExtractFiles(data, stage, Folder, RequiredFiles, "README.txt");
-            if (ReadVersion(Path.Combine(stage, Manifest)) != release.Version)
+            ExtractFiles(data, stage, Folder, RequiredFiles, AdditionalFiles);
+            var manifest = Path.Combine(stage, Manifest);
+            if (ReadVersion(manifest) != release.Version)
                 throw new InvalidDataException("The version in the packaged manifest does not match the GitHub release.");
+            if (!HasManifestFiles(stage, manifest))
+                throw new InvalidDataException("The package is missing files listed in its add-on manifest.");
             installedLibrary = await EnsureSettingsLibraryAsync(parent, cancellationToken);
         }, cancellationToken);
         return new UpdateResult(release, release.Version, true, installedLibrary);
@@ -142,8 +149,14 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         const string prefix = "## AddOnVersion:";
         var line = lines.FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal));
         if (line is null || !int.TryParse(line[prefix.Length..].Trim(), out var version)) return 0;
-        var files = lines.Select(line => line.Trim()).Where(line => line.Length > 0 && line[0] is not ('#' or ';')).ToArray();
-        return files.Length > 0 && files.All(file => IsPresentInFolder(folder, file)) ? version : 0;
+        return HasManifestFiles(folder, manifest) ? version : 0;
+    }
+
+    private static bool HasManifestFiles(string folder, string manifest)
+    {
+        var files = File.ReadLines(manifest).Select(line => line.Trim())
+            .Where(line => line.Length > 0 && line[0] is not ('#' or ';')).ToArray();
+        return files.Length > 0 && files.All(file => IsPresentInFolder(folder, file));
     }
 
     private static bool IsPresentInFolder(string folder, string file)
@@ -195,7 +208,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         Directory.Delete(path, true);
     }
 
-    private static void ExtractFiles(byte[] data, string stage, string folder, string[] required, string? optional = null)
+    private static void ExtractFiles(byte[] data, string stage, string folder, string[] required, string[]? optional = null)
     {
         using var zip = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read);
         var extracted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -210,7 +223,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
                 throw new InvalidDataException($"The ZIP must contain only the {folder} folder.");
 
             var file = path[prefix.Length..];
-            if ((!required.Contains(file, StringComparer.Ordinal) && file != optional) ||
+            if ((!required.Contains(file, StringComparer.Ordinal) && optional?.Contains(file, StringComparer.Ordinal) != true) ||
                 !extracted.Add(file) || entry.Length <= 0 ||
                 (size += entry.Length) > MaxUncompressedBytes)
                 throw new InvalidDataException($"Unexpected or invalid package entry: {file}");

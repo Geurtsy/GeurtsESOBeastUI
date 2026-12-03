@@ -1,5 +1,6 @@
 local ADDON = "GeurtsWoodlandHUD"
 local DISPLAY_NAME = "Geurts ESO Beast UI"
+local questTracker = GeurtsWoodlandQuestTracker
 local ATTRIBUTE_TEXTURE = "/GeurtsWoodlandHUD/AttributeBars.dds"
 local PLAYER = "player"
 local ESO_PLUS_BUFF = 63601
@@ -159,6 +160,8 @@ local DEFAULTS = {
     attributeMax = false, attributePercent = false, groupMax = false, groupPercent = true,
     healthSectionWidth = 100,
     showIndicators = true, unlockIndicators = false, repairWarningPercent = 20,
+    showQuestTracker = true, hideStockQuestTracker = true, unlockQuestTracker = false,
+    hideUnfinishedQuests = false, questMarkerOverrides = {},
     showInventoryShortcuts = true, showReloadButton = true,
     showMatrixChat = true, showMatrixChatFont = true,
     chatSidePadding = 10, chatTopPadding = 12, chatBottomPadding = 10,
@@ -756,14 +759,18 @@ function matrix.Apply()
     if groupLayout.companion then matrix.PositionCompanion(groupLayout.companion) end
 end
 
-local function CreateHudButton(parent, width, height, x, y, onClick)
+local function CreateHudButton(parent, width, height, x, y, onClick, style)
     local button = Control(parent, CT_BUTTON, width, height, x, y)
     button:SetMouseEnabled(true)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
-    Backdrop(button, width, height, 0, 0, COLORS.panel, COLORS.border)
-    local bevel = GeurtsSettingsMenu.BevelButton(button, ADDON, true)
-    SetThemedColor(bevel, COLORS.bevel)
-    local label = Label(button, width, height, 0, 0, 11, COLORS.text, TEXT_ALIGN_CENTER, true, true)
+    local backdrop = Backdrop(button, width, height, 0, 0, COLORS.panel, style and style.border or COLORS.border)
+    if style and style.rounded then
+        matrix.RoundPanel(backdrop, 4, false)
+    else
+        local bevel = GeurtsSettingsMenu.BevelButton(button, ADDON, true)
+        SetThemedColor(bevel, COLORS.bevel)
+    end
+    local label = Label(button, width, height, 0, 0, 11, style and style.text or COLORS.text, TEXT_ALIGN_CENTER, true, true)
     label:SetDrawLayer(DL_TEXT)
     label:SetMouseEnabled(false)
     button:SetHandler("OnClicked", function(control, mouseButton)
@@ -3314,6 +3321,7 @@ local function ApplySettings()
     AnchorIndicators()
     matrix.UpdateCompass()
     matrix.UpdateChatFrame()
+    questTracker:Refresh()
     ApplyDefaultGroupVisibility()
     nextDetailRefresh = 0
     if ticking then Refresh() end
@@ -3321,6 +3329,7 @@ end
 
 local function UpdateRunning()
     local shouldTick = settings.enabled and activeCharacter and sceneShowing
+    questTracker:SetHUDState(activeCharacter, shouldTick)
     if shouldTick == ticking then return end
     ticking = shouldTick
     if ticking then
@@ -3385,6 +3394,10 @@ local function CreateUI()
     groupWindow:SetHidden(true)
     groupHeading = Label(groupWindow, GROUP_CARD_WIDTH, 20, 0, 0, 15, COLORS.gold, nil, true)
     CreateIndicators()
+    questTracker:Initialize(root, settings, {
+        Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
+        RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
+    })
     root:SetHandler("OnUpdate", matrix.UpdateCompass)
     skillMotion.CreateFloatLane()
     local fragment = ZO_HUDFadeSceneFragment:New(root)
@@ -3610,6 +3623,7 @@ local function RegisterSettings()
             Checkbox("Companion frame", "showCompanion", "Show your companion independently of the party frames.", true),
             Checkbox("Party frames", "showGroup"),
             Checkbox("Upkeep panel", "showIndicators", "Food, equipment condition, inventory space and shortcuts."),
+            Checkbox("Quest tracker", "showQuestTracker", "Show the journal and quest actions on the HUD."),
         } },
         { name = "Player attributes", controls = {
             { type = "header", name = "Resource values" },
@@ -3737,6 +3751,23 @@ local function RegisterSettings()
                 end,
             },
         } },
+        { name = "Quest tracker", controls = {
+            { type = "header", name = "Quest panel" },
+            Checkbox("Replace the stock quest tracker", "hideStockQuestTracker",
+                "Hide ESO's tracker while the Geurts tracker is enabled and there are quests in the journal."),
+            Checkbox("Unlock quest tracker", "unlockQuestTracker",
+                "Enable the in-game cursor and drag the panel by its margin."),
+            {
+                type = "button", name = "Reset quest tracker position",
+                func = function()
+                    settings.questTrackerPosition = nil
+                    questTracker:Anchor()
+                end,
+            },
+            { type = "header", name = "Navigation markers" },
+            Checkbox("Hide unfinished quests", "hideUnfinishedQuests",
+                "Filter compass and world map quest markers. Focused quests, turn-ins and explicit Show choices stay visible."),
+        } },
         { name = "Chat", controls = {
             { type = "header", name = "Chat window appearance" },
             Checkbox("Matrix chat frame", "showMatrixChat", "Restyles the keyboard chat frame, input box, and active tab when Matrix is selected."),
@@ -3771,6 +3802,8 @@ local function RegisterSettings()
                     end
                     settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
                     settings.indicatorPosition = nil
+                    settings.questTrackerPosition = nil
+                    questTracker:Anchor()
                     SetOption("enabled", DEFAULTS.enabled)
                 end,
             },

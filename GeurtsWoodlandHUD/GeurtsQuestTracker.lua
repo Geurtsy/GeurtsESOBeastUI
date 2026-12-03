@@ -1,0 +1,406 @@
+GeurtsWoodlandQuestTracker = {}
+local tracker = GeurtsWoodlandQuestTracker
+local NAME = "GeurtsWoodlandHUDQuestTracker"
+local ABANDON_DIALOG = NAME .. "Abandon"
+local WIDTH, INSET = 340, 13
+local ROW_HEIGHT, PAGE_SIZE = 82, 3
+local HIDE, SHOW = -1, 1
+
+local function FindQuest(id)
+    for index = 1, MAX_JOURNAL_QUESTS do
+        if IsValidQuestIndex(index) and GetJournalQuestId(index) == id then return index end
+    end
+end
+
+local function ReadJournal()
+    local quests = {}
+    for index = 1, MAX_JOURNAL_QUESTS do
+        if IsValidQuestIndex(index) then
+            local id = GetJournalQuestId(index)
+            local name, _, step, stepType, override, complete, tracked = GetJournalQuestInfo(index)
+            if id and id > 0 and name and name ~= "" then
+                local ending = complete or stepType == QUEST_STEP_TYPE_END
+                    or IsJournalQuestStepEnding(index, QUEST_MAIN_STEP_INDEX)
+                quests[#quests + 1] = {
+                    id = id, index = index, name = name, step = step, override = override,
+                    ending = ending, tracked = tracked, focused = GetTrackedIsAssisted(TRACK_TYPE_QUEST, index),
+                }
+            end
+        end
+    end
+    table.sort(quests, function(left, right)
+        if left.focused ~= right.focused then return left.focused end
+        if left.tracked ~= right.tracked then return left.tracked end
+        return left.index < right.index
+    end)
+    return quests
+end
+
+local function ReadObjective(quest)
+    if quest.ending then
+        local goal, _, _, _, _, journalStep = GetJournalQuestEnding(quest.index)
+        if journalStep and journalStep ~= "" then return journalStep end
+        if goal and goal ~= "" then return goal end
+    end
+    if quest.override and quest.override ~= "" then return quest.override end
+    for condition = 1, GetJournalQuestNumConditions(quest.index, QUEST_MAIN_STEP_INDEX) do
+        local text, current, maximum, failed, finished, _, visible =
+            GetJournalQuestConditionInfo(quest.index, QUEST_MAIN_STEP_INDEX, condition, true)
+        if text and text ~= "" and visible and not failed and not finished then
+            if maximum and maximum > 1 then return string.format("%s (%d/%d)", text, current, maximum) end
+            return text
+        end
+    end
+    return quest.step or ""
+end
+
+local function HideByDefault(quest, global)
+    return global and not quest.ending and not quest.focused
+end
+
+function tracker:ShouldHide(quest, global)
+    local choice = self.overrides[tostring(quest.id)]
+    if choice then return choice == HIDE end
+    return HideByDefault(quest, global)
+end
+
+function tracker:ToggleQuestPins(quest)
+    if not FindQuest(quest.id) then return end
+    local global = self.settings.hideUnfinishedQuests
+    local hide = not self:ShouldHide(quest, global)
+    self.overrides[tostring(quest.id)] = hide and HIDE or (HideByDefault(quest, global) and SHOW or nil)
+    self:Refresh()
+end
+
+function tracker:SyncAcceptedPins(quests, enabled, global)
+    local applied = {}
+    for _, quest in ipairs(quests) do
+        local previouslyHidden = self.hiddenQuests[quest.id]
+        if enabled and self:ShouldHide(quest, global) then
+            if previouslyHidden ~= quest.index or self.rebuiltAll or self.rebuiltQuest[quest.index] then
+                -- The native compass uses these pins. World map breadcrumbs have their own controls.
+                RemoveMapQuestPins(quest.index)
+                if COMPASS and COMPASS.RemoveAreaPinsByQuest then COMPASS:RemoveAreaPinsByQuest(quest.index) end
+            end
+            applied[quest.id] = quest.index
+        elseif previouslyHidden then
+            RemoveMapQuestPins(quest.index)
+            AddMapQuestPins(quest.index, GetTrackingLevel(TRACK_TYPE_QUEST, quest.index))
+        end
+    end
+    self.hiddenQuests = applied
+    self.rebuiltAll, self.rebuiltQuest = false, {}
+end
+
+function tracker:SyncCompassOffers(hide)
+    local settings = self.settings
+    local shown = GetSetting_Bool(SETTING_TYPE_UI, UI_SETTING_COMPASS_QUEST_GIVERS)
+    if hide then
+        if shown and not settings.questOfferCompassChanged then
+            settings.questOfferCompassChanged = true
+            SetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_QUEST_GIVERS, tostring(false))
+        end
+    elseif settings.questOfferCompassChanged then
+        settings.questOfferCompassChanged = nil
+        if not shown then SetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_QUEST_GIVERS, tostring(true)) end
+    end
+end
+
+function tracker:SyncWorldMap()
+    if not self.filterWorldMap and not next(self.hiddenMapPins) then return end
+    local manager = ZO_WorldMap_GetPinManager and ZO_WorldMap_GetPinManager()
+    if not manager then return end
+    local applied = {}
+    for _, pin in pairs(manager:GetActiveObjects()) do
+        local pinType, tag = pin:GetPinTypeAndTag()
+        local accepted = ZO_MapPin.QUEST_PIN_TYPES[pinType]
+        local previous = self.hiddenMapPins[pin]
+        local samePin = previous and previous.tag == tag and (previous.pinType == pinType
+            or (accepted and ZO_MapPin.QUEST_PIN_TYPES[previous.pinType]))
+        local hide = self.filterWorldMap and (self.offerTypes[pinType]
+            or (accepted and not self.endingTypes[pinType] and self.mapHiddenQuests[pin:GetQuestIndex()]))
+        -- Map search areas are separate pooled controls, so hide them along with the icon.
+        if hide or samePin then
+            local controls = {icon = pin:GetControl(), area = pin.pinBlob, polygon = pin.polygonBlob}
+            local hidden = {}
+            for part, control in pairs(controls) do
+                local wasHiddenByUs = samePin and previous.controls[part] == control
+                if hide then
+                    if not control:IsHidden() then
+                        control:SetHidden(true)
+                        hidden[part] = control
+                    elseif wasHiddenByUs then
+                        hidden[part] = control
+                    end
+                elseif wasHiddenByUs and pin:IsLocationValid() then
+                    control:SetHidden(false)
+                end
+            end
+            if next(hidden) then
+                applied[pin] = {pinType = pinType, tag = tag, controls = hidden}
+            end
+        end
+    end
+    self.hiddenMapPins = applied
+end
+
+function tracker:ToggleTrack(quest)
+    local index = FindQuest(quest.id)
+    if not index then return end
+    if GetIsTracked(TRACK_TYPE_QUEST, index) then
+        FOCUSED_QUEST_TRACKER:StopTracking(TRACK_TYPE_QUEST, index)
+    else
+        FOCUSED_QUEST_TRACKER:ForceAssist(index)
+    end
+    self:Refresh()
+end
+
+function tracker:ConfirmAbandon(quest)
+    local index = FindQuest(quest.id)
+    if index and CanAbandonJournalQuest(index) then
+        ZO_Dialogs_ShowPlatformDialog(ABANDON_DIALOG, {id = quest.id, name = quest.name, character = self.character})
+    end
+end
+
+function tracker:Anchor()
+    local panel = self.panel
+    local position = self.settings.questTrackerPosition
+    panel:ClearAnchors()
+    if position then
+        panel:SetAnchor(TOPLEFT, self.parent, TOPLEFT, position.x, position.y)
+    else
+        panel:SetAnchor(BOTTOMRIGHT, self.parent, BOTTOMRIGHT, -16, -42)
+    end
+end
+
+local function BindTooltip(control, text)
+    control:SetHandler("OnMouseEnter", function(button) ZO_Tooltips_ShowTextTooltip(button, TOP, text) end)
+    control:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
+end
+
+function tracker:CreateRow(index)
+    local style = self.style
+    local colors = style.colors
+    local width = WIDTH - 2 * INSET
+    local row = {control = style.Control(self.panel, CT_CONTROL, width, ROW_HEIGHT, INSET, INSET + (index - 1) * ROW_HEIGHT)}
+    row.title = style.Label(row.control, width, 19, 0, 0, 14, colors.text, nil, true, true)
+    row.objective = style.Label(row.control, width, 28, 0, 19, 12, colors.muted, nil, false, true)
+    row.objective:SetMaxLineCount(2)
+    row.objective:SetVerticalAlignment(TEXT_ALIGN_TOP)
+    local buttonWidth, gap = 99, 8
+    row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, 48,
+        function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true})
+    row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + gap, 48,
+        function() if row.quest then self:ToggleQuestPins(row.quest) end end, {rounded = true})
+    row.abandon = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + gap), 48,
+        function() if row.quest then self:ConfirmAbandon(row.quest) end end,
+        {rounded = true, border = colors.red, text = colors.red})
+    BindTooltip(row.track, "Focus this quest or clear its native tracking. ESO focuses one quest at a time.")
+    BindTooltip(row.pins, "Hide or restore this quest's native compass marker. Show also exempts it from the unfinished-quest filter.")
+    BindTooltip(row.abandon, "Open a confirmation before abandoning this quest.")
+    row.divider = style.Backdrop(row.control, width, 1, 0, ROW_HEIGHT - 6, colors.border, colors.border)
+    return row
+end
+
+function tracker:Render(quests, visible, global)
+    local panel, style = self.panel, self.style
+    local pages = math.max(1, math.ceil(#quests / PAGE_SIZE))
+    self.page = math.min(self.page, pages)
+    local first = (self.page - 1) * PAGE_SIZE
+    local count = math.min(PAGE_SIZE, #quests - first)
+    for index, row in ipairs(self.rows) do
+        local quest = index <= count and quests[first + index] or nil
+        row.quest = quest
+        row.control:SetHidden(not quest)
+        if quest then
+            style.Color(row.title, quest.focused and style.colors.gold or style.colors.text)
+            row.title:SetText(quest.name)
+            row.objective:SetText(ReadObjective(quest))
+            row.trackLabel:SetText(quest.tracked and "Untrack" or "Track")
+            row.pinsLabel:SetText(self:ShouldHide(quest, global) and "Show" or "Hide")
+            row.track:SetEnabled(quest.tracked or CanTrack(TRACK_TYPE_QUEST, quest.index))
+            row.abandon:SetEnabled(CanAbandonJournalQuest(quest.index))
+        end
+    end
+    local footerY = INSET + count * ROW_HEIGHT
+    style.Anchor(self.footer, TOPLEFT, panel, INSET, footerY)
+    self.footerLabel:SetText(global and "Show Unfinished Quests" or "Hide Unfinished Quests")
+    style.Anchor(self.navigation, TOPLEFT, panel, INSET, footerY + 27)
+    self.navigation:SetHidden(pages == 1)
+    self.previous:SetEnabled(self.page > 1)
+    self.next:SetEnabled(self.page < pages)
+    self.pageLabel:SetText(string.format("%d / %d", self.page, pages))
+    local height = footerY + 23 + INSET + (pages > 1 and 26 or 0)
+    panel:SetHeight(height)
+    panel:SetAlpha(self.settings.opacity / 100)
+    panel:SetMovable(self.settings.unlockQuestTracker)
+    panel:SetMouseEnabled(self.settings.unlockQuestTracker)
+    panel:SetHidden(not visible)
+end
+
+function tracker:Refresh()
+    local enabled = self.settings.enabled and self.settings.showQuestTracker
+    local global = enabled and self.settings.hideUnfinishedQuests
+    local quests = self.hasCharacter and ReadJournal() or {}
+    self.filterWorldMap = self.hasCharacter and global
+    self.mapHiddenQuests = {}
+    if self.hasCharacter then
+        local byCharacter = self.settings.questMarkerOverrides
+        byCharacter[self.character] = byCharacter[self.character] or {}
+        self.overrides = byCharacter[self.character]
+        self:SyncAcceptedPins(quests, enabled, global)
+        self:SyncCompassOffers(global)
+        if global then
+            for _, quest in ipairs(quests) do
+                if HideByDefault(quest, global) and self.overrides[tostring(quest.id)] ~= SHOW then
+                    self.mapHiddenQuests[quest.index] = true
+                end
+            end
+        end
+    end
+    self:SyncWorldMap()
+    self:Render(quests, enabled and self.hudVisible, global)
+    if FOCUSED_QUEST_TRACKER_FRAGMENT then
+        FOCUSED_QUEST_TRACKER_FRAGMENT:SetHiddenForReason(NAME,
+            enabled and self.hasCharacter and #quests > 0 and self.settings.hideStockQuestTracker, 0, 0)
+    end
+end
+
+function tracker:SetHUDState(hasCharacter, visible)
+    if self.hasCharacter == hasCharacter and self.hudVisible == visible then return end
+    if hasCharacter and not self.hasCharacter then
+        local character = GetCurrentCharacterId()
+        if self.character ~= character then
+            self.character, self.hiddenQuests = character, {}
+            self.page = 1
+        end
+        self.rebuiltAll = true
+    end
+    self.hasCharacter, self.hudVisible = hasCharacter, visible
+    self:Refresh()
+end
+
+function tracker:QueueRefresh()
+    if self.queued then return end
+    self.queued = true
+    zo_callLater(function()
+        self.queued = false
+        if self.hasCharacter then self:Refresh() end
+    end, 30)
+end
+
+function tracker:RegisterEvents()
+    for _, event in ipairs({EVENT_QUEST_ADDED, EVENT_QUEST_ADVANCED, EVENT_QUEST_LIST_UPDATED,
+            EVENT_QUEST_CONDITION_COUNTER_CHANGED, EVENT_QUEST_CONDITION_OVERRIDE_TEXT_CHANGED,
+            EVENT_QUEST_OPTIONAL_STEP_ADVANCED, EVENT_TRACKING_UPDATE}) do
+        EVENT_MANAGER:RegisterForEvent(NAME, event, function() self:QueueRefresh() end)
+    end
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_QUEST_REMOVED, function(_, _, _, _, _, _, id)
+        if id then self.overrides[tostring(id)] = nil end
+        self:QueueRefresh()
+    end)
+    FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerAssistStateChanged", function() self:QueueRefresh() end)
+    FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerTrackingStateChanged", function() self:QueueRefresh() end)
+    C_MAP_HANDLERS:RegisterCallback("RefreshedSingleQuestPins", function(index)
+        self.rebuiltQuest[index] = true
+        self:QueueRefresh()
+    end)
+    C_MAP_HANDLERS:RegisterCallback("RefreshedAllQuestPins", function()
+        self.rebuiltAll = true
+        self:QueueRefresh()
+    end)
+    CALLBACK_MANAGER:RegisterCallback("OnWorldMapChanged", function() self:SyncWorldMap() end)
+    if WORLD_MAP_QUEST_BREADCRUMBS then
+        WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() self:QueueRefresh() end)
+    end
+    if WORLD_MAP_MANAGER then
+        SecurePostHook(WORLD_MAP_MANAGER, "RefreshSuggestionPins", function() self:SyncWorldMap() end)
+    end
+end
+
+function tracker:Initialize(parent, settings, style)
+    self.parent, self.settings, self.style = parent, settings, style
+    self.hasCharacter, self.hudVisible = false, false
+    self.page, self.overrides, self.hiddenQuests, self.hiddenMapPins = 1, {}, {}, {}
+    self.rebuiltAll, self.rebuiltQuest = false, {}
+    self.offerTypes = {
+        [MAP_PIN_TYPE_QUEST_OFFER] = true,
+        [MAP_PIN_TYPE_QUEST_OFFER_REPEATABLE] = true,
+        [MAP_PIN_TYPE_QUEST_OFFER_ZONE_STORY] = true,
+        [MAP_PIN_TYPE_TRACKED_QUEST_OFFER_ZONE_STORY] = true,
+    }
+    self.endingTypes = {
+        [MAP_PIN_TYPE_QUEST_ENDING] = true,
+        [MAP_PIN_TYPE_QUEST_REPEATABLE_ENDING] = true,
+        [MAP_PIN_TYPE_QUEST_ZONE_STORY_ENDING] = true,
+        [MAP_PIN_TYPE_TRACKED_QUEST_ENDING] = true,
+        [MAP_PIN_TYPE_TRACKED_QUEST_REPEATABLE_ENDING] = true,
+        [MAP_PIN_TYPE_TRACKED_QUEST_ZONE_STORY_ENDING] = true,
+        [MAP_PIN_TYPE_ASSISTED_QUEST_ENDING] = true,
+        [MAP_PIN_TYPE_ASSISTED_QUEST_REPEATABLE_ENDING] = true,
+        [MAP_PIN_TYPE_ASSISTED_QUEST_ZONE_STORY_ENDING] = true,
+    }
+    local panel = style.Control(parent, CT_CONTROL, WIDTH, 72, 0, 0)
+    self.panel = panel
+    panel:SetHidden(true)
+    panel:SetClampedToScreen(true)
+    local background = style.Backdrop(panel, WIDTH, 72, 0, 0, style.colors.panel, style.colors.border)
+    background:ClearAnchors()
+    background:SetAnchorFill(panel)
+    style.RoundPanel(background)
+
+    panel:SetHandler("OnMouseDown", function(control, button)
+        if self.settings.unlockQuestTracker and button == MOUSE_BUTTON_INDEX_LEFT then control:StartMoving() end
+    end)
+    panel:SetHandler("OnMouseUp", function(control, button)
+        if self.settings.unlockQuestTracker and button == MOUSE_BUTTON_INDEX_LEFT then control:StopMovingOrResizing() end
+    end)
+    panel:SetHandler("OnMoveStop", function(control)
+        if self.settings.unlockQuestTracker then
+            self.settings.questTrackerPosition = {
+                x = control:GetLeft() - parent:GetLeft(), y = control:GetTop() - parent:GetTop(),
+            }
+            self:Anchor()
+        end
+    end)
+    self:Anchor()
+
+    self.rows = {}
+    for index = 1, PAGE_SIZE do self.rows[index] = self:CreateRow(index) end
+    local width = WIDTH - 2 * INSET
+    self.footer, self.footerLabel = style.Button(panel, width, 23, INSET, INSET, function()
+        settings.hideUnfinishedQuests = not settings.hideUnfinishedQuests
+        self:Refresh()
+    end, {rounded = true})
+    BindTooltip(self.footer, "Filter unfinished quests and native quest offers. Focused quests, turn-ins and explicit Show choices stay visible.")
+    self.navigation = style.Control(panel, CT_CONTROL, width, 22, INSET, 0)
+    local previous, previousLabel = style.Button(self.navigation, 48, 20, 0, 0, function()
+        self.page = math.max(1, self.page - 1)
+        self:Refresh()
+    end, {rounded = true})
+    local next, nextLabel = style.Button(self.navigation, 48, 20, width - 48, 0, function()
+        self.page = self.page + 1
+        self:Refresh()
+    end, {rounded = true})
+    self.previous, self.next = previous, next
+    previousLabel:SetText("Prev")
+    nextLabel:SetText("Next")
+    self.pageLabel = style.Label(self.navigation, width - 96, 20, 48, 0, 11, style.colors.muted, TEXT_ALIGN_CENTER, false, true)
+
+    ZO_Dialogs_RegisterCustomDialog(ABANDON_DIALOG, {
+        gamepadInfo = {dialogType = GAMEPAD_DIALOGS.BASIC},
+        title = {text = "Abandon quest?"},
+        mainText = {text = function(dialog)
+            return string.format('Abandon "%s"? Progress on this quest will be lost.', dialog.data.name)
+        end},
+        buttons = {
+            {text = "Abandon", callback = function(dialog)
+                if not self.hasCharacter or self.character ~= dialog.data.character then return end
+                local index = FindQuest(dialog.data.id)
+                if index and CanAbandonJournalQuest(index) then AbandonQuest(index) end
+            end},
+            {text = SI_DIALOG_CANCEL},
+        },
+    })
+    self:RegisterEvents()
+end
