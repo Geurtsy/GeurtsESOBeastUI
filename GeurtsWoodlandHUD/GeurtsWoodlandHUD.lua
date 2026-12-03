@@ -134,6 +134,8 @@ local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, showPlayerName = true, showAttributes = true, showGroup = true, showBuffs = true,
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = false,
+    hideDefaultCompanion = false, hideDefaultAttributes = false, hideDefaultBuffs = false,
+    hideDefaultSkills = false, hideDefaultQuickslot = false, replaceDefaultCompass = true,
     groupHealthAlerts = true, groupHealthAlertThreshold = 40,
     groupHealthAlertGrowth = 15, groupHealthAlertFlashSpeed = 100,
     groupHealthAlertColor = {r = 1, g = 0.31, b = 0.23},
@@ -187,7 +189,7 @@ local alertResize = {
 }
 local activePalette = THEMES.woodland
 local themedControls, themedBackdrops = {}, {}
-local hiddenDefaultGroup, restoreDefaultGroupHidden
+local nativePanels = { controls = {}, unitFrames = {} }
 local controlLayout = {}
 local playerLayout = {
     widthRatio = 1, controls = {},
@@ -1184,7 +1186,8 @@ end
 function matrix.UpdateCompass()
     local compass = matrix.compass
     local native = ZO_Compass
-    local active = ticking and activePalette == THEMES.matrix and native ~= nil and ZO_CompassFrame ~= nil
+    local active = ticking and settings.replaceDefaultCompass and activePalette == THEMES.matrix
+        and native ~= nil and ZO_CompassFrame ~= nil
         and not native:IsControlHidden() and not ZO_CompassFrame:IsControlHidden()
         and not (COMPASS_FRAME and COMPASS_FRAME:GetBossBarActive())
     if active ~= compass.active then
@@ -3251,12 +3254,93 @@ function alertResize.OnPowerUpdate(_, unit, _, power, current, maximum, effectiv
     end
 end
 
+function nativePanels.AddTarget(targets, target)
+    if target then targets[target] = true end
+end
+
+function nativePanels:Update()
+    local controls, unitFrames = {}, {}
+    local add = self.AddTarget
+    if ticking and settings.enabled then
+        if settings.hideDefaultAttributes and settings.showAttributes then
+            add(controls, ZO_PlayerAttributeHealth)
+            add(controls, ZO_PlayerAttributeMagicka)
+            add(controls, ZO_PlayerAttributeStamina)
+            if settings.showMountStamina then add(controls, ZO_PlayerAttributeMountStamina) end
+        end
+        if settings.hideDefaultBuffs and settings.showBuffs then
+            add(controls, ZO_BuffDebuffTopLevelSelfContainer)
+        end
+
+        if ZO_ActionBar_GetButton and (settings.hideDefaultSkills or settings.hideDefaultQuickslot) then
+            local activeBar = GetActiveHotbarCategory()
+            if settings.hideDefaultSkills and settings.showSkills and skillMotion.IsWeaponBar(activeBar) then
+                local backupBar = activeBar == HOTBAR_CATEGORY_PRIMARY and HOTBAR_CATEGORY_BACKUP or HOTBAR_CATEGORY_PRIMARY
+                for slot = ACTION_BAR_FIRST_NORMAL_SLOT_INDEX + 1, ACTION_BAR_ULTIMATE_SLOT_INDEX + 1 do
+                    local active = ZO_ActionBar_GetButton(slot, activeBar)
+                    local backup = ZO_ActionBar_GetButton(slot, backupBar)
+                    add(controls, active and active.slot)
+                    add(controls, backup and backup.slot)
+                end
+                add(controls, ZO_ActionBar1KeybindBG)
+            end
+            if settings.hideDefaultQuickslot and playerLayout:QuickslotsVisible() then
+                local quickslot = ZO_ActionBar_GetButton(GetCurrentQuickslot(), QUICKSLOT_CATEGORY)
+                add(controls, quickslot and quickslot.slot)
+            end
+        end
+
+        if ZO_UnitFrames_GetUnitFrame then
+            if settings.hideDefaultGroup and settings.showGroup then
+                for index = 1, GetGroupSize() do
+                    local tag = GetGroupUnitTagByIndex(index)
+                    if tag then add(unitFrames, ZO_UnitFrames_GetUnitFrame(tag)) end
+                end
+            end
+            if settings.hideDefaultCompanion and groupLayout.companionVisible then
+                add(unitFrames, ZO_UnitFrames_GetUnitFrame("companion"))
+                local ownTag = GetLocalPlayerGroupUnitTag()
+                local companionTag = ownTag and ownTag ~= "" and GetCompanionUnitTagByGroupUnitTag(ownTag)
+                if companionTag then add(unitFrames, ZO_UnitFrames_GetUnitFrame(companionTag)) end
+            end
+        end
+    end
+
+    -- Let ESO manage the normal visibility of these controls when their replacements are off.
+    for control, wasHidden in pairs(self.controls) do
+        if not controls[control] then
+            control:SetHandler("OnShow", nil, ADDON)
+            self.controls[control] = nil
+            control:SetHidden(wasHidden)
+        end
+    end
+    for control in pairs(controls) do
+        if self.controls[control] == nil then
+            self.controls[control] = control:IsHidden()
+            control:SetHandler("OnShow", function(shown)
+                self.controls[shown] = false
+                shown:SetHidden(true)
+            end, ADDON)
+            control:SetHidden(true)
+        end
+    end
+
+    for frame in pairs(self.unitFrames) do
+        if not unitFrames[frame] then frame:SetHiddenForReason(ADDON, false) end
+    end
+    for frame in pairs(unitFrames) do
+        if not self.unitFrames[frame] then frame:SetHiddenForReason(ADDON, true) end
+    end
+    self.unitFrames = unitFrames
+end
+
 local function Refresh()
     local now = GetFrameTimeSeconds()
     local refreshDetails = now >= nextDetailRefresh
     if refreshDetails then nextDetailRefresh = now + 0.30 end
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
+    nativePanels:Update()
     if refreshDetails then
         UpdateIndicators()
         matrix.UpdateChatFrame()
@@ -3276,24 +3360,6 @@ local function ResizeWindow(window, layout, baseWidth, scale, width, height)
     if layout.widthRatio ~= widthRatio then
         layout.widthRatio = widthRatio
         for control, bounds in pairs(layout.controls) do ResizeControlWidth(control, bounds) end
-    end
-end
-
-local function ApplyDefaultGroupVisibility()
-    if settings.enabled and settings.hideDefaultGroup then
-        local frames = ZO_UnitFramesGroups
-        if not frames or hiddenDefaultGroup then return end
-        hiddenDefaultGroup = frames
-        restoreDefaultGroupHidden = frames:IsHidden()
-        frames:SetHandler("OnShow", function(control)
-            restoreDefaultGroupHidden = false
-            control:SetHidden(true)
-        end, ADDON)
-        frames:SetHidden(true)
-    elseif hiddenDefaultGroup then
-        hiddenDefaultGroup:SetHandler("OnShow", nil, ADDON)
-        hiddenDefaultGroup:SetHidden(restoreDefaultGroupHidden)
-        hiddenDefaultGroup, restoreDefaultGroupHidden = nil, nil
     end
 end
 
@@ -3330,7 +3396,6 @@ local function ApplySettings()
     matrix.UpdateCompass()
     matrix.UpdateChatFrame()
     questTracker:Refresh()
-    ApplyDefaultGroupVisibility()
     nextDetailRefresh = 0
     if ticking then Refresh() end
 end
@@ -3346,6 +3411,7 @@ local function UpdateRunning()
         EVENT_MANAGER:RegisterForUpdate(ADDON, 125, Refresh)
     else
         EVENT_MANAGER:UnregisterForUpdate(ADDON)
+        nativePanels:Update()
         matrix.UpdateCompass()
         alertResize.Stop()
         alertResize.ResetResources()
@@ -3633,6 +3699,24 @@ local function RegisterSettings()
             Checkbox("Upkeep panel", "showIndicators", "Food, equipment condition, inventory space and shortcuts."),
             Checkbox("Quest tracker", "showQuestTracker", "Show the journal and quest actions on the HUD."),
         } },
+        { name = "Native ESO UI", controls = {
+            Checkbox("Hide ESO resource bars", "hideDefaultAttributes",
+                "Hide ESO's Health, Magicka and Stamina bars while ESO Beast shows them. Applies to mount stamina when its ESO Beast meter is enabled."),
+            Checkbox("Hide ESO player buffs and debuffs", "hideDefaultBuffs",
+                "Hide the player effect icons while ESO Beast shows player buffs and debuffs."),
+            Checkbox("Hide ESO ability slots", "hideDefaultSkills",
+                "Hide ESO's weapon ability slots while the ESO Beast ability bars are enabled."),
+            Checkbox("Hide ESO quickslot", "hideDefaultQuickslot",
+                "Hide ESO's active quickslot button while the ESO Beast quickslot display is enabled."),
+            Checkbox("Hide ESO group frames", "hideDefaultGroup",
+                "Hide ESO's party member frames while ESO Beast shows the party."),
+            Checkbox("Hide ESO companion frame", "hideDefaultCompanion",
+                "Hide your companion's ESO frame while ESO Beast shows its companion card."),
+            Checkbox("Hide ESO quest tracker", "hideStockQuestTracker",
+                "Hide ESO's tracker while the Geurts tracker is enabled and there are quests in the journal."),
+            Checkbox("Replace ESO compass frame", "replaceDefaultCompass",
+                "Use the Matrix compass frame and bearing display when the Matrix theme is selected."),
+        } },
         { name = "Player attributes", controls = {
             { type = "header", name = "Resource values" },
             Checkbox("Maximum attribute values", "attributeMax"), Checkbox("Attribute percentages", "attributePercent"),
@@ -3720,7 +3804,7 @@ local function RegisterSettings()
             Checkbox("Group member classes", "showGroupClasses"),
             Checkbox("Group member roles", "showGroupRoles", "Shows the name and icon of the role selected in ESO for each group member."),
             Checkbox("Group buffs reported by ESO", "showGroupBuffs"),
-            Checkbox("Group shield bars", "showGroupShield"), Checkbox("Hide ESO group frames", "hideDefaultGroup"),
+            Checkbox("Group shield bars", "showGroupShield"),
             Checkbox("Maximum group health", "groupMax"), Checkbox("Group health percentages", "groupPercent"),
             { type = "header", name = "Companion card" },
             Checkbox("Companion health percentage", "showCompanionPercent", nil, true),
@@ -3763,8 +3847,6 @@ local function RegisterSettings()
             { type = "header", name = "Quest panel" },
             Slider("Quest tracker size (%)", "questTrackerScale", 75, 175,
                 "Resize the quest tracker and its text independently of the rest of the HUD.", 5),
-            Checkbox("Replace the stock quest tracker", "hideStockQuestTracker",
-                "Hide ESO's tracker while the Geurts tracker is enabled and there are quests in the journal."),
             Checkbox("Unlock quest tracker", "unlockQuestTracker",
                 "With the in-game cursor visible, drag the margin to move the tracker or a corner to resize it."),
             {
@@ -3913,7 +3995,6 @@ local function OnLoaded(_, addonName)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_ACTIVATED, function()
         activeCharacter = true
-        ApplyDefaultGroupVisibility()
         UpdateRunning()
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEACTIVATED, function()
