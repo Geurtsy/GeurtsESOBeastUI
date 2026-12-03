@@ -145,7 +145,10 @@ local skillPreviewWindow, skillPreview
 local playerAlertPreviewWindow, playerAlertPreview
 local playerName, groupHeading, resources, playerBuffs, skillBars, skillPanel, quickslots, indicators
 local groupRows = {}
-local alertResize = { duration = 0.28, updateName = ADDON .. "AlertResize", running = false }
+local alertResize = {
+    duration = 0.28, resourceDuration = 0.22, damageFlashDuration = 0.18,
+    updateName = ADDON .. "AlertResize", running = false,
+}
 local activePalette = THEMES.woodland
 local themedControls, themedBackdrops = {}, {}
 local hiddenDefaultGroup, restoreDefaultGroupHidden
@@ -1549,7 +1552,70 @@ local function Experience(level)
     return GetUnitXP(PLAYER), GetNumExperiencePointsInLevel(level), string.format("Lv. %d XP", level)
 end
 
-local function UpdateAttributes(view, level, previewHealth)
+function alertResize.DrawResource(resource, ratio)
+    if resource.color then
+        SetMeter(resource.meter, ratio, unpack(resource.color))
+    else
+        SetMeter(resource.meter, ratio, HealthColor(ratio))
+    end
+end
+
+function alertResize.DrawDamageFlash(health, now)
+    local flash = health.damageFlash
+    local progress = (now - health.damageFlashStarted) / alertResize.damageFlashDuration
+    if progress >= 1 then
+        health.damageFlashStarted = nil
+        flash.control:SetHidden(true)
+        return
+    end
+    SetCapsuleWidth(flash, health.meter.track.control:GetWidth())
+    flash.control:SetAlpha(0.85 * (1 - progress))
+    flash.control:SetHidden(false)
+end
+
+function alertResize.SetResourceTarget(resource, current, maximum, ratio, now)
+    local previousMaximum = resource.lastMaximum
+    if not previousMaximum or previousMaximum <= 0 or maximum <= 0 then
+        resource.displayRatio = ratio
+        resource.tweenStarted = nil
+    elseif ratio ~= resource.targetRatio then
+        resource.tweenFrom = resource.displayRatio
+        resource.tweenStarted = resource.displayRatio ~= ratio and now or nil
+    end
+    local tookDamage = resource.damageFlash and maximum > 0 and maximum == previousMaximum
+        and current < resource.lastAmount
+    resource.lastAmount, resource.lastMaximum, resource.targetRatio = current, maximum, ratio
+    alertResize.DrawResource(resource, resource.displayRatio)
+    if tookDamage then
+        resource.damageFlashStarted = now
+        alertResize.DrawDamageFlash(resource, now)
+    end
+end
+
+function alertResize.ResetResources()
+    local health = resources.primary[2]
+    if not health.lastMaximum then return end
+    for _, resource in ipairs(resources.primary) do
+        resource.lastMaximum, resource.tweenStarted = nil, nil
+    end
+    health.damageFlashStarted = nil
+    health.damageFlash.control:SetHidden(true)
+end
+
+function alertResize.AdvanceResources(now)
+    for _, resource in ipairs(resources.primary) do
+        if resource.tweenStarted then
+            local progress = Clamp((now - resource.tweenStarted) / alertResize.resourceDuration, 0, 1)
+            local from, target = resource.tweenFrom, resource.targetRatio
+            resource.displayRatio = from + (target - from) * alertResize.Ease(progress)
+            if progress >= 1 then resource.tweenStarted = nil end
+            alertResize.DrawResource(resource, resource.displayRatio)
+        end
+        if resource.damageFlashStarted then alertResize.DrawDamageFlash(resource, now) end
+    end
+end
+
+local function UpdateAttributes(view, level, now, previewHealth)
     local preview = previewHealth ~= nil
     local showShield, showXP, showMount = settings.showPlayerShield, settings.showXP, settings.showMountStamina
     view.shield.control:SetHidden(not showShield)
@@ -1572,16 +1638,19 @@ local function UpdateAttributes(view, level, previewHealth)
             detail = detail == "" and PercentText(ratio) or detail .. "  ·  " .. PercentText(ratio)
         end
         resource.detail:SetText(detail)
+        if preview then
+            alertResize.DrawResource(resource, ratio)
+        else
+            alertResize.SetResourceTarget(resource, current, maximum, ratio, now)
+        end
         if resource.power == POWER_HEALTH then
             healthRatio = maximum > 0 and ratio or nil
-            SetMeter(resource.meter, ratio, HealthColor(ratio))
             if showShield then SetShield(view.shield, preview and 3000 or ReadShield(PLAYER), maximum) end
         else
             if maximum > 0 then
                 if resource.power == POWER_MAGICKA then magickaRatio = ratio end
                 if resource.power == POWER_STAMINA then staminaRatio = ratio end
             end
-            SetMeter(resource.meter, ratio, unpack(resource.color))
         end
     end
 
@@ -2009,7 +2078,7 @@ local function UpdatePlayerAlertPreview()
     local lowHealth = now - preview.started >= 1
     local ratio = lowHealth and math.floor(settings.playerHealthAlertThreshold * 0.75) / 100 or 1
     local width = (ResizeAttributeLayout(preview.view) + 12) * playerLayout.widthRatio
-    local height = UpdateAttributes(preview.view, 50, ratio)
+    local height = UpdateAttributes(preview.view, 50, now, ratio)
     local alertScale = UpdatePlayerAttributeAlert(preview.view, lowHealth and POWER_HEALTH or nil, now, height)
     local maxWidth = width * (1 + settings.playerHealthAlertGrowth / 100)
     local hudScale = settings.scale * settings.playerHeight / 10000
@@ -2216,7 +2285,11 @@ local function UpdatePlayer(now, refreshDetails)
     local level = GetUnitLevel(PLAYER)
     resources.control:SetHidden(not attributesVisible)
     local attributesHeight, healthRatio, magickaRatio, staminaRatio = 0, nil, nil, nil
-    if attributesVisible then attributesHeight, healthRatio, magickaRatio, staminaRatio = UpdateAttributes(resources, level) end
+    if attributesVisible then
+        attributesHeight, healthRatio, magickaRatio, staminaRatio = UpdateAttributes(resources, level, now)
+    else
+        alertResize.ResetResources()
+    end
     local alertPower = SelectPlayerAlert(healthRatio, magickaRatio, staminaRatio)
     UpdatePlayerAttributeAlert(resources, alertPower, now, attributesHeight, not attributesVisible)
     if refreshDetails then
@@ -2267,6 +2340,9 @@ function alertResize.HasPending()
     if resources.alertScaleStarted or skillBars.active.animating or skillBars.back.animating or next(skillMotion.weaponFades) then
         return true
     end
+    for _, resource in ipairs(resources.primary) do
+        if resource.tweenStarted or resource.damageFlashStarted then return true end
+    end
     for index = 1, groupLayout.size do
         if groupRows[index].alertScaleStarted then return true end
     end
@@ -2282,6 +2358,7 @@ end
 function alertResize.Advance()
     local now = GetFrameTimeSeconds()
     skillMotion.AdvanceWeaponFades(now)
+    alertResize.AdvanceResources(now)
     local playerResized = resources.alertScaleStarted ~= nil
     if playerResized then
         UpdatePlayerAttributeAlert(resources, resources.alertPower, now, resources.alertHeight)
@@ -2301,6 +2378,24 @@ function alertResize.Advance()
     if not alertResize.HasPending() then alertResize.Stop() end
 end
 
+function alertResize.Start()
+    if alertResize.running or not alertResize.HasPending() then return end
+    alertResize.running = true
+    EVENT_MANAGER:RegisterForUpdate(alertResize.updateName, 0, alertResize.Advance)
+end
+
+function alertResize.OnPowerUpdate(_, unit, _, power, current, maximum, effective)
+    if unit ~= PLAYER or not ticking or not settings.showAttributes then return end
+    for _, resource in ipairs(resources.primary) do
+        if power == resource.power then
+            local limit = effective > 0 and effective or maximum
+            alertResize.SetResourceTarget(resource, current, limit, Ratio(current, limit), GetFrameTimeSeconds())
+            alertResize.Start()
+            return
+        end
+    end
+end
+
 local function Refresh()
     local now = GetFrameTimeSeconds()
     local refreshDetails = now >= nextDetailRefresh
@@ -2311,10 +2406,7 @@ local function Refresh()
         UpdateIndicators(now)
         RefreshHoveredTooltip(now)
     end
-    if not alertResize.running and alertResize.HasPending() then
-        alertResize.running = true
-        EVENT_MANAGER:RegisterForUpdate(alertResize.updateName, 0, alertResize.Advance)
-    end
+    alertResize.Start()
 end
 
 local function ResizeWindow(window, layout, baseWidth, scale, width, height)
@@ -2394,6 +2486,7 @@ local function UpdateRunning()
     else
         EVENT_MANAGER:UnregisterForUpdate(ADDON)
         alertResize.Stop()
+        alertResize.ResetResources()
         ClearSkillPresses()
         skillMotion.Reset()
         CloseHoveredTooltip()
@@ -2421,6 +2514,15 @@ local function CreateUI()
     local buffWidth = 420
     playerBuffs = CreateBuffs(playerWindow, 12, 28, buffWidth, 0, PLAYER_NAME_HEIGHT, true, 2)
     resources = CreateAttributePanel(playerWindow)
+    local health = resources.primary[2]
+    local track = health.meter.track
+    local flash = CreateCapsule(track.control, healthWidth, track.height, 0, 0, true)
+    for _, slice in ipairs({ flash.left, flash.middle, flash.right }) do
+        slice:SetDrawLayer(DL_OVERLAY)
+        slice:SetColor(1, 0.36, 0.30, 1)
+    end
+    flash.control:SetHidden(true)
+    health.damageFlash = flash
     skillPanel = Backdrop(playerWindow, SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * SKILL_PANEL_PADDING, 1, 0, 0, COLORS.panel, COLORS.border)
     skillPanel:SetMouseEnabled(false)
     skillPanel:SetHidden(true)
@@ -2637,6 +2739,8 @@ local function OnLoaded(_, addonName)
         if IsInGamepadPreferredMode() then OnSkillPressed(actionSlot) end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECT_UPDATE, skillMotion.OnEffectUpdate)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
+    EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED, function(_, changed)
         if changed and ticking and settings.showSkills then Refresh() end
     end)
