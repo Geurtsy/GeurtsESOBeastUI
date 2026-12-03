@@ -1494,7 +1494,11 @@ local function CreateIcon(parent, size, x, y, border, customCounters)
     art:SetMouseEnabled(false)
     local backdrop = Backdrop(art, size, size, 0, 0, COLORS.panel, border)
     local icon = Control(art, CT_TEXTURE, size - 4, size - 4, 2, 2)
+    icon:SetDrawLayer(DL_CONTROLS)
+    icon:SetDrawLevel(1)
     local bevel = GeurtsSettingsMenu.BevelButton(art, ADDON)
+    bevel:SetDrawLayer(DL_CONTROLS)
+    bevel:SetDrawLevel(0)
     SetThemedColor(bevel, COLORS.bevel)
     bevel:SetAlpha(border == COLORS.gold and 1 or 0.8)
     local text
@@ -1504,6 +1508,13 @@ local function CreateIcon(parent, size, x, y, border, customCounters)
     local slot = { cell = cell, frame = frame, art = art, icon = icon, text = text, backdrop = backdrop, bevel = bevel }
     AttachHudTooltip(slot)
     return slot
+end
+
+local function SetIconTexture(slot, texture)
+    if slot.iconTexture ~= texture then
+        slot.icon:SetTexture(texture)
+        slot.iconTexture = texture
+    end
 end
 
 local function CreateBuffs(parent, columns, size, width, x, y, centered, rows)
@@ -1647,7 +1658,7 @@ local function UpdateBuffs(strip, unit, now, visible, includeUtility)
                 slot.text:SetText("+" .. #names)
                 slot.frame.tooltip = table.concat(names, "\n")
             else
-                slot.icon:SetTexture(effect.icon)
+                SetIconTexture(slot, effect.icon)
                 local hasTimer = settings.showBuffTimers and effect.ends < math.huge
                 local stacks = settings.showBuffStacks and (effect.stacks or 0) > 1 and tostring(effect.stacks) or ""
                 slot.text:SetText(hasTimer and FormatBuffTime(math.ceil(effect.ends - now)) or stacks)
@@ -2155,7 +2166,7 @@ end
 local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
     row.control:SetHidden(false)
     local active = category == activeBar
-    local iconOpacity = active and 1 or settings.backBarOpacity / 100
+    local barOpacity = active and 1 or settings.backBarOpacity / 100
     row.keyHeight = keyHeight
     for _, slot in ipairs(row.slots) do
         local actionSlot = slot.actionSlot
@@ -2167,9 +2178,9 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
                 ClearSkillPress(slot)
             end
         end
-        slot.art:SetAlpha(iconOpacity)
+        slot.art:SetAlpha(remaining > 0 and 1 or barOpacity)
         slot.icon:SetHidden(not used)
-        slot.key:SetAlpha(used and keyHeight > 0 and iconOpacity or 0)
+        slot.key:SetAlpha(used and keyHeight > 0 and barOpacity or 0)
         slot.frame.tooltip = nil
         if slot.category ~= category then
             skillMotion.SetWeaponBackdrop(slot.backdrop, slot.bevel, slot.category, category, slot.baseBorder, now)
@@ -2178,7 +2189,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
         slot.effectRemaining, slot.cooldownRemaining = remaining, 0
         local durationText, cooldownText, durationRatio = "", "", 0
         if used then
-            slot.icon:SetTexture(GetSlotTexture(actionSlot, category))
+            SetIconTexture(slot, GetSlotTexture(actionSlot, category))
             slot.frame.tooltip = GetSlotName(actionSlot, category)
             slot.cooldownRemaining = ReadSlotCooldown(actionSlot, category)
             if slot.effectRemaining > 0 then
@@ -2263,7 +2274,7 @@ local function UpdateQuickslot(slot, index, selected)
         return
     end
 
-    slot.icon:SetTexture(GetSlotTexture(index, QUICKSLOT_CATEGORY))
+    SetIconTexture(slot, GetSlotTexture(index, QUICKSLOT_CATEGORY))
     slot.quickslotIndex, slot.selected = index, selected
     slot.itemCount = GetSlotItemCount(index, QUICKSLOT_CATEGORY)
     slot.cooldownRemaining = ReadSlotCooldown(index, QUICKSLOT_CATEGORY)
