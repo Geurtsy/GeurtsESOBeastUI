@@ -5,7 +5,7 @@ An Elder Scrolls Online HUD with player and party frames, companion health, weap
 ## Windows
 
 1. Download **GeurtsESOBeastUISetup.exe** from the [latest GitHub release](https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest).
-2. Run it and click **Install / Update**. The installer detects the ESO AddOns folder in Documents. Use **Browse** for a different location.
+2. Run it and click **Install / Update**. The installer finds the AddOns folder in your active ESO profile, including Documents redirected to OneDrive. If it finds no profile, open ESO once or select the folder with **Browse**.
 3. Enable **! Geurts ESO Beast UI** in ESO's Add-Ons menu. Use **/reloadui** if you installed or updated while already in game.
 
 **Check for updates** shows the latest release and notes from GitHub. **Install / Update** checks the package against the SHA-256 digest in the GitHub release before replacing the add-on.

@@ -31,6 +31,8 @@ internal sealed class InstallerForm : Form
         Margin = new Padding(0, 3, 0, 7),
     };
     private readonly Button browse = MakeButton("Browse");
+    private readonly Button detect = MakeButton("Auto-detect");
+    private bool autoDetectFolder;
     private readonly Button check = MakeButton("Check for updates");
     private readonly Button install = MakeButton("Install / Update", primary: true);
 
@@ -47,7 +49,8 @@ internal sealed class InstallerForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var configured = UpdaterSettings.Load();
-        path.Text = configured.AddOnsPath;
+        autoDetectFolder = configured.UsesAutoDetection;
+        path.Text = configured.ResolveAddOnsPath() ?? "";
         automatic.Checked = !UpdaterSettings.IsConfigured || configured.AutoUpdate;
         UpdateInstalledLabel();
         latest.Text = "Latest release    Checking GitHub";
@@ -71,13 +74,15 @@ internal sealed class InstallerForm : Form
         panel.Controls.Add(Caption("Release notes", 10, bold: true), 0, 2);
         panel.Controls.Add(notes, 0, 3);
 
-        var location = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = new Padding(0, 5, 0, 0) };
+        var location = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Padding = new Padding(0, 5, 0, 0) };
         location.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         location.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         location.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         location.Controls.Add(Caption("ESO AddOns", 10), 0, 0);
         location.Controls.Add(path, 1, 0);
+        location.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         location.Controls.Add(browse, 2, 0);
+        location.Controls.Add(detect, 3, 0);
         panel.Controls.Add(location, 0, 4);
 
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(0, 5, 0, 0), WrapContents = false };
@@ -107,13 +112,20 @@ internal sealed class InstallerForm : Form
         check.Click += async (_, _) => await RunAsync(CheckAsync);
         install.Click += async (_, _) => await RunAsync(InstallAsync);
         browse.Click += (_, _) => SelectFolder();
+        detect.Click += (_, _) =>
+        {
+            autoDetectFolder = true;
+            RefreshFolder();
+            UpdateInstalledLabel();
+            status.Text = path.Text.Length > 0 ? "ESO AddOns folder detected." : MissingFolder;
+        };
         automatic.CheckedChanged += (_, _) =>
         {
             if (!UpdaterSettings.IsConfigured) return;
             try
             {
                 var current = UpdaterSettings.Load();
-                new UpdaterSettings(current.AddOnsPath, automatic.Checked).Apply();
+                new UpdaterSettings(current.AddOnsPath, automatic.Checked, current.UsesAutoDetection).Apply();
                 status.Text = automatic.Checked ? "Automatic updates are enabled for ESO launches." : "Automatic updates are off.";
             }
             catch (Exception error)
@@ -130,7 +142,7 @@ internal sealed class InstallerForm : Form
 
     private async Task RunAsync(Func<Task> operation)
     {
-        install.Enabled = check.Enabled = browse.Enabled = automatic.Enabled = false;
+        install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = false;
         try
         {
             await operation();
@@ -142,36 +154,46 @@ internal sealed class InstallerForm : Form
         }
         finally
         {
-            if (!IsDisposed) install.Enabled = check.Enabled = browse.Enabled = automatic.Enabled = true;
+            if (!IsDisposed) install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = true;
         }
     }
 
     private async Task CheckAsync()
     {
+        RefreshFolder();
         status.Text = "Checking GitHub for the latest release.";
         var release = await github.GetLatestAsync(closing.Token);
         ShowRelease(release);
         var version = UpdateInstalledLabel();
-        status.Text = version is null || version < release.Version
-            ? $"v{release.Version} is available." : "You have the latest add-on version.";
+        status.Text = path.Text.Length == 0 ? MissingFolder
+            : version is null || version < release.Version ? $"v{release.Version} is available." : "You have the latest add-on version.";
     }
 
     private async Task InstallAsync()
     {
+        RefreshFolder();
+        if (path.Text.Length == 0) throw new InvalidOperationException(MissingFolder);
         status.Text = "Checking and installing from GitHub.";
         var release = await github.GetLatestAsync(closing.Token);
         ShowRelease(release);
         var result = await new AddonInstaller(github).UpdateAsync(path.Text, release, closing.Token);
         UpdateInstalledLabel();
-        new UpdaterSettings(path.Text, automatic.Checked).Apply();
+        new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder).Apply();
         status.Text = result.Changed ? $"Installed v{result.Installed}. Use /reloadui if already in ESO."
             : $"v{result.Installed} is current. Automatic updates are {(automatic.Checked ? "on" : "off")}.";
         UpdaterSettings.Log(status.Text);
     }
 
+    private const string MissingFolder = "ESO AddOns folder not found. Open ESO once or choose the folder with Browse.";
+
+    private void RefreshFolder()
+    {
+        if (autoDetectFolder) path.Text = EsoFolders.DetectAddOns() ?? "";
+    }
+
     private Version? UpdateInstalledLabel()
     {
-        var version = AddonInstaller.GetInstalledVersion(path.Text);
+        var version = path.Text.Length > 0 ? AddonInstaller.GetInstalledVersion(path.Text) : null;
         installed.Text = $"Installed    {(version is null ? "Not installed" : $"v{version}")}";
         return version;
     }
@@ -197,6 +219,7 @@ internal sealed class InstallerForm : Form
             status.Text = "Choose the AddOns folder inside the ESO live folder.";
             return;
         }
+        autoDetectFolder = false;
         path.Text = dialog.SelectedPath;
         UpdateInstalledLabel();
         status.Text = "Folder selected. Click Install / Update to save it.";

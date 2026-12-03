@@ -5,7 +5,7 @@ using Microsoft.Win32;
 
 namespace GeurtsESOBeastUI;
 
-internal sealed record UpdaterSettings(string AddOnsPath, bool AutoUpdate)
+internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool? AutoDetect = null)
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AppName = "GeurtsESOBeastUI";
@@ -13,15 +13,16 @@ internal sealed record UpdaterSettings(string AddOnsPath, bool AutoUpdate)
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
     private static readonly string SettingsFile = Path.Combine(DataDirectory, "settings.json");
     internal static readonly string LogFile = Path.Combine(DataDirectory, "updater.log");
-    internal static readonly string DefaultAddOnsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Elder Scrolls Online", "live", "AddOns");
+    internal bool UsesAutoDetection => AutoDetect ?? (AddOnsPath is null || EsoFolders.IsStandardAddOnsPath(AddOnsPath));
+
+    internal string? ResolveAddOnsPath() => UsesAutoDetection ? EsoFolders.DetectAddOns() : AddOnsPath;
 
     internal static bool IsConfigured => File.Exists(SettingsFile);
 
     internal static UpdaterSettings Load() => IsConfigured
         ? JsonSerializer.Deserialize<UpdaterSettings>(File.ReadAllText(SettingsFile))
             ?? throw new InvalidDataException("The updater settings file is empty.")
-        : new UpdaterSettings(DefaultAddOnsPath, false);
+        : new UpdaterSettings(null, false, true);
 
     internal void Apply()
     {

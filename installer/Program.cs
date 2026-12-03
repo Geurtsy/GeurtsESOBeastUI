@@ -23,7 +23,8 @@ internal static class Program
                 case "--disable-auto" when args.Length is 1 or 2:
                     var settings = UpdaterSettings.Load();
                     var addOnsPath = args.Length == 2 ? Path.GetFullPath(args[1]) : settings.AddOnsPath;
-                    new UpdaterSettings(addOnsPath, args[0] == "--enable-auto").Apply();
+                    var autoDetect = args.Length != 2 && settings.UsesAutoDetection;
+                    new UpdaterSettings(autoDetect ? null : addOnsPath, args[0] == "--enable-auto", autoDetect).Apply();
                     return 0;
                 case "--check" when args.Length is 1 or 2:
                 case "--update" when args.Length is 1 or 2:
@@ -44,7 +45,9 @@ internal static class Program
 
     private static async Task CheckOrInstallAsync(string[] args)
     {
-        var path = args.Length == 2 ? Path.GetFullPath(args[1]) : UpdaterSettings.Load().AddOnsPath;
+        var path = (args.Length == 2 ? Path.GetFullPath(args[1]) : UpdaterSettings.Load().ResolveAddOnsPath())
+            ?? throw new InvalidOperationException("The ESO AddOns folder was not found. Open ESO once or choose the folder in the installer.");
+        UpdaterSettings.Log($"ESO AddOns folder: {path}");
         using var github = new GitHubReleases();
         var release = await github.GetLatestAsync(CancellationToken.None);
         if (args[0] == "--check")

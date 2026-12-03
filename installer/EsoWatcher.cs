@@ -49,8 +49,11 @@ internal static class EsoWatcher
             {
                 try
                 {
-                    if (!UpdaterSettings.Load().AutoUpdate) return;
-                    var result = await installer.UpdateAsync(settings.AddOnsPath, null, CancellationToken.None);
+                    var current = UpdaterSettings.Load();
+                    if (!current.AutoUpdate) return;
+                    var addOnsPath = current.ResolveAddOnsPath()
+                        ?? throw new IOException("The ESO AddOns folder was not found. Open ESO once or choose the folder in the installer.");
+                    var result = await installer.UpdateAsync(addOnsPath, null, CancellationToken.None);
                     UpdaterSettings.Log(result.Changed
                         ? $"Automatically installed add-on v{result.Installed}. Reload ESO's UI if already in game."
                         : $"Add-on v{result.Installed} is current.");
