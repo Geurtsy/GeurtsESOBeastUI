@@ -16,6 +16,9 @@ internal static class Program
 
             switch (args[0])
             {
+                case "--verify-package" when args.Length == 3:
+                    AddonInstaller.VerifyPackage(args[1], Version.Parse(args[2]));
+                    return 0;
                 case "--watch" when args.Length == 1:
                     EsoWatcher.Run();
                     return 0;

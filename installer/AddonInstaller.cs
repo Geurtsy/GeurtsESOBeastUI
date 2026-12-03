@@ -57,15 +57,34 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         var installedLibrary = false;
         await ReplacePackageAsync(parent, Folder, async stage =>
         {
-            ExtractFiles(data, stage, Folder, RequiredFiles, AdditionalFiles);
-            var manifest = Path.Combine(stage, Manifest);
-            if (ReadVersion(manifest) != release.Version)
-                throw new InvalidDataException("The version in the packaged manifest does not match the GitHub release.");
-            if (!HasManifestFiles(stage, manifest))
-                throw new InvalidDataException("The package is missing files listed in its add-on manifest.");
+            ExtractAddon(data, stage, release.Version);
             installedLibrary = await EnsureSettingsLibraryAsync(parent, cancellationToken);
         }, cancellationToken);
         return new UpdateResult(release, release.Version, true, installedLibrary);
+    }
+
+    internal static void VerifyPackage(string archive, Version version)
+    {
+        var data = File.ReadAllBytes(archive);
+        var stage = Directory.CreateTempSubdirectory("GeurtsESOBeastUI-");
+        try
+        {
+            ExtractAddon(data, stage.FullName, version);
+        }
+        finally
+        {
+            stage.Delete(recursive: true);
+        }
+    }
+
+    private static void ExtractAddon(byte[] data, string stage, Version version)
+    {
+        ExtractFiles(data, stage, Folder, RequiredFiles, AdditionalFiles);
+        var manifest = Path.Combine(stage, Manifest);
+        if (ReadVersion(manifest) != version)
+            throw new InvalidDataException($"The version in the packaged manifest does not match v{version}.");
+        if (!HasManifestFiles(stage, manifest))
+            throw new InvalidDataException("The package is missing files listed in its add-on manifest.");
     }
 
     private async Task<bool> EnsureSettingsLibraryAsync(string parent, CancellationToken cancellationToken)
