@@ -55,7 +55,7 @@ local GROUP_PREVIEW_UPDATE = ADDON .. "GroupAlertPreview"
 local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
-local indicatorLayout = { width = 360, height = 72, inset = 9, statusX = 93 }
+local indicatorLayout = { width = 360, height = 91, inset = 9, statusX = 93 }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
 
@@ -511,6 +511,10 @@ local function ReadEquipmentCondition()
     return lowest
 end
 
+function indicatorLayout.SetCapacity(label, used, usable)
+    label:SetText(usable > 0 and (NumberText(used) .. " / " .. NumberText(usable)) or "–")
+end
+
 local function UpdateIndicators()
     local visible = settings.enabled and settings.showIndicators
     indicators.control:SetHidden(not visible)
@@ -548,6 +552,11 @@ local function UpdateIndicators()
         indicators.gear:SetText("No repairable gear")
     end
     SetThemedColor(indicators.gear, repair and COLORS.cooldownText or COLORS.text)
+
+    indicatorLayout.SetCapacity(indicators.bagSpace, GetNumBagUsedSlots(BAG_BACKPACK), GetBagUseableSize(BAG_BACKPACK))
+    indicatorLayout.SetCapacity(indicators.bankSpace,
+        GetNumBagUsedSlots(BAG_BANK) + GetNumBagUsedSlots(BAG_SUBSCRIBER_BANK),
+        GetBagUseableSize(BAG_BANK) + GetBagUseableSize(BAG_SUBSCRIBER_BANK))
 end
 
 local function AnchorIndicators()
@@ -605,6 +614,8 @@ local function CreateIndicators()
     local width, height = indicatorLayout.width, indicatorLayout.height
     local inset, statusX = indicatorLayout.inset, indicatorLayout.statusX
     local titleWidth, statusWidth = statusX - inset - 2, width - statusX - inset
+    local capacityWidth = (width - 2 * inset - 20) / 2
+    local bankX = width - inset - capacityWidth
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
     panel:SetClampedToScreen(true)
@@ -615,13 +626,19 @@ local function CreateIndicators()
     end)
     local foodTitle = Label(panel, titleWidth, 17, inset, 5, 12, COLORS.gold, nil, true)
     local gearTitle = Label(panel, titleWidth, 17, inset, 24, 12, COLORS.gold, nil, true)
+    local bagTitle = Label(panel, titleWidth, 17, inset, 43, 12, COLORS.gold, nil, true)
+    local bankTitle = Label(panel, titleWidth, 17, bankX, 43, 12, COLORS.gold, nil, true)
     foodTitle:SetText("Food / drink")
     gearTitle:SetText("Gear")
+    bagTitle:SetText("Bag space")
+    bankTitle:SetText("Bank space")
     indicators = {
         control = panel,
         food = Label(panel, statusWidth, 17, statusX, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
         foodTimer = Label(panel, 1, 17, 0, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
         gear = Label(panel, statusWidth, 17, statusX, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+        bagSpace = Label(panel, capacityWidth - titleWidth, 17, inset + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+        bankSpace = Label(panel, capacityWidth - titleWidth, 17, bankX + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
     }
     AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -inset, 5)
     indicators.foodTimer:SetHidden(true)
@@ -634,7 +651,7 @@ local function CreateIndicators()
     }) do
         local filter = shortcut.filter
         local x = buttonLeft + (index - 1) * (buttonWidth + buttonGap)
-        local _, label = CreateHudButton(panel, buttonWidth, 19, x, 46, function()
+        local _, label = CreateHudButton(panel, buttonWidth, 19, x, 65, function()
             indicatorLayout.OpenInventory(filter)
         end)
         label:SetText(shortcut.text)
@@ -2720,7 +2737,7 @@ local function RegisterSettings()
         Checkbox("Group shield bars", "showGroupShield"), Checkbox("Hide ESO group frames", "hideDefaultGroup"),
         Checkbox("Maximum group health", "groupMax"), Checkbox("Group health percentages", "groupPercent"),
         { type = "header", name = "Indicators" },
-        Checkbox("Food and repair panel", "showIndicators"),
+        Checkbox("Notification HUD", "showIndicators", "Show food, gear condition, and bag and bank space."),
         Checkbox("Unlock indicator panel", "unlockIndicators", "Enable the in-game cursor and drag the panel to move it."),
         Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
             "Warns when any equipped item's durability falls below this percentage."),
