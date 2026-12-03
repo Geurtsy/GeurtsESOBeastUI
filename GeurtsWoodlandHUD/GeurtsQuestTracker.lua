@@ -10,8 +10,6 @@ local NAV_SPACE = NAV_HEIGHT + FOOTER_GAP
 local EMPTY_HEIGHT = 21
 local RESIZE_UPDATE = NAME .. "Resize"
 local HIDE, SHOW = -1, 1
-local UNTRACKED_MARKER_COLOR = {r = 1, g = 0.84, b = 0.20}
-local UNFINISHED_MARKER_COLOR = {r = 1, g = 0.27, b = 0.24}
 
 local getCalamathTooltip
 if CQuestTracker and CQuestTracker.SetSharedEnvironment and getfenv and setfenv then
@@ -123,9 +121,10 @@ function tracker:SyncCompassOffers(hide)
 end
 
 function tracker:GetQuestMarkerColor(quest, pinType)
-    if quest.focused or quest.tracked then return self.settings.trackedQuestMarkerColor end
-    if quest.ending or self.endingTypes[pinType] then return UNTRACKED_MARKER_COLOR end
-    return UNFINISHED_MARKER_COLOR
+    local settings = self.settings
+    if quest.focused or quest.tracked then return settings.trackedQuestMarkerColor end
+    if quest.ending or self.endingTypes[pinType] then return settings.untrackedQuestMarkerColor end
+    return settings.unfinishedQuestMarkerColor
 end
 
 function tracker:SyncCompassMarkerColors(quests)
