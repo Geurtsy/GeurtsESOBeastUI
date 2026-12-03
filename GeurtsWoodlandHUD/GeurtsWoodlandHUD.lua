@@ -59,16 +59,20 @@ local indicatorLayout = { width = 224, height = 72 }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
 
--- Provisioning effect IDs, including recovery drinks. XP and festival effects are excluded.
+-- Provisioning effect IDs, cross-checked against LibFoodDrinkBuff v19. XP buffs are excluded.
 local FOOD_EFFECT_IDS = {}
 for _, id in ipairs({
-    17407, 17577, 17581, 17614, 61218, 61255, 61257, 61259, 61260, 61261, 61294,
-    61335, 61340, 61341, 61344, 61345, 61350, 66124, 66125, 66127, 66128, 66129, 66130,
-    66131, 66132, 66136, 66137, 66140, 66141, 66551, 66568, 68411, 68412, 68413, 68416,
-    72816, 72819, 72822, 72824, 72956, 72957, 72959, 72960, 72961, 72962,
-    84678, 84681, 84700, 84704, 84709, 84720, 84725, 84731, 84735, 85484,
-    86559, 86673, 86746, 86749, 89955, 89957, 89971, 100488, 100498, 100502,
-    107748, 107789, 127531, 127572, 127596,
+    17407, 17577, 17581, 17608, 17614, 61218, 61255, 61257, 61259, 61260,
+    61261, 61294, 61322, 61325, 61328, 61335, 61340, 61341, 61344, 61345,
+    61350, 66124, 66125, 66127, 66128, 66129, 66130, 66131, 66132, 66136,
+    66137, 66140, 66141, 66551, 66568, 66576, 66586, 66590, 66594, 68411,
+    68412, 68413, 68416, 72816, 72819, 72822, 72824, 72956, 72957, 72959,
+    72960, 72961, 72962, 72965, 72968, 72971, 84678, 84681, 84700, 84704,
+    84709, 84720, 84725, 84731, 84732, 84733, 84735, 84736, 85484, 85497,
+    86559, 86560, 86673, 86674, 86677, 86678, 86746, 86747, 86749, 86787,
+    86789, 86791, 89955, 89957, 89971, 92433, 92435, 92437, 92474, 92476,
+    92477, 100488, 100498, 100502, 107748, 107789, 127531, 127537, 127572, 127578,
+    127596, 127619, 127736, 148633, 267468,
 }) do
     FOOD_EFFECT_IDS[id] = true
 end
@@ -462,27 +466,33 @@ local function FormatBuffTime(seconds)
     return tostring(seconds), seconds .. "s"
 end
 
-local function ReadFoodTime(now)
+local function ReadFoodStatus()
     local library = LIB_FOOD_DRINK_BUFF or LibFoodDrinkBuff
-    if library and type(library.GetFoodBuffInfos) == "function" then
-        local _, _, id, _, _, ends = library:GetFoodBuffInfos(PLAYER)
-        if id and ends and ends > now then return ends - now end
+    local classify = library and type(library.IsAbilityAFoodOrDrinkBuff) == "function"
+        and library.IsAbilityAFoodOrDrinkBuff
+    local libraryFoodId, banditsFoodId
+    if not classify and library and type(library.GetFoodBuffInfos) == "function" then
+        local _, _, id = library:GetFoodBuffInfos(PLAYER)
+        libraryFoodId = id
     end
-
-    local banditsFoodId
     if BUI and type(BUI.GetFoodBuff) == "function" then
         local _, id = BUI.GetFoodBuff()
         banditsFoodId = id
     end
-    local latestEnd = now
+
+    local now = GetGameTimeSeconds()
+    local active, latestEnd = false, now
     for index = 1, GetNumBuffs(PLAYER) do
         local _, _, ends, _, _, _, _, effectType, _, _, id = GetUnitBuffInfo(PLAYER, index)
-        if effectType == BUFF_EFFECT_TYPE_BUFF and ends and ends > latestEnd and id and
-            (id == banditsFoodId or FOOD_EFFECT_IDS[id]) then
-            latestEnd = ends
+        if id and id > 0 and effectType ~= BUFF_EFFECT_TYPE_DEBUFF and
+            (not ends or ends == 0 or ends > now) and
+            (FOOD_EFFECT_IDS[id] or id == libraryFoodId or id == banditsFoodId or
+                (classify and classify(library, id))) then
+            active = true
+            if ends and ends > latestEnd then latestEnd = ends end
         end
     end
-    if latestEnd > now then return latestEnd - now end
+    return active, latestEnd > now and latestEnd - now or nil
 end
 
 local function ReadEquipmentCondition()
@@ -496,18 +506,18 @@ local function ReadEquipmentCondition()
     return lowest
 end
 
-local function UpdateIndicators(now)
+local function UpdateIndicators()
     local visible = settings.enabled and settings.showIndicators
     indicators.control:SetHidden(not visible)
     if not visible then return end
-    local foodTime = ReadFoodTime(now)
+    local foodActive, foodTime = ReadFoodStatus()
     if foodTime then
         local _, time = FormatBuffTime(math.ceil(foodTime))
         indicators.food:SetText("Active  ·  " .. time)
     else
-        indicators.food:SetText("Eat or drink")
+        indicators.food:SetText(foodActive and "Active" or "Eat or Drink")
     end
-    SetThemedColor(indicators.food, foodTime and COLORS.text or COLORS.cooldownText)
+    SetThemedColor(indicators.food, foodActive and COLORS.text or COLORS.cooldownText)
 
     local condition = ReadEquipmentCondition()
     local repair = condition and condition < settings.repairWarningPercent
@@ -2403,7 +2413,7 @@ local function Refresh()
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
     if refreshDetails then
-        UpdateIndicators(now)
+        UpdateIndicators()
         RefreshHoveredTooltip(now)
     end
     alertResize.Start()
