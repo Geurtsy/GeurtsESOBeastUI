@@ -24,7 +24,6 @@ local SKILL_PANEL_PADDING = 8
 local SKILL_KEY_HEIGHT = 14
 local SKILL_PRESS_MS = 220
 local SKILL_DURATION_BAR_INSET = 2
-local SKILL_COUNTER_BUTTON = ADDON .. "SkillCounterButton"
 local skillMotion = {
     previewUpdate = ADDON .. "SkillDurationPreview",
     previewButton = ADDON .. "SkillDurationPreviewButton",
@@ -115,7 +114,7 @@ local THEMES = {
         [COLORS.text] = {0.89, 1, 0.93, 1},
         [COLORS.muted] = {0.58, 0.76, 0.66, 1},
         [COLORS.gold] = {0.49, 1, 0.65, 1},
-        [COLORS.magicka] = {0.27, 0.89, 1, 1},
+        [COLORS.magicka] = {0.30, 0.79, 1, 1},
         [COLORS.green] = {0.30, 1, 0.56, 1},
         [COLORS.stamina] = {0.77, 0.96, 0.32, 1},
         [COLORS.xp] = {0.40, 0.75, 0.53, 1},
@@ -144,9 +143,11 @@ local DEFAULTS = {
     playerStaminaAlerts = true, playerStaminaAlertThreshold = 20,
     primaryStat = "magicka",
     showSkills = true, bothSkills = true, showQuickslots = true,
+    showQuickslotWheel = true, showActiveQuickslot = true,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
     showSkillHotkeys = true, showSkillDurations = true, showSkillDurationBars = true,
+    showBackBarHotkeys = true,
     skillDurationBarWidth = 5,
     skillExpiryPulseSeconds = 0.5,
     showSkillExpiryAlerts = true,
@@ -158,6 +159,10 @@ local DEFAULTS = {
     attributeMax = false, attributePercent = false, groupMax = false, groupPercent = true,
     healthSectionWidth = 100,
     showIndicators = true, unlockIndicators = false, repairWarningPercent = 20,
+    showInventoryShortcuts = true, showReloadButton = true,
+    showMatrixChat = true,
+    chatSidePadding = 10, chatTopPadding = 12, chatBottomPadding = 10,
+    chatOpacity = 90, chatFadeAmount = 65,
     scale = 100, playerWidth = 100, playerHeight = 100, groupWidth = 100, groupHeight = 100, opacity = 100,
     playerBottom = 160, groupLeft = 24, groupTop = 175,
     playerSectionGap = 12,
@@ -195,8 +200,10 @@ local groupLayout = {
 local squareContentsLayout = { widthRatio = 1, controls = {} }
 local matrix = {
     font = "GeurtsWoodlandHUD/IBMPlexMono-Medium.slug|%d|soft-shadow-thin",
+    panelTexture = "/" .. ADDON .. "/MatrixPanel.dds",
     fonts = {}, captions = {}, decorations = {}, resourceTitles = {},
     frames = {},
+    chat = { originalAlpha = {} },
     resourcePaddingX = 18, resourcePaddingY = 8,
     skillPaddingX = 18, skillPaddingY = 12,
 }
@@ -398,16 +405,16 @@ function matrix.PaintPanel(panel, center, edge)
     for _, tile in ipairs(frame.edge) do tile:SetColor(edge[1], edge[2], edge[3], edge[4] * 0.76) end
 end
 
-function matrix.RoundPanel(panel)
-    -- The atlas has separate fill and outline masks. Eight-unit corner slices
-    -- keep their radius when the middle slices stretch with the panel.
+function matrix.RoundPanel(panel, radius, bracketInset)
+    -- The atlas has separate fill and outline masks with fixed-size corner slices.
+    radius = radius or 8
     local points = {
         {TOPLEFT, TOPLEFT, TOPRIGHT, TOPRIGHT},
         {TOPLEFT, TOPLEFT, TOPRIGHT, TOPRIGHT},
         {BOTTOMLEFT, BOTTOMLEFT, BOTTOMRIGHT, BOTTOMRIGHT},
         {BOTTOMLEFT, BOTTOMLEFT, BOTTOMRIGHT, BOTTOMRIGHT},
     }
-    local offsets, pixels = {0, 8, -8, 0}, {8, 24, 40, 56}
+    local offsets, pixels = {0, radius, -radius, 0}, {8, 24, 40, 56}
     local frame = { fill = {}, edge = {} }
     matrix.frames[panel] = frame
     for _, layer in ipairs({{tiles = frame.fill, shift = 0}, {tiles = frame.edge, shift = 64}}) do
@@ -415,7 +422,7 @@ function matrix.RoundPanel(panel)
             for x = 1, 3 do
                 if layer.shift == 0 or x ~= 2 or y ~= 2 then
                     local tile = matrix.Decoration(WM:CreateControl(nil, panel, CT_TEXTURE))
-                    tile:SetTexture("/" .. ADDON .. "/MatrixPanel.dds")
+                    tile:SetTexture(matrix.panelTexture)
                     tile:SetTextureCoords((pixels[x] + layer.shift) / 128, (pixels[x + 1] + layer.shift) / 128,
                         pixels[y] / 64, pixels[y + 1] / 64)
                     tile:SetAnchor(TOPLEFT, panel, points[y][x], offsets[x], offsets[y])
@@ -428,9 +435,149 @@ function matrix.RoundPanel(panel)
             end
         end
     end
-    matrix.Corners(panel, 6)
+    if bracketInset ~= false then matrix.Corners(panel, bracketInset or 6) end
     local colors = themedBackdrops[panel]
     matrix.PaintPanel(panel, ThemeColor(colors.center), ThemeColor(colors.edge))
+end
+
+function matrix.SampleWhite(texture)
+    texture:SetTexture(matrix.panelTexture)
+    texture:SetTextureCoords(0.20, 0.30, 0.40, 0.60)
+end
+
+function matrix.UpdateChatPadding(container)
+    local chat = matrix.chat
+    local window = container.control
+    local windowTop = window:GetTop()
+    local tabTop = windowTop - 24
+    for _, item in ipairs(container.windows or {}) do
+        local tab = item.tab
+        if tab and not tab:IsHidden() then tabTop = math.min(tabTop, tab:GetTop()) end
+    end
+    local sides, top, bottom = settings.chatSidePadding, windowTop - tabTop + settings.chatTopPadding,
+        settings.chatBottomPadding
+    if sides == chat.sides and top == chat.top and bottom == chat.bottom then return end
+    chat.sides, chat.top, chat.bottom = sides, top, bottom
+
+    chat.body:ClearAnchors()
+    chat.body:SetAnchor(TOPLEFT, window, TOPLEFT, -sides, -top)
+    chat.body:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, sides, bottom)
+    -- Clamp the expanded frame to the screen without replacing the saved chat anchors.
+    local leftInset, topInset, rightInset, bottomInset = unpack(chat.originalInsets)
+    window:SetClampedToScreenInsets(math.min(leftInset, -sides), math.min(topInset, -top),
+        math.max(rightInset, sides), math.max(bottomInset, bottom))
+end
+
+function matrix.UpdateChatOpacity()
+    local chat = matrix.chat
+    local maximum = settings.chatOpacity / 100
+    local minimum = maximum * (1 - settings.chatFadeAmount / 100)
+    if chat.minimumAlpha == minimum and chat.maximumAlpha == maximum then return end
+    chat.minimumAlpha, chat.maximumAlpha = minimum, maximum
+    for _, animation in ipairs(chat.animations) do
+        animation:Stop()
+        animation:SetMinMaxAlpha(minimum, maximum)
+        animation:GetControl():SetAlpha(chat.focused and maximum or minimum)
+    end
+end
+
+function matrix.CreateChatFrame(system, container, editBackdrop)
+    local chat = matrix.chat
+    local window = container.control
+    chat.divider = window:GetNamedChild("Divider")
+    chat.body = Backdrop(window, 1, 1, 0, 0, {0.016, 0.042, 0.031, 1}, {0.30, 0.70, 0.48, 1})
+    chat.body:SetInheritAlpha(false)
+    matrix.RoundPanel(chat.body)
+
+    chat.input = Backdrop(editBackdrop, 1, 1, 0, 0, {0.022, 0.088, 0.056, 0.93}, {0.37, 0.79, 0.55, 0.92})
+    chat.input:ClearAnchors()
+    chat.input:SetAnchorFill(editBackdrop)
+    chat.input:SetInheritAlpha(false)
+    matrix.RoundPanel(chat.input, 5, false)
+    chat.animations = {ZO_AlphaAnimation:New(chat.body), ZO_AlphaAnimation:New(chat.input)}
+
+    SecurePostHook(container, "FadeIn", function(_, delay)
+        if not chat.active then return end
+        chat.focused = true
+        for _, animation in ipairs(chat.animations) do animation:FadeIn(delay or 0, 350) end
+    end)
+    SecurePostHook(container, "FadeOut", function(_, delay)
+        if not chat.active or container.fadeInReferences > 0 or system:IsTextEntryOpen() then return end
+        chat.focused = false
+        for _, animation in ipairs(chat.animations) do animation:FadeOut(delay or 3000, 350) end
+    end)
+
+    chat.tabUnderline = matrix.Solid(chat.body, DL_CONTROLS, 0.40, 1, 0.64, 0.95)
+    chat.tabUnderline:SetHidden(true)
+    if chat.divider then
+        local rule = matrix.Solid(chat.body, DL_CONTROLS, 0.27, 0.54, 0.38, 0.82)
+        rule:SetAnchor(TOPLEFT, chat.divider, TOPLEFT, 0, 1)
+        rule:SetAnchor(BOTTOMRIGHT, chat.divider, TOPRIGHT, 0, 2)
+    end
+end
+
+function matrix.UpdateChatFrame()
+    local chat = matrix.chat
+    local system = KEYBOARD_CHAT_SYSTEM
+    local container = system and system.primaryContainer
+    local editBackdrop = system and system.textEntry and system.textEntry.editBg
+    local keyboard = not ZO_ChatSystem_ShouldUseKeyboardChatSystem or ZO_ChatSystem_ShouldUseKeyboardChatSystem()
+    local visible = settings.enabled and settings.showMatrixChat and activePalette == THEMES.matrix
+        and keyboard and container and editBackdrop
+    if not visible then
+        if not chat.active then return end
+        for control, alpha in pairs(chat.originalAlpha) do
+            control:SetAlpha(alpha)
+            chat.originalAlpha[control] = nil
+        end
+        chat.editBackdrop:SetCenterColor(unpack(chat.editCenter))
+        chat.editBackdrop:SetEdgeColor(unpack(chat.editEdge))
+        chat.window:SetClampedToScreenInsets(unpack(chat.originalInsets))
+        for _, animation in ipairs(chat.animations) do animation:Stop() end
+        chat.body:SetHidden(true)
+        chat.input:SetHidden(true)
+        chat.active = false
+        return
+    end
+
+    if not chat.body then matrix.CreateChatFrame(system, container, editBackdrop) end
+    if not chat.active then
+        chat.window = container.control
+        chat.originalInsets = {chat.window:GetClampedToScreenInsets()}
+        chat.sides, chat.top, chat.bottom = nil, nil, nil
+        chat.minimumAlpha, chat.maximumAlpha = nil, nil
+        chat.focused = container.fadeInReferences > 0 or system:IsTextEntryOpen() or container:IsMouseInside()
+        chat.editBackdrop = editBackdrop
+        chat.editCenter = {editBackdrop:GetCenterColor()}
+        chat.editEdge = {editBackdrop:GetEdgeColor()}
+        -- The native edit box is a child of this backdrop. Keep the control visible and mute only its artwork.
+        editBackdrop:SetCenterColor(chat.editCenter[1], chat.editCenter[2], chat.editCenter[3], 0)
+        editBackdrop:SetEdgeColor(chat.editEdge[1], chat.editEdge[2], chat.editEdge[3], 0)
+        chat.body:SetHidden(false)
+        chat.input:SetHidden(false)
+        chat.active = true
+    end
+    matrix.UpdateChatPadding(container)
+    matrix.UpdateChatOpacity()
+
+    local function MuteChrome(control)
+        if control and chat.originalAlpha[control] == nil then
+            chat.originalAlpha[control] = control:GetAlpha()
+            control:SetAlpha(0)
+        end
+    end
+    MuteChrome(container.backdrop)
+    MuteChrome(chat.divider)
+    MuteChrome(BUI_Chat_Edge)
+
+    local selected = container.tabGroup and container.tabGroup:GetClickedButton()
+    if selected and selected ~= chat.selectedTab then
+        chat.tabUnderline:ClearAnchors()
+        chat.tabUnderline:SetAnchor(TOPLEFT, selected, BOTTOMLEFT, 5, -3)
+        chat.tabUnderline:SetAnchor(BOTTOMRIGHT, selected, BOTTOMRIGHT, -5, -1)
+    end
+    chat.selectedTab = selected
+    chat.tabUnderline:SetHidden(not selected or selected:IsHidden())
 end
 
 function playerLayout:AttributePadding()
@@ -449,7 +596,6 @@ function matrix.Apply()
         label:SetColor(unpack(ThemeColor(isMatrix and color or COLORS.text)))
     end
     for _, decoration in ipairs(matrix.decorations) do decoration:SetHidden(not isMatrix) end
-    if indicators then matrix.PositionIndicators() end
     if groupLayout.companion then matrix.PositionCompanion(groupLayout.companion) end
 end
 
@@ -507,26 +653,24 @@ local function CreateCapsule(parent, width, height, x, y, fill)
     return capsule
 end
 
-local function CreateMeter(parent, width, height, x, y, segments)
+local function CreateMeter(parent, width, height, x, y, matrixStyle, matrixHeight)
     local frame = CreateCapsule(parent, width, height, x, y)
     local fill = CreateCapsule(frame.control, width - 2, height - 2, 1, 1, true)
     fill.track = frame
     fill.maxWidth = width - 2
     local bounds = controlLayout[fill.control]
     fill.widthRatio = bounds and bounds.layout.widthRatio or 1
-    if segments then
-        local flat = { dividers = {} }
+    if matrixStyle then
+        local flat = { gradient = matrixStyle == "gradient" }
         flat.track = matrix.Solid(frame.control, DL_BACKGROUND, 0.09, 0.20, 0.14, 1)
-        flat.track:SetAnchorFill(frame.control)
-        flat.fill = matrix.Solid(flat.track, DL_CONTROLS, 1, 1, 1, 1)
+        flat.track:SetHeight(matrixHeight or height)
+        flat.track:SetAnchor(TOPLEFT, frame.control, TOPLEFT, 0, 0)
+        flat.track:SetAnchor(TOPRIGHT, frame.control, TOPRIGHT, 0, 0)
+        flat.fill = WM:CreateControl(nil, flat.track, CT_TEXTURE)
+        matrix.SampleWhite(flat.fill)
+        flat.fill:SetDrawLayer(DL_CONTROLS)
         flat.fill:SetAnchor(TOPLEFT, flat.track, TOPLEFT, 1, 1)
-        flat.fill:SetHeight(height - 2)
-        for index = 1, segments - 1 do
-            local divider = matrix.Solid(flat.track, DL_CONTROLS, 0.025, 0.07, 0.043, 1)
-            divider:SetDimensions(1, height - 2)
-            divider:SetDrawTier(DT_HIGH)
-            flat.dividers[index] = divider
-        end
+        flat.fill:SetHeight((matrixHeight or height) - 2)
         flat.track:SetHidden(true)
         fill.flat = flat
     end
@@ -552,13 +696,11 @@ local function SetMeter(meter, ratio, red, green, blue, alpha)
             local width = math.max(0, (meter.maxWidth + 2) * widthRatio - 2)
             flat.fill:SetHidden(ratio <= 0)
             flat.fill:SetWidth(math.max(1, width * ratio))
-            flat.fill:SetCenterColor(red, green, blue, alpha)
-            if width ~= flat.width then
-                flat.width = width
-                for index, divider in ipairs(flat.dividers) do
-                    divider:ClearAnchors()
-                    divider:SetAnchor(TOPLEFT, flat.track, TOPLEFT, 1 + index * width / (#flat.dividers + 1), 1)
-                end
+            if flat.gradient then
+                flat.fill:SetGradientColors(ORIENTATION_HORIZONTAL, red * 0.48, green * 0.58, blue * 0.76, alpha,
+                    red, green, blue, alpha)
+            else
+                flat.fill:SetColor(red, green, blue, alpha)
             end
             return
         end
@@ -583,7 +725,7 @@ local function CreateResource(parent, name, x, y, width, primary, color, shortNa
         control = control,
         title = title,
         value = Label(control, 52, 16, width - 52, 0, primary and 13 or 12, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
-        meter = CreateMeter(control, width, primary and 11 or 5, 0, 17, primary and 12 or 1),
+        meter = CreateMeter(control, width, primary and 11 or 5, 0, 17, "gradient", not primary and 8 or nil),
         detail = primary and Label(control, width, 14, 0, 28, 11, COLORS.muted, TEXT_ALIGN_RIGHT),
     }
 end
@@ -621,6 +763,10 @@ local function ResizeAttributeLayout(view)
     if backgroundBounds.width ~= backgroundWidth then SetLayoutWidth(view.background, backgroundWidth) end
     if backgroundBounds.x ~= -paddingX or backgroundBounds.y ~= -paddingY then
         AnchorControl(view.background, TOPLEFT, view.card, -paddingX, -paddingY)
+    end
+    local xpProgressY = activePalette == THEMES.matrix and 27 or 23
+    if controlLayout[view.xp.progress].y ~= xpProgressY then
+        AnchorControl(view.xp.progress, TOPLEFT, view.xp.control, 0, xpProgressY)
     end
     return layoutWidth
 end
@@ -770,7 +916,9 @@ end
 function matrix.PositionIndicators()
     local panel = indicators.control
     local isMatrix = activePalette == THEMES.matrix
+    local showShortcuts, showReload = settings.showInventoryShortcuts, settings.showReloadButton
     local height = isMatrix and 80 or indicatorLayout.height
+    if not (showShortcuts or showReload) then height = height - 25 end
     panel:SetHeight(height)
     indicators.background:SetHeight(height)
     for _, item in ipairs(indicators.positions) do
@@ -779,6 +927,18 @@ function matrix.PositionIndicators()
         AnchorControl(control, TOPLEFT, panel, x, y)
         control:SetWidth(width)
     end
+    local buttons = indicators.buttons
+    local rowWidth = (showShortcuts and buttons.shortcutWidth or 0) + (showReload and buttons.reloadWidth or 0)
+    if showShortcuts and showReload then rowWidth = rowWidth + buttons.reloadGap end
+    local left = (indicatorLayout.width - rowWidth) / 2
+    local y = isMatrix and 55 or 65
+    for index, button in ipairs(buttons.shortcuts) do
+        button:SetHidden(not showShortcuts)
+        AnchorControl(button, TOPLEFT, panel, left + (index - 1) * (buttons.width + buttons.gap), y)
+    end
+    buttons.reload:SetHidden(not showReload)
+    local reloadX = showShortcuts and left + buttons.shortcutWidth + buttons.reloadGap or left
+    AnchorControl(buttons.reload, TOPLEFT, panel, reloadX, y)
 end
 
 local function AnchorIndicators()
@@ -888,29 +1048,31 @@ local function CreateIndicators()
     local buttonWidth, buttonGap = 64, 7
     local reloadWidth, reloadGap = 74, 14
     local shortcutWidth = 3 * buttonWidth + 2 * buttonGap
-    local buttonLeft = (width - shortcutWidth - reloadGap - reloadWidth) / 2
+    local shortcuts = {}
     for index, shortcut in ipairs({
         { text = "Eat", filter = ITEM_TYPE_DISPLAY_CATEGORY_FOOD },
         { text = "Drink", filter = ITEM_TYPE_DISPLAY_CATEGORY_DRINK },
         { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM },
     }) do
         local filter = shortcut.filter
-        local x = buttonLeft + (index - 1) * (buttonWidth + buttonGap)
-        local button, label = CreateHudButton(panel, buttonWidth, 19, x, 65, function()
+        local button, label = CreateHudButton(panel, buttonWidth, 19, 0, 65, function()
             indicatorLayout.OpenInventory(filter)
         end)
         matrix.Caption(label, shortcut.text)
-        indicators.positions[#indicators.positions + 1] = {button, {x, 65, buttonWidth}, {x, 55, buttonWidth}}
+        shortcuts[index] = button
     end
-    local reloadX = buttonLeft + shortcutWidth + reloadGap
-    local reload, label = CreateHudButton(panel, reloadWidth, 19, reloadX, 65, function() ReloadUI() end)
+    local reload, label = CreateHudButton(panel, reloadWidth, 19, 0, 65, function() ReloadUI() end)
     matrix.Caption(label, "Reload UI")
     SetThemedColor(label, COLORS.gold)
     reload:SetHandler("OnMouseEnter", function(control)
         ZO_Tooltips_ShowTextTooltip(control, BOTTOM, "Reload the ESO interface")
     end)
     reload:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
-    indicators.positions[#indicators.positions + 1] = {reload, {reloadX, 65, reloadWidth}, {reloadX, 55, reloadWidth}}
+    indicators.buttons = {
+        shortcuts = shortcuts, reload = reload, width = buttonWidth, gap = buttonGap,
+        shortcutWidth = shortcutWidth, reloadWidth = reloadWidth, reloadGap = reloadGap,
+    }
+    matrix.PositionIndicators()
 end
 
 local function AddTooltipLine(tooltip, message, heading)
@@ -1718,7 +1880,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
         end
         slot.art:SetAlpha(iconOpacity)
         slot.icon:SetHidden(not used)
-        slot.key:SetAlpha(used and settings.showSkillHotkeys and iconOpacity or 0)
+        slot.key:SetAlpha(used and keyHeight > 0 and iconOpacity or 0)
         slot.frame.tooltip = nil
         if slot.category ~= category then
             skillMotion.SetWeaponBackdrop(slot.backdrop, slot.bevel, slot.category, category, slot.baseBorder, now)
@@ -1771,7 +1933,7 @@ local function CreateQuickslots(parent)
     local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
     active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true, true)
-    return { control = control, slots = slots, active = active, height = activeSize }
+    return { control = control, slots = slots, active = active, height = activeSize, wheelWidth = quickWidth }
 end
 
 local function ReadQuickslotBinding(action)
@@ -1827,12 +1989,23 @@ local function UpdateQuickslot(slot, index, selected)
 end
 
 local function UpdateQuickslots(refreshBindings)
-    if refreshBindings then RefreshQuickslotBindings() end
-    local current = GetCurrentQuickslot()
-    for _, slot in ipairs(quickslots.slots) do
-        UpdateQuickslot(slot, slot.wheelSlot, slot.wheelSlot == current)
+    if refreshBindings then
+        RefreshQuickslotBindings()
+        local wheel, active = settings.showQuickslotWheel, settings.showActiveQuickslot
+        local activeX = wheel and quickslots.wheelWidth + QUICK_GAP or 0
+        local width = active and activeX + quickslots.height or quickslots.wheelWidth
+        SetLayoutWidth(quickslots.control, width)
+        AnchorControl(quickslots.active.cell, TOPLEFT, quickslots.control, activeX, 0)
+        quickslots.active.cell:SetHidden(not active)
+        for _, slot in ipairs(quickslots.slots) do slot.cell:SetHidden(not wheel) end
     end
-    UpdateQuickslot(quickslots.active, current, true)
+    local current = GetCurrentQuickslot()
+    if settings.showQuickslotWheel then
+        for _, slot in ipairs(quickslots.slots) do
+            UpdateQuickslot(slot, slot.wheelSlot, slot.wheelSlot == current)
+        end
+    end
+    if settings.showActiveQuickslot then UpdateQuickslot(quickslots.active, current, true) end
 end
 
 local function ReadPower(unit, power)
@@ -1993,8 +2166,13 @@ local function UpdateAttributes(view, level, now, previewHealth)
         view.mount.value:SetText(mountMaximum > 0 and PercentText(mountRatio) or "–")
         SetMeter(view.mount.meter, mountRatio, unpack(ThemeColor(COLORS.mount)))
     end
-    if showXP and settings.showXPProgress then return RESOURCE_PANEL_HEIGHT, healthRatio, magickaRatio, staminaRatio end
-    return (showShield or showXP or showMount) and 68 or 42, healthRatio, magickaRatio, staminaRatio
+    local height = 42
+    if showXP and settings.showXPProgress then
+        height = RESOURCE_PANEL_HEIGHT + (activePalette == THEMES.matrix and 5 or 0)
+    elseif showShield or showXP or showMount then
+        height = activePalette == THEMES.matrix and 71 or 68
+    end
+    return height, healthRatio, magickaRatio, staminaRatio
 end
 
 function groupActions.RemovalMode()
@@ -2466,7 +2644,7 @@ function groupLayout.CreateCompanionRow()
         control = control, background = background, cardHeight = height, alertScale = 1, label = label,
         name = Label(control, 147, 17, 8, 4, 13, COLORS.text, nil, true),
         percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
-        health = CreateMeter(control, 200, 7, 8, 24, 1),
+        health = CreateMeter(control, 200, 7, 8, 24, "flat"),
         maximum = Label(control, 82, 14, 126, 34, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true),
     }
     matrix.PositionCompanion(row)
@@ -2475,7 +2653,7 @@ end
 
 function groupLayout:UpdateCompanion(ownTag)
     local unit
-    if settings.showGroup then
+    if settings.showCompanion then
         local groupTag = ownTag and GetCompanionUnitTagByGroupUnitTag(ownTag)
         if groupTag and DoesUnitExist(groupTag) then
             unit = groupTag
@@ -2483,7 +2661,7 @@ function groupLayout:UpdateCompanion(ownTag)
             unit = "companion"
         end
     end
-    local visible = settings.showGroup and (unit ~= nil or HasActiveCompanion())
+    local visible = settings.showCompanion and (unit ~= nil or HasActiveCompanion())
     self.companionVisible = visible
     if not visible then
         if self.companion then self.companion.control:SetHidden(true) end
@@ -2502,8 +2680,8 @@ function groupLayout:UpdateCompanion(ownTag)
         if companionId and companionId > 0 then name = GetCompanionName(companionId) end
     end
     row.name:SetText(name and name ~= "" and zo_strformat(SI_UNIT_NAME, name) or "Companion")
-    row.percent:SetText(maximum > 0 and (settings.groupPercent and PercentText(ratio) or "") or "Away")
-    row.maximum:SetText(settings.groupMax and maximum > 0 and "Max " .. NumberText(maximum) or "")
+    row.percent:SetText(maximum > 0 and (settings.showCompanionPercent and PercentText(ratio) or "") or "Away")
+    row.maximum:SetText(settings.showCompanionMaxHealth and maximum > 0 and "Max " .. NumberText(maximum) or "")
     SetMeter(row.health, ratio, HealthColor(ratio))
 end
 
@@ -2594,6 +2772,10 @@ function playerLayout:SectionPosition(id, y)
     return settings[section.x], y + settings[section.y]
 end
 
+function playerLayout:QuickslotsVisible()
+    return settings.showQuickslots and (settings.showQuickslotWheel or settings.showActiveQuickslot)
+end
+
 function playerLayout:PositionPanels()
     local scale = resources.alertScale
     local resourceWidth = controlLayout[resources.control].width
@@ -2619,12 +2801,15 @@ function playerLayout:PositionPanels()
         y = y + (resources.alertHeight + 2 * resourcePaddingY) * scale + gap
     end
 
-    if settings.showQuickslots then
+    if self:QuickslotsVisible() then
         local x, top = self:SectionPosition("quickslots", y)
         local isMatrix = activePalette == THEMES.matrix
         local paddingX = isMatrix and matrix.skillPaddingX or SKILL_PANEL_PADDING
         local paddingY = isMatrix and 9 or 5
-        local width = SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * paddingX
+        local width = controlLayout[quickslots.control].width + 2 * paddingX
+        if settings.showQuickslotWheel and settings.showActiveQuickslot then
+            width = SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * paddingX
+        end
         local height = quickslots.height + 2 * paddingY
         if controlLayout[quickslots.background].width ~= width then SetLayoutWidth(quickslots.background, width) end
         quickslots.background:SetHeight(height)
@@ -2662,7 +2847,7 @@ local function UpdatePlayer(now, refreshDetails)
     local attributesVisible = settings.showAttributes
     local skillsVisible = settings.showSkills
     local buffsVisible = settings.showBuffs
-    local quickslotsVisible = settings.showQuickslots
+    local quickslotsVisible = playerLayout:QuickslotsVisible()
     playerWindow:SetHidden(not (nameVisible or attributesVisible or skillsVisible or buffsVisible or quickslotsVisible))
     playerName:SetHidden(not nameVisible)
     if nameVisible then playerName:SetText(UnitName(PLAYER)) end
@@ -2694,7 +2879,7 @@ local function UpdatePlayer(now, refreshDetails)
     skillPanel:SetHidden(not skillsVisible)
     skillBars.back.control:SetHidden(not showBackup)
     if showBackup then
-        UpdateSkillRow(skillBars.back, shownBackup, activeBar, keyHeight, now)
+        UpdateSkillRow(skillBars.back, shownBackup, activeBar, settings.showBackBarHotkeys and keyHeight or 0, now)
     else
         skillBars.back.animating = false
     end
@@ -2788,6 +2973,7 @@ local function Refresh()
     UpdateGroup(now, refreshDetails)
     if refreshDetails then
         UpdateIndicators()
+        matrix.UpdateChatFrame()
         RefreshHoveredTooltip(now)
     end
     alertResize.Start()
@@ -2853,7 +3039,9 @@ local function ApplySettings()
     indicatorPanel:SetAlpha(opacity)
     indicatorPanel:SetMovable(settings.unlockIndicators)
     indicatorPanel:SetMouseEnabled(settings.unlockIndicators)
+    matrix.PositionIndicators()
     AnchorIndicators()
+    matrix.UpdateChatFrame()
     ApplyDefaultGroupVisibility()
     nextDetailRefresh = 0
     if ticking then Refresh() end
@@ -2943,16 +3131,175 @@ local function SetOption(key, value)
     UpdatePlayerAlertPreview()
 end
 
+function playerLayout:OpenSettings()
+    if not self.settingsMenuId then return false end
+    local function SelectSettings()
+        local gameMenu = ZO_GameMenu_InGame.gameMenu
+        local settingsNode = gameMenu.headerControls[GetString(SI_GAME_MENU_SETTINGS)]
+        for _, node in ipairs(settingsNode and settingsNode:GetChildren() or {}) do
+            local entry = node:GetData()
+            if entry and entry.id == self.settingsMenuId then
+                node:GetTree():SelectNode(node)
+                break
+            end
+        end
+    end
+    if SCENE_MANAGER:GetScene("gameMenuInGame"):GetState() == SCENE_SHOWN then
+        SelectSettings()
+    else
+        SCENE_MANAGER:CallWhen("gameMenuInGame", SCENE_SHOWN, SelectSettings)
+        SCENE_MANAGER:Show("gameMenuInGame")
+    end
+    return true
+end
+
+function playerLayout:RegisterSettingsWindow(menu, categories)
+    local name = "|c62FFA6Geurts|r ESO Beast"
+    local id = KEYBOARD_OPTIONS.currentPanelId
+    KEYBOARD_OPTIONS.currentPanelId = id + 1
+    KEYBOARD_OPTIONS.panelNames[id] = name
+    KEYBOARD_OPTIONS.controlTable[id] = {}
+    self.settingsMenuId = id
+
+    local fragment, activeCategory
+    local function RefreshControls(changed)
+        local panel = activeCategory and activeCategory.panel
+        if not panel or menu.util.GetTopPanel(changed) ~= panel then return end
+        for _, control in ipairs(panel.controlsToRefresh) do
+            if control ~= changed and control.UpdateValue then control:UpdateValue() end
+            if control.UpdateDisabled then control:UpdateDisabled() end
+            if control.UpdateWarning then control:UpdateWarning() end
+        end
+    end
+    local function CreateHeading(parent, text, width, category)
+        local height = category and 34 or 25
+        local heading = Control(parent, CT_CONTROL, width, height, 0, 0)
+        local edge = {0.025, 0.09, 0.06, 0.25}
+        local center = category and {0.10, 0.31, 0.21, 0.92} or {0.075, 0.22, 0.15, 0.83}
+        for side = 0, 1 do
+            local background = Control(heading, CT_TEXTURE, width / 2, height, side * width / 2, 0)
+            matrix.SampleWhite(background)
+            background:SetDrawLayer(DL_BACKGROUND)
+            local start, finish = edge, center
+            if side == 1 then start, finish = finish, start end
+            background:SetGradientColors(ORIENTATION_HORIZONTAL,
+                start[1], start[2], start[3], start[4], finish[1], finish[2], finish[3], finish[4])
+        end
+        local label = Label(heading, width - 16, height, 8, 0, category and 17 or 13,
+            COLORS.text, TEXT_ALIGN_CENTER, true, true)
+        label:SetText(text:upper())
+        label:SetDrawLayer(DL_TEXT)
+        return heading
+    end
+    local function AddControls(panel, options)
+        local previous
+        for _, option in ipairs(options) do
+            local control
+            if option.type == "header" then
+                control = CreateHeading(panel.scroll, option.name, panel:GetWidth() - 60, false)
+            else
+                control = LAMCreateControl[option.type](panel, option)
+            end
+            if previous then
+                control:SetAnchor(TOPLEFT, previous, BOTTOMLEFT, 0, 12)
+            else
+                control:SetAnchor(TOPLEFT)
+            end
+            previous = control
+        end
+    end
+    local function CreateWindow()
+        local width, height = 888, 830
+        local inset, sidebarWidth, contentX, contentY = 24, 208, 258, 76
+        local window = WM:CreateTopLevelWindow(ADDON .. "SettingsWindow")
+        window:SetDimensions(width, height)
+        window:SetHidden(true)
+        ZO_ReanchorControlForLeftSidePanel(window)
+        local background = Backdrop(window, width, height, 0, 0, COLORS.panel, COLORS.border)
+        matrix.RoundPanel(background)
+
+        local title = Label(window, width - 2 * inset, 40, inset, 20, 24, COLORS.text, nil, true)
+        title:SetText(name)
+        local rule = matrix.Solid(window, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
+        rule:SetDimensions(width - 2 * inset, 1)
+        rule:SetAnchor(TOPLEFT, window, TOPLEFT, inset, 61)
+        local divider = matrix.Solid(window, DL_BACKGROUND, 0.14, 0.31, 0.22, 0.85)
+        divider:SetDimensions(1, height - contentY - inset)
+        divider:SetAnchor(TOPLEFT, window, TOPLEFT, sidebarWidth + inset + 12, contentY)
+
+        local function SelectCategory(category)
+            if activeCategory == category then return end
+            if activeCategory then
+                activeCategory.panel:SetHidden(true)
+                activeCategory.highlight:SetHidden(true)
+                SetThemedColor(activeCategory.label, COLORS.muted)
+            end
+            if not category.panel then
+                local panel = LAMCreateControl.panel(window, {
+                    type = "panel", name = category.name, registerForRefresh = true,
+                })
+                panel:SetDimensions(width - contentX - inset, height - contentY - inset)
+                panel:SetAnchor(TOPLEFT, window, TOPLEFT, contentX, contentY)
+                panel.label:SetHidden(true)
+                local heading = CreateHeading(panel, category.name, panel:GetWidth() - 60, true)
+                panel.container:ClearAnchors()
+                panel.container:SetAnchor(TOPLEFT, heading, BOTTOMLEFT, 0, 16)
+                panel.container:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -3, -3)
+                category.panel = panel
+                AddControls(panel, category.controls)
+            end
+            activeCategory = category
+            category.highlight:SetHidden(false)
+            SetThemedColor(category.label, COLORS.text)
+            category.panel:SetHidden(false)
+            RefreshControls(category.panel)
+        end
+
+        for index, category in ipairs(categories) do
+            local button = Control(window, CT_BUTTON, sidebarWidth, 32, inset, contentY + (index - 1) * 38)
+            button:SetMouseEnabled(true)
+            button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
+            category.highlight = matrix.Solid(button, DL_BACKGROUND, 0.08, 0.24, 0.15, 0.98)
+            category.highlight:SetAnchorFill(button)
+            category.highlight:SetHidden(true)
+            local accent = matrix.Solid(category.highlight, DL_CONTROLS, 0.38, 1, 0.65, 1)
+            accent:SetDimensions(2, 26)
+            accent:SetAnchor(LEFT, category.highlight, LEFT, 0, 0)
+            category.label = Label(button, sidebarWidth - 22, 32, 13, 0, 15, COLORS.muted, nil, true)
+            category.label:SetText(category.name)
+            category.label:SetMouseEnabled(false)
+            button:SetHandler("OnClicked", function(_, mouseButton)
+                if mouseButton == MOUSE_BUTTON_INDEX_LEFT then SelectCategory(category) end
+            end)
+        end
+        CALLBACK_MANAGER:RegisterCallback("LAM-RefreshPanel", RefreshControls)
+        SelectCategory(categories[1])
+        fragment = ZO_FadeSceneFragment:New(window, true, 100)
+    end
+
+    ZO_GameMenu_AddSettingPanel({
+        id = id,
+        name = name,
+        longname = name,
+        callback = function()
+            if not fragment then CreateWindow() end
+            KEYBOARD_OPTIONS:ChangePanels(id)
+            SCENE_MANAGER:AddFragment(fragment)
+            RefreshControls(activeCategory.panel)
+        end,
+        unselectedCallback = function()
+            if fragment then SCENE_MANAGER:RemoveFragment(fragment) end
+        end,
+    })
+end
+
 local function RegisterSettings()
-    local function CounterButtonText()
-        return settings.showSkillDurations and "Hide counter" or "Show counter"
-    end
-    local function SetDurationCounters(enabled)
-        SetOption("showSkillDurations", enabled)
-        SetSettingsButtonText(SKILL_COUNTER_BUTTON, CounterButtonText())
-    end
-    local function Checkbox(name, key, tooltip)
-        return { type = "checkbox", name = name, tooltip = tooltip, default = DEFAULTS[key],
+    local menu = LibAddonMenu2
+    if not menu then return end
+
+    local function Checkbox(name, key, tooltip, default)
+        if default == nil then default = DEFAULTS[key] end
+        return { type = "checkbox", name = name, tooltip = tooltip, default = default,
             getFunc = function() return settings[key] end,
             setFunc = function(value) SetOption(key, value) end }
     end
@@ -2976,128 +3323,191 @@ local function RegisterSettings()
             end,
         }
     end
-    local controls = {
-        Checkbox("Enable Geurts ESO Beast UI", "enabled"),
-        { type = "header", name = "Player and attributes" },
-        Checkbox("Character name", "showPlayerName"), Checkbox("Attribute bars", "showAttributes"),
-        Checkbox("Maximum attribute values", "attributeMax"), Checkbox("Attribute percentages", "attributePercent"),
-        Checkbox("Player shield bar", "showPlayerShield"), Checkbox("XP bar", "showXP"),
-        Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
-            "Widens the center attribute column containing Health and Shield."),
-        Checkbox("XP current / required", "showXPProgress"), Checkbox("Mount stamina bar", "showMountStamina"),
-        Checkbox("Player low health alerts", "playerHealthAlerts", "Enlarge and pulse the attribute panel below the health threshold."),
-        Slider("Player low health threshold (%)", "playerHealthAlertThreshold", 1, 100,
-            "The attribute panel alerts when your health falls below this percentage."),
-        Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
-            "Increases the attribute panel's width and height during resource alerts."),
-        Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
-            "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
-        ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
-        {
-            type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
-            choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
-            tooltip = "Health alerts come first. The primary stat takes priority when both Magicka and Stamina are low.",
-            getFunc = function() return settings.primaryStat end,
-            setFunc = function(value) SetOption("primaryStat", value) end,
-        },
-        Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Enlarge the attribute panel and pulse blue when Magicka is low."),
-        Slider("Player low Magicka threshold (%)", "playerMagickaAlertThreshold", 1, 100,
-            "The blue attribute panel alert starts below this percentage."),
-        Checkbox("Player low Stamina alerts", "playerStaminaAlerts", "Enlarge the attribute panel and pulse purple when Stamina is low."),
-        Slider("Player low Stamina threshold (%)", "playerStaminaAlertThreshold", 1, 100,
-            "The purple attribute panel alert starts below this percentage."),
-        {
-            type = "button", name = "Preview player alert", reference = PLAYER_ALERT_PREVIEW_BUTTON,
-            tooltip = "Watch a sample attribute panel drop below the chosen health threshold.",
-            disabled = function() return not settings.playerHealthAlerts end,
-            func = TogglePlayerAlertPreview,
-        },
-        { type = "custom", minHeight = 0, maxHeight = 250, createFunc = CreatePlayerAlertPreview },
-        { type = "header", name = "Buffs" },
-        Checkbox("Player buffs", "showBuffs"),
-        Checkbox("Permanent buffs", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
-        Checkbox("Buff countdowns", "showBuffTimers"), Checkbox("Buff stack counts", "showBuffStacks"),
-        Checkbox("Buff hover tooltips", "buffTooltips"), Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
-        { type = "header", name = "Abilities" },
-        Checkbox("Skill bars", "showSkills"), Checkbox("Show both skill bars", "bothSkills"),
-        Checkbox("Ability hotkeys", "showSkillHotkeys"),
-        {
-            type = "button", name = CounterButtonText(), reference = SKILL_COUNTER_BUTTON,
-            tooltip = "Toggles the numeric ability duration counter on both skill bars and in the preview.",
-            default = DEFAULTS.showSkillDurations, setFunc = SetDurationCounters,
-            func = function() SetDurationCounters(not settings.showSkillDurations) end,
-        },
-        Checkbox("Ability duration bars", "showSkillDurationBars", "Shows a vertical bar for time remaining on an active ability effect."),
-        Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
-            "Changes the width of the vertical duration bars and the preview."),
-        ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
-        Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
-            "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
-        Checkbox("Floating ability expiry alerts", "showSkillExpiryAlerts",
-            "Shows an ability's icon, hotkey and weapon bar when its timed effect ends, including abilities on a hidden weapon bar."),
-        Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
-            "Scales the whole floating alert, including its icon, text and hotkey."),
-        {
-            type = "button", name = "Preview duration bar", reference = skillMotion.previewButton,
-            tooltip = "Watch a sample ability shrink as its timer drains, then expand when the effect ends.",
-            func = ToggleSkillPreview,
-        },
-        { type = "custom", minHeight = 0, maxHeight = 80, createFunc = CreateSkillPreview },
-        Checkbox("Ability cooldown counters", "showSkillCooldowns"), Checkbox("Ability hover tooltips", "skillTooltips"),
-        Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
-            "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
-        { type = "header", name = "Quickslots" },
-        Checkbox("Potion quickslots", "showQuickslots"),
-        Checkbox("Quickslot hotkeys", "showQuickslotHotkeys"), Checkbox("Quickslot item counts", "showQuickslotCount"),
-        Checkbox("Quickslot cooldowns", "showQuickslotCooldowns"), Checkbox("Quickslot hover tooltips", "quickslotTooltips"),
-        { type = "header", name = "Group frames" },
-        Checkbox("Group frames", "showGroup"), Checkbox("Group member classes", "showGroupClasses"),
-        Checkbox("Group member roles", "showGroupRoles", "Shows the name and icon of the role selected in ESO for each group member."),
-        Checkbox("Low health alerts", "groupHealthAlerts", "Enlarge and pulse group frames below the health threshold."),
-        Slider("Low health alert threshold (%)", "groupHealthAlertThreshold", 1, 100,
-            "Group frames grow and pulse when the member's health falls below this percentage."),
-        Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
-            "Increases the frame's width and height by this percentage during an alert."),
-        Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
-            "Higher values pulse faster. Zero keeps the highlight steady."),
-        ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
-        {
-            type = "button", name = "Preview alert", reference = GROUP_PREVIEW_BUTTON,
-            tooltip = "Watch a sample party member drop below the chosen health threshold.",
-            disabled = function() return not settings.groupHealthAlerts end,
-            func = ToggleGroupPreview,
-        },
-        { type = "custom", minHeight = 0, maxHeight = 250, createFunc = CreateGroupPreview },
-        Checkbox("Group buffs reported by ESO", "showGroupBuffs"),
-        Checkbox("Group shield bars", "showGroupShield"), Checkbox("Hide ESO group frames", "hideDefaultGroup"),
-        Checkbox("Maximum group health", "groupMax"), Checkbox("Group health percentages", "groupPercent"),
-        { type = "header", name = "Indicators" },
-        Checkbox("Notification HUD", "showIndicators", "Show food, gear condition, and bag and bank space."),
-        Checkbox("Unlock indicator panel", "unlockIndicators", "Enable the in-game cursor and drag the panel to move it."),
-        Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
-            "Warns when any equipped item's durability falls below this percentage."),
-        {
-            type = "button", name = "Reset indicator position",
-            func = function()
-                settings.indicatorPosition = nil
-                AnchorIndicators()
-            end,
-        },
-        { type = "header", name = "Appearance and position" },
-        {
-            type = "dropdown", name = "HUD theme", default = DEFAULTS.hudTheme,
-            choices = {"Matrix", "Woodland", "Dark Woodland"}, choicesValues = {"matrix", "woodland", "dark"},
-            getFunc = function() return settings.hudTheme end,
-            setFunc = function(value) SetOption("hudTheme", value) end,
-        },
-        Slider("HUD scale (%)", "scale", 65, 115), Slider("Player HUD width (%)", "playerWidth", 100, 150),
-        Slider("Player HUD height (%)", "playerHeight", 100, 150),
-        Slider("Group frame width (%)", "groupWidth", 100, 150), Slider("Group frame height (%)", "groupHeight", 100, 150),
-        Slider("HUD opacity (%)", "opacity", 35, 100),
+    local categories = {
+        { name = "HUD visibility", controls = {
+            { type = "header", name = "Player HUD" },
+            Checkbox("Enable Geurts ESO Beast UI", "enabled"),
+            Checkbox("Character name", "showPlayerName"),
+            Checkbox("Player buffs", "showBuffs"),
+            Checkbox("Player attributes", "showAttributes", "Magicka, Health, Stamina, and their secondary meters."),
+            Checkbox("Ability bars", "showSkills"),
+            Checkbox("Potions and quickslots", "showQuickslots"),
+            { type = "header", name = "Companion, party and upkeep" },
+            Checkbox("Companion frame", "showCompanion", "Show your companion independently of the party frames.", true),
+            Checkbox("Party frames", "showGroup"),
+            Checkbox("Upkeep panel", "showIndicators", "Food, equipment condition, inventory space and shortcuts."),
+        } },
+        { name = "Player attributes", controls = {
+            { type = "header", name = "Resource values" },
+            Checkbox("Maximum attribute values", "attributeMax"), Checkbox("Attribute percentages", "attributePercent"),
+            Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
+                "Widens the center attribute column containing Health and Shield."),
+            { type = "header", name = "Secondary meters" },
+            Checkbox("Player shield bar", "showPlayerShield"), Checkbox("XP bar", "showXP"),
+            Checkbox("XP current / required", "showXPProgress"), Checkbox("Mount stamina bar", "showMountStamina"),
+        } },
+        { name = "Player alerts", controls = {
+            { type = "header", name = "Low health" },
+            Checkbox("Player low health alerts", "playerHealthAlerts", "Enlarge and pulse the attribute panel below the health threshold."),
+            Slider("Player low health threshold (%)", "playerHealthAlertThreshold", 1, 100,
+                "The attribute panel alerts when your health falls below this percentage."),
+            Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
+                "Increases the attribute panel's width and height during resource alerts."),
+            Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
+                "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
+            ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
+            { type = "header", name = "Low Magicka and Stamina" },
+            {
+                type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
+                choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
+                tooltip = "Health alerts come first. The primary stat takes priority when both Magicka and Stamina are low.",
+                getFunc = function() return settings.primaryStat end,
+                setFunc = function(value) SetOption("primaryStat", value) end,
+            },
+            Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Enlarge the attribute panel and pulse blue when Magicka is low."),
+            Slider("Player low Magicka threshold (%)", "playerMagickaAlertThreshold", 1, 100,
+                "The blue attribute panel alert starts below this percentage."),
+            Checkbox("Player low Stamina alerts", "playerStaminaAlerts", "Enlarge the attribute panel and pulse purple when Stamina is low."),
+            Slider("Player low Stamina threshold (%)", "playerStaminaAlertThreshold", 1, 100,
+                "The purple attribute panel alert starts below this percentage."),
+            {
+                type = "button", name = "Preview player alert", reference = PLAYER_ALERT_PREVIEW_BUTTON,
+                tooltip = "Watch a sample attribute panel drop below the chosen health threshold.",
+                disabled = function() return not settings.playerHealthAlerts end,
+                func = TogglePlayerAlertPreview,
+            },
+            { type = "custom", minHeight = 0, maxHeight = 250, createFunc = CreatePlayerAlertPreview },
+        } },
+        { name = "Buffs", controls = {
+            { type = "header", name = "Buff readouts" },
+            Checkbox("Permanent buffs", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
+            Checkbox("Buff countdowns", "showBuffTimers"), Checkbox("Buff stack counts", "showBuffStacks"),
+            Checkbox("Buff hover tooltips", "buffTooltips"), Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
+        } },
+        { name = "Abilities", controls = {
+            { type = "header", name = "Bars and keys" },
+            Checkbox("Show both skill bars", "bothSkills"),
+            Checkbox("Ability hotkeys", "showSkillHotkeys"),
+            Checkbox("Back bar hotkeys", "showBackBarHotkeys"),
+            { type = "header", name = "Effect timers" },
+            Checkbox("Ability duration countdowns", "showSkillDurations", "Shows seconds remaining on each active ability effect."),
+            Checkbox("Ability duration bars", "showSkillDurationBars", "Shows a vertical bar for time remaining on an active ability effect."),
+            Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
+                "Changes the width of the vertical duration bars and the preview."),
+            ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
+            { type = "header", name = "Expiry feedback" },
+            Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
+                "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
+            Checkbox("Floating ability expiry alerts", "showSkillExpiryAlerts",
+                "Shows an ability's icon, hotkey and weapon bar when its timed effect ends, including abilities on a hidden weapon bar."),
+            Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
+                "Scales the whole floating alert, including its icon, text and hotkey."),
+            {
+                type = "button", name = "Preview duration bar", reference = skillMotion.previewButton,
+                tooltip = "Watch a sample ability shrink as its timer drains, then expand when the effect ends.",
+                func = ToggleSkillPreview,
+            },
+            { type = "custom", minHeight = 0, maxHeight = 80, createFunc = CreateSkillPreview },
+            Checkbox("Ability cooldown counters", "showSkillCooldowns"), Checkbox("Ability hover tooltips", "skillTooltips"),
+            Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
+                "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
+        } },
+        { name = "Potions and quickslots", controls = {
+            { type = "header", name = "Slots on screen" },
+            Checkbox("Quickslot wheel shortcuts", "showQuickslotWheel"),
+            Checkbox("Selected potion or quickslot", "showActiveQuickslot"),
+            Checkbox("Quickslot hotkeys", "showQuickslotHotkeys"), Checkbox("Quickslot item counts", "showQuickslotCount"),
+            Checkbox("Quickslot cooldowns", "showQuickslotCooldowns"), Checkbox("Quickslot hover tooltips", "quickslotTooltips"),
+        } },
+        { name = "Party and companion", controls = {
+            { type = "header", name = "Party cards" },
+            Checkbox("Group member classes", "showGroupClasses"),
+            Checkbox("Group member roles", "showGroupRoles", "Shows the name and icon of the role selected in ESO for each group member."),
+            Checkbox("Group buffs reported by ESO", "showGroupBuffs"),
+            Checkbox("Group shield bars", "showGroupShield"), Checkbox("Hide ESO group frames", "hideDefaultGroup"),
+            Checkbox("Maximum group health", "groupMax"), Checkbox("Group health percentages", "groupPercent"),
+            { type = "header", name = "Companion card" },
+            Checkbox("Companion health percentage", "showCompanionPercent", nil, true),
+            Checkbox("Companion maximum health", "showCompanionMaxHealth", nil, false),
+        } },
+        { name = "Party alerts", controls = {
+            { type = "header", name = "Low health" },
+            Checkbox("Low health alerts", "groupHealthAlerts", "Enlarge and pulse group frames below the health threshold."),
+            Slider("Low health alert threshold (%)", "groupHealthAlertThreshold", 1, 100,
+                "Group frames grow and pulse when the member's health falls below this percentage."),
+            Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
+                "Increases the frame's width and height by this percentage during an alert."),
+            Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
+                "Higher values pulse faster. Zero keeps the highlight steady."),
+            ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
+            {
+                type = "button", name = "Preview alert", reference = GROUP_PREVIEW_BUTTON,
+                tooltip = "Watch a sample party member drop below the chosen health threshold.",
+                disabled = function() return not settings.groupHealthAlerts end,
+                func = ToggleGroupPreview,
+            },
+            { type = "custom", minHeight = 0, maxHeight = 250, createFunc = CreateGroupPreview },
+        } },
+        { name = "Upkeep panel", controls = {
+            { type = "header", name = "Shortcuts and warnings" },
+            Checkbox("Eat, Drink and Repair buttons", "showInventoryShortcuts"),
+            Checkbox("Reload UI button", "showReloadButton"),
+            Checkbox("Unlock indicator panel", "unlockIndicators", "Enable the in-game cursor and drag the panel to move it."),
+            Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
+                "Warns when any equipped item's durability falls below this percentage."),
+            {
+                type = "button", name = "Reset indicator position",
+                func = function()
+                    settings.indicatorPosition = nil
+                    AnchorIndicators()
+                end,
+            },
+        } },
+        { name = "Chat", controls = {
+            { type = "header", name = "Chat window appearance" },
+            Checkbox("Matrix chat frame", "showMatrixChat", "Restyles the keyboard chat frame, input box, and active tab when Matrix is selected."),
+            Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the active Matrix frame and input border."),
+            Slider("Idle fade amount (%)", "chatFadeAmount", 0, 100,
+                "Changes how much the Matrix frame fades when idle, independently of ESO's chat opacity settings. Zero keeps the frame at full configured opacity."),
+            { type = "header", name = "Frame padding" },
+            Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),
+            Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
+            Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
+        } },
+        { name = "Theme and sizing", controls = {
+            { type = "header", name = "Appearance" },
+            {
+                type = "dropdown", name = "HUD theme", default = DEFAULTS.hudTheme,
+                choices = {"Matrix", "Woodland", "Dark Woodland"}, choicesValues = {"matrix", "woodland", "dark"},
+                getFunc = function() return settings.hudTheme end,
+                setFunc = function(value) SetOption("hudTheme", value) end,
+            },
+            Slider("HUD scale (%)", "scale", 65, 115), Slider("Player HUD width (%)", "playerWidth", 100, 150),
+            Slider("Player HUD height (%)", "playerHeight", 100, 150),
+            Slider("Group frame width (%)", "groupWidth", 100, 150), Slider("Group frame height (%)", "groupHeight", 100, 150),
+            Slider("HUD opacity (%)", "opacity", 35, 100),
+            { type = "header", name = "Defaults" },
+            {
+                type = "button", name = "Reset ESO Beast UI settings", isDangerous = true,
+                warning = "Restore the default ESO Beast UI settings and positions?",
+                func = function()
+                    for key, value in pairs(DEFAULTS) do
+                        settings[key] = type(value) == "table" and {r = value.r, g = value.g, b = value.b} or value
+                    end
+                    settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
+                    settings.indicatorPosition = nil
+                    SetOption("enabled", DEFAULTS.enabled)
+                end,
+            },
+        } },
+    }
+
+    local positions = {
+        { type = "header", name = "HUD placement" },
         Slider("Player distance from bottom", "playerBottom", 10, 380),
         Slider("Group distance from left", "groupLeft", 0, 550), Slider("Group distance from top", "groupTop", 35, 360),
-        { type = "header", name = "Player HUD section positions" },
         Slider("Space between sections", "playerSectionGap", 6, 48),
+        { type = "header", name = "Section offsets" },
         {
             type = "description",
             text = "Adjust each section from its default position in the stack. Positive values move it right or down.",
@@ -3105,10 +3515,10 @@ local function RegisterSettings()
     }
     for _, id in ipairs({"buffs", "attributes", "quickslots", "abilities"}) do
         local section = playerLayout.sections[id]
-        controls[#controls + 1] = Slider(section.name .. " horizontal", section.x, -1400, 1400)
-        controls[#controls + 1] = Slider(section.name .. " vertical", section.y, -900, 900)
+        positions[#positions + 1] = Slider(section.name .. " horizontal", section.x, -1400, 1400)
+        positions[#positions + 1] = Slider(section.name .. " vertical", section.y, -900, 900)
     end
-    controls[#controls + 1] = {
+    positions[#positions + 1] = {
         type = "button", name = "Reset section positions",
         func = function()
             for _, section in pairs(playerLayout.sections) do
@@ -3117,7 +3527,21 @@ local function RegisterSettings()
             ApplySettings()
         end,
     }
-    GeurtsSettingsMenu.Register(ADDON, controls)
+    categories[#categories + 1] = { name = "Positions and spacing", controls = positions }
+    playerLayout:RegisterSettingsWindow(menu, categories)
+    local shortcut = {
+        type = "button", name = "Open ESO Beast UI settings",
+        func = function() playerLayout:OpenSettings() end,
+    }
+    local panelName = ADDON .. "Settings"
+    menu:RegisterAddonPanel(panelName, {
+        type = "panel", name = "Geurts ESO Beast", displayName = "|c62FFA6Geurts|r ESO Beast",
+        keywords = "Geurts ESO Beast UI Matrix Woodland HUD settings",
+    })
+    menu:RegisterOptionControls(panelName, {shortcut})
+    GeurtsSettingsMenu.Register(ADDON, {{
+        type = shortcut.type, name = shortcut.name, func = shortcut.func,
+    }})
 end
 
 local function OnSlashCommand(arguments)
@@ -3129,7 +3553,7 @@ local function OnSlashCommand(arguments)
         SetOption("hudTheme", command)
         local names = { matrix = "Matrix", woodland = "Woodland", dark = "Dark Woodland" }
         d(DISPLAY_NAME .. " theme: " .. names[command])
-    elseif not GeurtsSettingsMenu.Open(ADDON) then
+    elseif not playerLayout:OpenSettings() then
         d(DISPLAY_NAME .. " commands: /esobeast on, off, matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
     end
 end
@@ -3138,6 +3562,10 @@ local function OnLoaded(_, addonName)
     if addonName ~= ADDON then return end
     EVENT_MANAGER:UnregisterForEvent(ADDON, EVENT_ADD_ON_LOADED)
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, DEFAULTS)
+    -- Existing profiles used the party controls for companion visibility and health text.
+    if settings.showCompanion == nil then settings.showCompanion = settings.showGroup end
+    if settings.showCompanionPercent == nil then settings.showCompanionPercent = settings.groupPercent end
+    if settings.showCompanionMaxHealth == nil then settings.showCompanionMaxHealth = settings.groupMax end
     if type(settings.playerSize) == "number" then
         local previousSize = Clamp(settings.playerSize, 100, 150)
         settings.playerWidth, settings.playerHeight = previousSize, previousSize
