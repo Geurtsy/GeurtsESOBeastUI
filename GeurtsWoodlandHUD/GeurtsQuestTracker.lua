@@ -7,6 +7,8 @@ local ROW_HEIGHT, PAGE_SIZE = 82, 3
 local FOOTER_BUTTON_HEIGHT, FOOTER_GAP, NAV_HEIGHT = 23, 4, 22
 local EMPTY_HEIGHT = 21
 local HIDE, SHOW = -1, 1
+local UNTRACKED_MARKER_COLOR = {r = 1, g = 0.84, b = 0.20}
+local UNFINISHED_MARKER_COLOR = {r = 1, g = 0.27, b = 0.24}
 
 local getCalamathTooltip
 if CQuestTracker and CQuestTracker.SetSharedEnvironment and getfenv and setfenv then
@@ -117,13 +119,58 @@ function tracker:SyncCompassOffers(hide)
     end
 end
 
+function tracker:GetQuestMarkerColor(quest, pinType)
+    if quest.focused or quest.tracked then return self.settings.trackedQuestMarkerColor end
+    if quest.ending or self.endingTypes[pinType] then return UNTRACKED_MARKER_COLOR end
+    return UNFINISHED_MARKER_COLOR
+end
+
+function tracker:SyncCompassMarkerColors(quests)
+    if not SetPinTint or not GetJournalQuestConditionType or not self.markerQuests then return end
+    for _, quest in ipairs(quests) do
+        if not self.hiddenQuests[quest.id] then
+            local trackingLevel = GetTrackingLevel(TRACK_TYPE_QUEST, quest.index)
+            for step = QUEST_MAIN_STEP_INDEX, GetJournalQuestNumSteps(quest.index) do
+                for condition = 1, GetJournalQuestNumConditions(quest.index, step) do
+                    local pinType = GetJournalQuestConditionType(quest.index, step, condition, trackingLevel)
+                    if ZO_MapPin.QUEST_PIN_TYPES[pinType] then
+                        local color = self:GetQuestMarkerColor(quest, pinType)
+                        -- The compass identifies quest conditions by zero-based indices.
+                        SetPinTint(pinType, color.r, color.g, color.b, quest.index - 1, step - 1, condition - 1)
+                    end
+                end
+            end
+        end
+    end
+end
+
+function tracker:SyncWorldMapMarkerColor(pin, pinType)
+    local texture = pin.backgroundControl
+    if not texture then return end
+    local original = self.mapMarkerColors[pin]
+    local quest = self.markerQuests and ZO_MapPin.QUEST_PIN_TYPES[pinType] and self.markerQuests[pin:GetQuestIndex()]
+    if quest then
+        if not original then
+            original = {texture:GetColor()}
+            self.mapMarkerColors[pin] = original
+        end
+        local color = self:GetQuestMarkerColor(quest, pinType)
+        texture:SetColor(color.r, color.g, color.b, original[4])
+    elseif original then
+        texture:SetColor(unpack(original))
+        self.mapMarkerColors[pin] = nil
+    end
+end
+
 function tracker:SyncWorldMap()
-    if not self.filterWorldMap and not next(self.hiddenMapPins) then return end
+    if not self.filterWorldMap and not self.markerQuests and not next(self.hiddenMapPins)
+        and not next(self.mapMarkerColors) then return end
     local manager = ZO_WorldMap_GetPinManager and ZO_WorldMap_GetPinManager()
     if not manager then return end
     local applied = {}
     for _, pin in pairs(manager:GetActiveObjects()) do
         local pinType, tag = pin:GetPinTypeAndTag()
+        self:SyncWorldMapMarkerColor(pin, pinType)
         local accepted = ZO_MapPin.QUEST_PIN_TYPES[pinType]
         local previous = self.hiddenMapPins[pin]
         local samePin = previous and previous.tag == tag and (previous.pinType == pinType
@@ -356,20 +403,26 @@ function tracker:Refresh()
     local quests = self.hasCharacter and ReadJournal() or {}
     self.filterWorldMap = self.hasCharacter and global
     self.mapHiddenQuests = {}
+    local colorMarkers = self.hasCharacter and self.settings.enabled
+    if self.markerQuests and not colorMarkers and self.hasCharacter and SetPinTint then
+        C_MAP_HANDLERS:RefreshAllQuestPins()
+        self.rebuiltAll = true
+    end
+    self.markerQuests = colorMarkers and {} or nil
     if self.hasCharacter then
         local byCharacter = self.settings.questMarkerOverrides
         byCharacter[self.character] = byCharacter[self.character] or {}
         self.overrides = byCharacter[self.character]
         self:SyncAcceptedPins(quests, enabled, global)
         self:SyncCompassOffers(global)
-        if global then
-            for _, quest in ipairs(quests) do
-                if HideByDefault(quest, global) and self.overrides[tostring(quest.id)] ~= SHOW then
-                    self.mapHiddenQuests[quest.index] = true
-                end
+        for _, quest in ipairs(quests) do
+            if self.markerQuests then self.markerQuests[quest.index] = quest end
+            if HideByDefault(quest, global) and self.overrides[tostring(quest.id)] ~= SHOW then
+                self.mapHiddenQuests[quest.index] = true
             end
         end
     end
+    self:SyncCompassMarkerColors(quests)
     self:SyncWorldMap()
     self:Render(quests, enabled and self.hudVisible, global)
     if FOCUSED_QUEST_TRACKER_FRAGMENT then
@@ -402,7 +455,7 @@ function tracker:QueueRefresh()
 end
 
 function tracker:RegisterEvents()
-    for _, event in ipairs({EVENT_QUEST_ADDED, EVENT_QUEST_ADVANCED, EVENT_QUEST_LIST_UPDATED,
+    for _, event in ipairs({EVENT_PLAYER_ACTIVATED, EVENT_QUEST_ADDED, EVENT_QUEST_ADVANCED, EVENT_QUEST_LIST_UPDATED,
             EVENT_QUEST_CONDITION_COUNTER_CHANGED, EVENT_QUEST_CONDITION_OVERRIDE_TEXT_CHANGED,
             EVENT_QUEST_OPTIONAL_STEP_ADVANCED, EVENT_TRACKING_UPDATE}) do
         EVENT_MANAGER:RegisterForEvent(NAME, event, function() self:QueueRefresh() end)
@@ -422,6 +475,11 @@ function tracker:RegisterEvents()
         self:QueueRefresh()
     end)
     CALLBACK_MANAGER:RegisterCallback("OnWorldMapChanged", function() self:SyncWorldMap() end)
+    SecurePostHook(ZO_MapPin, "SetData", function(pin, pinType)
+        -- A pooled pin has its base tint set by ESO again when it gets new data.
+        self.mapMarkerColors[pin] = nil
+        self:SyncWorldMapMarkerColor(pin, pinType)
+    end)
     if WORLD_MAP_QUEST_BREADCRUMBS then
         WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() self:QueueRefresh() end)
     end
@@ -434,6 +492,7 @@ function tracker:Initialize(parent, settings, style)
     self.parent, self.settings, self.style = parent, settings, style
     self.hasCharacter, self.hudVisible = false, false
     self.page, self.overrides, self.hiddenQuests, self.hiddenMapPins = 1, {}, {}, {}
+    self.mapMarkerColors = setmetatable({}, {__mode = "k"})
     self.rebuiltAll, self.rebuiltQuest = false, {}
     self.offerTypes = {
         [MAP_PIN_TYPE_QUEST_OFFER] = true,
