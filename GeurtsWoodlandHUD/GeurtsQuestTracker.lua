@@ -235,8 +235,12 @@ function tracker:Anchor(position)
 end
 
 local function BindTooltip(control, text)
-    control:SetHandler("OnMouseEnter", function(button) ZO_Tooltips_ShowTextTooltip(button, TOP, text) end)
-    control:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
+    control:SetHandler("OnMouseEnter", function(button)
+        if not tracker.pinnedQuestId then ZO_Tooltips_ShowTextTooltip(button, TOP, text) end
+    end)
+    control:SetHandler("OnMouseExit", function(button)
+        if InformationTooltip and InformationTooltip:GetOwner() == button then ZO_Tooltips_HideTextTooltip() end
+    end)
 end
 
 function tracker:UpdateResize()
@@ -366,7 +370,8 @@ function tracker:HideQuestTooltip()
             tooltip:HideQuestTooltip()
         end
     end
-    self.questTooltip, self.hoveredQuestRow = nil, nil
+    if self.pinnedQuestId and self.tooltipRow then self.tooltipRow.detailsLabel:SetText("Details") end
+    self.questTooltip, self.tooltipRow, self.pinnedQuestId = nil, nil, nil
 end
 
 function tracker:ShowQuestTooltip(row)
@@ -387,15 +392,32 @@ function tracker:ShowQuestTooltip(row)
     else
         return
     end
-    self.questTooltip, self.hoveredQuestRow = tooltip, row
+    self.questTooltip, self.tooltipRow = tooltip, row
+end
+
+function tracker:ToggleQuestDetails(row)
+    if not row.quest then return end
+    local close = self.pinnedQuestId == row.quest.id and self.questTooltip
+        and self.questTooltip:GetOwner() == self.panel
+    self:HideQuestTooltip()
+    if close then return end
+    self:ShowQuestTooltip(row)
+    if self.tooltipRow == row then
+        self.pinnedQuestId = row.quest.id
+        row.detailsLabel:SetText("Close")
+    end
+end
+
+local function RowButtonWidth(width)
+    return (width - 3 * ROW_BUTTON_GAP) / 4
 end
 
 function tracker:ResizeRowWidth(row, width)
     for _, control in ipairs({row.control, row.details, row.title, row.objective, row.divider}) do
         control:SetWidth(width)
     end
-    local buttonWidth = (width - 2 * ROW_BUTTON_GAP) / 3
-    for index, button in ipairs({row.track, row.pins, row.abandon}) do
+    local buttonWidth = RowButtonWidth(width)
+    for index, button in ipairs({row.track, row.pins, row.detailsButton, row.abandon}) do
         button:SetWidth(buttonWidth)
         self.style.Anchor(button, TOPLEFT, row.control, (index - 1) * (buttonWidth + ROW_BUTTON_GAP), 48)
     end
@@ -428,21 +450,23 @@ function tracker:CreateRow(index)
     row.objective:SetVerticalAlignment(TEXT_ALIGN_TOP)
     details:SetMouseEnabled(true)
     details:SetHandler("OnMouseEnter", function()
-        if not self.resizeDrag then
+        if not self.resizeDrag and not self.pinnedQuestId then
             self:HideQuestTooltip()
             self:ShowQuestTooltip(row)
         end
     end)
     details:SetHandler("OnMouseExit", function()
-        if self.hoveredQuestRow == row then self:HideQuestTooltip() end
+        if self.tooltipRow == row and not self.pinnedQuestId then self:HideQuestTooltip() end
     end)
-    local buttonWidth = (width - 2 * ROW_BUTTON_GAP) / 3
+    local buttonWidth = RowButtonWidth(width)
     row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, 48,
         function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true, stretch = true})
     row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + ROW_BUTTON_GAP, 48,
         function() if row.quest then self:ToggleQuestPins(row.quest) end end, {rounded = true, stretch = true})
+    row.detailsButton, row.detailsLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + ROW_BUTTON_GAP), 48,
+        function() self:ToggleQuestDetails(row) end, {rounded = true, stretch = true})
     local abandonLabel
-    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + ROW_BUTTON_GAP), 48,
+    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 3 * (buttonWidth + ROW_BUTTON_GAP), 48,
         function() if row.quest then self:ConfirmAbandon(row.quest) end end,
         {rounded = true, stretch = true, border = colors.red})
     abandonLabel:SetText("Abandon")
@@ -497,6 +521,7 @@ function tracker:Render(quests, visible, global)
     local first = (self.page - 1) * pageSize
     local count = math.min(pageSize, questCount - first)
     for index = #self.rows + 1, count do self.rows[index] = self:CreateRow(index) end
+    local pinnedRow
     for index, row in ipairs(self.rows) do
         local quest = index <= count and quests[first + index] or nil
         row.quest = quest
@@ -507,6 +532,9 @@ function tracker:Render(quests, visible, global)
             row.objective:SetText(ReadObjective(quest))
             row.trackLabel:SetText(quest.tracked and "Untrack" or "Track")
             row.pinsLabel:SetText(self:ShouldHide(quest, global) and "Show" or "Hide")
+            local pinned = quest.id == self.pinnedQuestId
+            row.detailsLabel:SetText(pinned and "Close" or "Details")
+            if pinned then pinnedRow = row end
             row.track:SetEnabled(quest.tracked or CanTrack(TRACK_TYPE_QUEST, quest.index))
             row.abandon:SetEnabled(CanAbandonJournalQuest(quest.index))
         end
@@ -532,10 +560,11 @@ function tracker:Render(quests, visible, global)
     panel:SetMouseEnabled(unlocked)
     for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not unlocked) end
     panel:SetHidden(not visible)
-    local hoveredRow = self.hoveredQuestRow
-    if hoveredRow then
-        if visible and hoveredRow.quest and self.questTooltip:GetOwner() == panel then
-            self:ShowQuestTooltip(hoveredRow)
+    if self.tooltipRow then
+        local row = self.tooltipRow
+        if self.pinnedQuestId then row = pinnedRow end
+        if visible and row and row.quest and self.questTooltip:GetOwner() == panel then
+            self:ShowQuestTooltip(row)
         else
             self:HideQuestTooltip()
         end
@@ -606,6 +635,11 @@ function tracker:RegisterEvents()
             EVENT_QUEST_OPTIONAL_STEP_ADVANCED, EVENT_TRACKING_UPDATE}) do
         EVENT_MANAGER:RegisterForEvent(NAME, event, function() self:QueueRefresh() end)
     end
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_GLOBAL_MOUSE_DOWN, function(_, button)
+        if button == MOUSE_BUTTON_INDEX_LEFT and self.pinnedQuestId and not MouseIsInside(self.tooltipRow.detailsButton) then
+            self:HideQuestTooltip()
+        end
+    end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_QUEST_REMOVED, function(_, _, _, _, _, _, id)
         if id then self.overrides[tostring(id)] = nil end
         self:QueueRefresh()
