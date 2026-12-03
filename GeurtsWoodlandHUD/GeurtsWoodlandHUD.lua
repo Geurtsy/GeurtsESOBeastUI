@@ -773,6 +773,12 @@ local function CreateHudButton(parent, width, height, x, y, onClick, style)
         SetThemedColor(bevel, COLORS.bevel)
     end
     local label = Label(button, width, height, 0, 0, 11, style and style.text or COLORS.text, TEXT_ALIGN_CENTER, true, true)
+    if style and style.stretch then
+        backdrop:ClearAnchors()
+        backdrop:SetAnchorFill(button)
+        label:ClearAnchors()
+        label:SetAnchorFill(button)
+    end
     label:SetDrawLayer(DL_TEXT)
     label:SetMouseEnabled(false)
     button:SetHandler("OnClicked", function(control, mouseButton)
@@ -3760,12 +3766,14 @@ local function RegisterSettings()
             Checkbox("Replace the stock quest tracker", "hideStockQuestTracker",
                 "Hide ESO's tracker while the Geurts tracker is enabled and there are quests in the journal."),
             Checkbox("Unlock quest tracker", "unlockQuestTracker",
-                "Enable the in-game cursor and drag the panel by its margin."),
+                "With the in-game cursor visible, drag the margin to move the tracker or a corner to resize it."),
             {
-                type = "button", name = "Reset quest tracker position",
+                type = "button", name = "Reset quest tracker layout",
                 func = function()
                     settings.questTrackerPosition = nil
+                    settings.questTrackerDimensions = nil
                     questTracker:Anchor()
+                    questTracker:Refresh()
                 end,
             },
             { type = "header", name = "Navigation markers" },
@@ -3809,6 +3817,7 @@ local function RegisterSettings()
                     settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
                     settings.indicatorPosition = nil
                     settings.questTrackerPosition = nil
+                    settings.questTrackerDimensions = nil
                     questTracker:Anchor()
                     SetOption("enabled", DEFAULTS.enabled)
                 end,

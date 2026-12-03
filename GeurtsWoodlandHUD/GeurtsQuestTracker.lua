@@ -2,10 +2,13 @@ GeurtsWoodlandQuestTracker = {}
 local tracker = GeurtsWoodlandQuestTracker
 local NAME = "GeurtsWoodlandHUDQuestTracker"
 local ABANDON_DIALOG = NAME .. "Abandon"
-local WIDTH, INSET = 340, 13
-local ROW_HEIGHT, PAGE_SIZE = 82, 3
+local DEFAULT_WIDTH, MIN_WIDTH, INSET = 340, 280, 13
+local ROW_HEIGHT, DEFAULT_PAGE_SIZE, ROW_BUTTON_GAP = 82, 3, 8
 local FOOTER_BUTTON_HEIGHT, FOOTER_GAP, NAV_HEIGHT = 23, 4, 22
+local FOOTER_HEIGHT = 2 * FOOTER_BUTTON_HEIGHT + FOOTER_GAP
+local NAV_SPACE = NAV_HEIGHT + FOOTER_GAP
 local EMPTY_HEIGHT = 21
+local RESIZE_UPDATE = NAME .. "Resize"
 local HIDE, SHOW = -1, 1
 local UNTRACKED_MARKER_COLOR = {r = 1, g = 0.84, b = 0.20}
 local UNFINISHED_MARKER_COLOR = {r = 1, g = 0.27, b = 0.24}
@@ -220,9 +223,9 @@ function tracker:ConfirmAbandon(quest)
     end
 end
 
-function tracker:Anchor()
+function tracker:Anchor(position)
     local panel = self.panel
-    local position = self.settings.questTrackerPosition
+    position = position or self.settings.questTrackerPosition
     panel:ClearAnchors()
     if position then
         panel:SetAnchor(TOPLEFT, self.parent, TOPLEFT, position.x, position.y)
@@ -234,6 +237,91 @@ end
 local function BindTooltip(control, text)
     control:SetHandler("OnMouseEnter", function(button) ZO_Tooltips_ShowTextTooltip(button, TOP, text) end)
     control:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
+end
+
+function tracker:UpdateResize()
+    local drag = self.resizeDrag
+    local mouseX, mouseY = GetUIMousePosition()
+    local width = math.max(MIN_WIDTH, math.min(drag.maxWidth,
+        drag.startWidth + drag.horizontal * (mouseX - drag.mouseX) / drag.scaleX))
+    local height = math.max(self.minimumHeight, math.min(drag.maxHeight,
+        drag.startHeight + drag.vertical * (mouseY - drag.mouseY) / drag.scaleY))
+    if width == drag.width and height == drag.height then return end
+    drag.width, drag.height = width, height
+    drag.position = {
+        x = drag.horizontal < 0 and drag.right - width * drag.scaleX or drag.left,
+        y = drag.vertical < 0 and drag.bottom - height * drag.scaleY or drag.top,
+    }
+    self:Render(self.quests, true, self.filterWorldMap)
+    self:Anchor(drag.position)
+end
+
+function tracker:FinishResize(save)
+    local drag = self.resizeDrag
+    if not drag then return end
+    if save then self:UpdateResize() end
+    self.resizeDrag = nil
+    EVENT_MANAGER:UnregisterForUpdate(RESIZE_UPDATE)
+    EVENT_MANAGER:UnregisterForEvent(RESIZE_UPDATE, EVENT_GLOBAL_MOUSE_UP)
+    if save and (drag.width ~= drag.startWidth or drag.height ~= drag.startHeight) then
+        self.settings.questTrackerDimensions = {width = drag.width, height = drag.height}
+        self.settings.questTrackerPosition = drag.position
+    end
+    self:Anchor()
+    if save then
+        self:Render(self.quests, true, self.filterWorldMap)
+    else
+        WINDOW_MANAGER:SetMouseCursor(MOUSE_CURSOR_DO_NOT_CARE)
+    end
+end
+
+function tracker:StartResize(horizontal, vertical)
+    if self.resizeDrag or not self.settings.unlockQuestTracker then return end
+    local left, top, right, bottom = self.panel:GetScreenRect()
+    local parentLeft, parentTop, parentRight, parentBottom = self.parent:GetScreenRect()
+    local scaleX = (right - left) / self.layoutWidth
+    local scaleY = (bottom - top) / self.layoutHeight
+    if scaleX <= 0 or scaleY <= 0 then return end
+
+    local mouseX, mouseY = GetUIMousePosition()
+    self.resizeDrag = {
+        mouseX = mouseX, mouseY = mouseY, horizontal = horizontal, vertical = vertical,
+        left = left - parentLeft, top = top - parentTop,
+        right = right - parentLeft, bottom = bottom - parentTop,
+        scaleX = scaleX, scaleY = scaleY,
+        maxWidth = (horizontal < 0 and right - parentLeft or parentRight - left) / scaleX,
+        maxHeight = (vertical < 0 and bottom - parentTop or parentBottom - top) / scaleY,
+        startWidth = self.layoutWidth, startHeight = self.layoutHeight,
+        width = self.layoutWidth, height = self.layoutHeight,
+    }
+    self.panel:SetMovable(false)
+    self:HideQuestTooltip()
+    EVENT_MANAGER:RegisterForUpdate(RESIZE_UPDATE, 16, function() self:UpdateResize() end)
+    EVENT_MANAGER:RegisterForEvent(RESIZE_UPDATE, EVENT_GLOBAL_MOUSE_UP, function(_, button)
+        if button == MOUSE_BUTTON_INDEX_LEFT then self:FinishResize(true) end
+    end)
+end
+
+function tracker:CreateResizeGrip(point, horizontal, vertical)
+    local style = self.style
+    local grip = style.Control(self.panel, CT_CONTROL, INSET, INSET, 0, 0)
+    style.Anchor(grip, point, self.panel, 0, 0)
+    grip:SetMouseEnabled(true)
+    grip:SetHidden(true)
+    local color = style.colors.gold
+    for _, stroke in ipairs({style.Backdrop(grip, 9, 2, 0, 0, color, color),
+            style.Backdrop(grip, 2, 9, 0, 0, color, color)}) do
+        style.Anchor(stroke, point, grip, -2 * horizontal, -2 * vertical)
+        stroke:SetDrawLayer(DL_OVERLAY)
+        stroke:SetMouseEnabled(false)
+    end
+    local cursor = horizontal == vertical and MOUSE_CURSOR_RESIZE_NWSE or MOUSE_CURSOR_RESIZE_NESW
+    grip:SetHandler("OnMouseEnter", function() WINDOW_MANAGER:SetMouseCursor(cursor) end)
+    grip:SetHandler("OnMouseExit", function() WINDOW_MANAGER:SetMouseCursor(MOUSE_CURSOR_DO_NOT_CARE) end)
+    grip:SetHandler("OnMouseDown", function(_, button)
+        if button == MOUSE_BUTTON_INDEX_LEFT then self:StartResize(horizontal, vertical) end
+    end)
+    return grip
 end
 
 local function QuestTooltipAnchor(panel)
@@ -302,33 +390,61 @@ function tracker:ShowQuestTooltip(row)
     self.questTooltip, self.hoveredQuestRow = tooltip, row
 end
 
+function tracker:ResizeRowWidth(row, width)
+    for _, control in ipairs({row.control, row.details, row.title, row.objective, row.divider}) do
+        control:SetWidth(width)
+    end
+    local buttonWidth = (width - 2 * ROW_BUTTON_GAP) / 3
+    for index, button in ipairs({row.track, row.pins, row.abandon}) do
+        button:SetWidth(buttonWidth)
+        self.style.Anchor(button, TOPLEFT, row.control, (index - 1) * (buttonWidth + ROW_BUTTON_GAP), 48)
+    end
+end
+
+function tracker:ResizeWidth(width)
+    if width == self.layoutWidth then return end
+    self.layoutWidth = width
+    self.panel:SetWidth(width)
+    local contentWidth = width - 2 * INSET
+    self.noTrackedQuest:SetWidth(contentWidth)
+    self.footer:SetWidth(contentWidth)
+    self.navigation:SetWidth(contentWidth)
+    self.trackedOnlyButton:SetWidth(contentWidth)
+    self.pageLabel:SetWidth(contentWidth - 96)
+    self.style.Anchor(self.next, TOPLEFT, self.navigation, contentWidth - 48, 0)
+    for _, row in ipairs(self.rows) do self:ResizeRowWidth(row, contentWidth) end
+end
+
 function tracker:CreateRow(index)
     local style = self.style
     local colors = style.colors
-    local width = WIDTH - 2 * INSET
+    local width = self.layoutWidth - 2 * INSET
     local row = {control = style.Control(self.panel, CT_CONTROL, width, ROW_HEIGHT, INSET, INSET + (index - 1) * ROW_HEIGHT)}
     local details = style.Control(row.control, CT_CONTROL, width, 47, 0, 0)
+    row.details = details
     row.title = style.Label(details, width, 19, 0, 0, 14, colors.text, nil, true, true)
     row.objective = style.Label(details, width, 28, 0, 19, 12, colors.muted, nil, false, true)
     row.objective:SetMaxLineCount(2)
     row.objective:SetVerticalAlignment(TEXT_ALIGN_TOP)
     details:SetMouseEnabled(true)
     details:SetHandler("OnMouseEnter", function()
-        self:HideQuestTooltip()
-        self:ShowQuestTooltip(row)
+        if not self.resizeDrag then
+            self:HideQuestTooltip()
+            self:ShowQuestTooltip(row)
+        end
     end)
     details:SetHandler("OnMouseExit", function()
         if self.hoveredQuestRow == row then self:HideQuestTooltip() end
     end)
-    local buttonWidth, gap = 99, 8
+    local buttonWidth = (width - 2 * ROW_BUTTON_GAP) / 3
     row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, 48,
-        function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true})
-    row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + gap, 48,
-        function() if row.quest then self:ToggleQuestPins(row.quest) end end, {rounded = true})
+        function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true, stretch = true})
+    row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + ROW_BUTTON_GAP, 48,
+        function() if row.quest then self:ToggleQuestPins(row.quest) end end, {rounded = true, stretch = true})
     local abandonLabel
-    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + gap), 48,
+    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + ROW_BUTTON_GAP), 48,
         function() if row.quest then self:ConfirmAbandon(row.quest) end end,
-        {rounded = true, border = colors.red})
+        {rounded = true, stretch = true, border = colors.red})
     abandonLabel:SetText("Abandon")
     BindTooltip(row.track, "Focus this quest or clear its native tracking. ESO focuses one quest at a time.")
     BindTooltip(row.pins, "Hide or restore this quest's native compass marker. Show also exempts it from the unfinished-quest filter.")
@@ -339,6 +455,8 @@ end
 
 function tracker:Render(quests, visible, global)
     local panel, style = self.panel, self.style
+    local unlocked = self.settings.unlockQuestTracker
+    if self.resizeDrag and (not unlocked or not visible) then self:FinishResize(false) end
     local trackedOnly = self.settings.questTrackerTrackedOnly
     if trackedOnly then
         -- The journal is sorted with the focused quest first, followed by tracked quests.
@@ -349,10 +467,36 @@ function tracker:Render(quests, visible, global)
             quests = {}
         end
     end
-    local pages = math.max(1, math.ceil(#quests / PAGE_SIZE))
+    local questCount = #quests
+    local showEmpty = trackedOnly and questCount == 0
+    local minimumContentHeight = questCount > 0 and ROW_HEIGHT or (showEmpty and EMPTY_HEIGHT or 0)
+    local baseHeight = 2 * INSET + FOOTER_HEIGHT
+    self.minimumHeight = baseHeight + minimumContentHeight + (questCount > 1 and NAV_SPACE or 0)
+    local scale = self.settings.questTrackerScale / 100
+    panel:SetScale(scale)
+    local dimensions = self.resizeDrag or self.settings.questTrackerDimensions
+    local width = math.max(MIN_WIDTH, math.min(dimensions and dimensions.width or DEFAULT_WIDTH, self.parent:GetWidth() / scale))
+    self:ResizeWidth(width)
+
+    local height, pageSize = nil, DEFAULT_PAGE_SIZE
+    if dimensions then
+        height = math.max(self.minimumHeight, math.min(dimensions.height, self.parent:GetHeight() / scale))
+        local availableHeight = height - baseHeight
+        if questCount * ROW_HEIGHT <= availableHeight then
+            pageSize = math.max(1, questCount)
+        else
+            pageSize = math.max(1, math.floor((availableHeight - NAV_SPACE) / ROW_HEIGHT))
+        end
+    end
+    local pages = math.max(1, math.ceil(questCount / pageSize))
+    if self.pageSize and self.pageSize ~= pageSize then
+        self.page = math.floor((self.page - 1) * self.pageSize / pageSize) + 1
+    end
+    self.pageSize = pageSize
     self.page = math.min(self.page, pages)
-    local first = (self.page - 1) * PAGE_SIZE
-    local count = math.min(PAGE_SIZE, #quests - first)
+    local first = (self.page - 1) * pageSize
+    local count = math.min(pageSize, questCount - first)
+    for index = #self.rows + 1, count do self.rows[index] = self:CreateRow(index) end
     for index, row in ipairs(self.rows) do
         local quest = index <= count and quests[first + index] or nil
         row.quest = quest
@@ -367,9 +511,9 @@ function tracker:Render(quests, visible, global)
             row.abandon:SetEnabled(CanAbandonJournalQuest(quest.index))
         end
     end
-    local showEmpty = trackedOnly and count == 0
     self.noTrackedQuest:SetHidden(not showEmpty)
-    local footerY = INSET + (showEmpty and EMPTY_HEIGHT or count * ROW_HEIGHT)
+    local footerHeight = FOOTER_HEIGHT + (pages > 1 and NAV_SPACE or 0)
+    local footerY = height and height - INSET - footerHeight or INSET + (showEmpty and EMPTY_HEIGHT or count * ROW_HEIGHT)
     style.Anchor(self.footer, TOPLEFT, panel, INSET, footerY)
     self.footerLabel:SetText(global and "Show Unfinished Quests" or "Hide Unfinished Quests")
     local navigationY = footerY + FOOTER_BUTTON_HEIGHT + FOOTER_GAP
@@ -381,11 +525,12 @@ function tracker:Render(quests, visible, global)
     local trackedOnlyY = navigationY + (pages > 1 and NAV_HEIGHT + FOOTER_GAP or 0)
     style.Anchor(self.trackedOnlyButton, TOPLEFT, panel, INSET, trackedOnlyY)
     self.trackedOnlyLabel:SetText(trackedOnly and "Show All Quests" or "Show Tracked Quest Only")
-    panel:SetHeight(trackedOnlyY + FOOTER_BUTTON_HEIGHT + INSET)
-    panel:SetScale(self.settings.questTrackerScale / 100)
+    self.layoutHeight = height or trackedOnlyY + FOOTER_BUTTON_HEIGHT + INSET
+    panel:SetHeight(self.layoutHeight)
     panel:SetAlpha(self.settings.opacity / 100)
-    panel:SetMovable(self.settings.unlockQuestTracker)
-    panel:SetMouseEnabled(self.settings.unlockQuestTracker)
+    panel:SetMovable(unlocked and not self.resizeDrag)
+    panel:SetMouseEnabled(unlocked)
+    for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not unlocked) end
     panel:SetHidden(not visible)
     local hoveredRow = self.hoveredQuestRow
     if hoveredRow then
@@ -401,6 +546,7 @@ function tracker:Refresh()
     local enabled = self.settings.enabled and self.settings.showQuestTracker
     local global = enabled and self.settings.hideUnfinishedQuests
     local quests = self.hasCharacter and ReadJournal() or {}
+    self.quests = quests
     self.filterWorldMap = self.hasCharacter and global
     self.mapHiddenQuests = {}
     local colorMarkers = self.hasCharacter and self.settings.enabled
@@ -511,24 +657,31 @@ function tracker:Initialize(parent, settings, style)
         [MAP_PIN_TYPE_ASSISTED_QUEST_REPEATABLE_ENDING] = true,
         [MAP_PIN_TYPE_ASSISTED_QUEST_ZONE_STORY_ENDING] = true,
     }
-    local panel = style.Control(parent, CT_CONTROL, WIDTH, 72, 0, 0)
+    local panel = style.Control(parent, CT_CONTROL, DEFAULT_WIDTH, 72, 0, 0)
     self.panel = panel
     panel:SetHidden(true)
     panel:SetClampedToScreen(true)
-    panel:SetHandler("OnEffectivelyHidden", function() self:HideQuestTooltip() end)
-    local background = style.Backdrop(panel, WIDTH, 72, 0, 0, style.colors.panel, style.colors.border)
+    panel:SetHandler("OnEffectivelyHidden", function()
+        self:FinishResize(false)
+        self:HideQuestTooltip()
+    end)
+    local background = style.Backdrop(panel, DEFAULT_WIDTH, 72, 0, 0, style.colors.panel, style.colors.border)
     background:ClearAnchors()
     background:SetAnchorFill(panel)
     style.RoundPanel(background)
 
     panel:SetHandler("OnMouseDown", function(control, button)
-        if self.settings.unlockQuestTracker and button == MOUSE_BUTTON_INDEX_LEFT then control:StartMoving() end
+        if self.settings.unlockQuestTracker and not self.resizeDrag and button == MOUSE_BUTTON_INDEX_LEFT then
+            control:StartMoving()
+        end
     end)
     panel:SetHandler("OnMouseUp", function(control, button)
-        if self.settings.unlockQuestTracker and button == MOUSE_BUTTON_INDEX_LEFT then control:StopMovingOrResizing() end
+        if self.settings.unlockQuestTracker and not self.resizeDrag and button == MOUSE_BUTTON_INDEX_LEFT then
+            control:StopMovingOrResizing()
+        end
     end)
     panel:SetHandler("OnMoveStop", function(control)
-        if self.settings.unlockQuestTracker then
+        if self.settings.unlockQuestTracker and not self.resizeDrag then
             self.settings.questTrackerPosition = {
                 x = control:GetLeft() - parent:GetLeft(), y = control:GetTop() - parent:GetTop(),
             }
@@ -538,14 +691,13 @@ function tracker:Initialize(parent, settings, style)
     self:Anchor()
 
     self.rows = {}
-    for index = 1, PAGE_SIZE do self.rows[index] = self:CreateRow(index) end
-    local width = WIDTH - 2 * INSET
+    local width = DEFAULT_WIDTH - 2 * INSET
     self.noTrackedQuest = style.Label(panel, width, EMPTY_HEIGHT, INSET, INSET, 12, style.colors.muted, nil, false, true)
     self.noTrackedQuest:SetText("No quest is tracked.")
     self.footer, self.footerLabel = style.Button(panel, width, FOOTER_BUTTON_HEIGHT, INSET, INSET, function()
         settings.hideUnfinishedQuests = not settings.hideUnfinishedQuests
         self:Refresh()
-    end, {rounded = true})
+    end, {rounded = true, stretch = true})
     BindTooltip(self.footer, "Filter unfinished quests and native quest offers. Focused quests, turn-ins and explicit Show choices stay visible.")
     self.navigation = style.Control(panel, CT_CONTROL, width, NAV_HEIGHT, INSET, 0)
     local previous, previousLabel = style.Button(self.navigation, 48, 20, 0, 0, function()
@@ -563,7 +715,11 @@ function tracker:Initialize(parent, settings, style)
     self.trackedOnlyButton, self.trackedOnlyLabel = style.Button(panel, width, FOOTER_BUTTON_HEIGHT, INSET, 0, function()
         settings.questTrackerTrackedOnly = not settings.questTrackerTrackedOnly
         self:Refresh()
-    end, {rounded = true})
+    end, {rounded = true, stretch = true})
+    self.resizeGrips = {
+        self:CreateResizeGrip(TOPLEFT, -1, -1), self:CreateResizeGrip(TOPRIGHT, 1, -1),
+        self:CreateResizeGrip(BOTTOMLEFT, -1, 1), self:CreateResizeGrip(BOTTOMRIGHT, 1, 1),
+    }
 
     ZO_Dialogs_RegisterCustomDialog(ABANDON_DIALOG, {
         gamepadInfo = {dialogType = GAMEPAD_DIALOGS.BASIC},
