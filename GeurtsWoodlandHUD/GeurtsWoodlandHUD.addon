@@ -1,0 +1,11 @@
+## Title: ! Geurts ESO Beast UI
+## Description: Player attributes, party frames, buffs, skill display, and food and repair indicators.
+## APIVersion: 101051
+## Version: 1.0.52
+## AddOnVersion: 152
+## SavedVariables: GeurtsWoodlandHUDSavedVariables
+## OptionalDependsOn: LibAddonMenu-2.0
+
+GeurtsSettingsMenu.lua
+GeurtsWoodlandHUD.lua
+Bindings.xml

@@ -1,0 +1,12 @@
+<Bindings>
+    <Layer name="SI_KEYBINDINGS_LAYER_GENERAL">
+        <Category name="Geurts ESO Beast UI">
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_1"><Down>GeurtsWoodlandHUD_SelectQuickslot(1)</Down></Action>
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_2"><Down>GeurtsWoodlandHUD_SelectQuickslot(2)</Down></Action>
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_3"><Down>GeurtsWoodlandHUD_SelectQuickslot(3)</Down></Action>
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_4"><Down>GeurtsWoodlandHUD_SelectQuickslot(4)</Down></Action>
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_5"><Down>GeurtsWoodlandHUD_SelectQuickslot(5)</Down></Action>
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_6"><Down>GeurtsWoodlandHUD_SelectQuickslot(6)</Down></Action>
+        </Category>
+    </Layer>
+</Bindings>

@@ -1,0 +1,2615 @@
+local ADDON = "GeurtsWoodlandHUD"
+local DISPLAY_NAME = "Geurts ESO Beast UI"
+local ATTRIBUTE_TEXTURE = "/GeurtsWoodlandHUD/AttributeBars.dds"
+local PLAYER = "player"
+local ESO_PLUS_BUFF = 63601
+local RECALL_BUFF = 21676
+local ESO_PLUS_ICON = "/esoui/art/icons/store_esoplus_01.dds"
+local RECALL_ICON = "/esoui/art/icons/ability_mage_025.dds"
+local LONG_BUFF_SECONDS = 15 * 60
+local BUFF_GAP = 4
+local WM = WINDOW_MANAGER
+local POWER_HEALTH = COMBAT_MECHANIC_FLAGS_HEALTH
+local POWER_MAGICKA = COMBAT_MECHANIC_FLAGS_MAGICKA
+local POWER_STAMINA = COMBAT_MECHANIC_FLAGS_STAMINA
+local POWER_MOUNT = COMBAT_MECHANIC_FLAGS_MOUNT_STAMINA
+local QUICKSLOT_CATEGORY = HOTBAR_CATEGORY_QUICKSLOT_WHEEL
+local QUICK_SLOTS = 6
+local QUICK_GAP = 8
+local QUICKSLOT_BINDING_PREFIX = "GEURTS_WOODLAND_QUICKSLOT_"
+local BANDITS_QUICKSLOT_ORDER = {4, 3, 2, 1, 8, 7}
+local ACTIVE_SLOT_SIZE = 40
+local SKILL_SLOTS, SKILL_SLOT_GAP = 6, 5
+local SKILL_PANEL_PADDING = 8
+local SKILL_KEY_HEIGHT = 14
+local SKILL_PRESS_MS = 220
+local SKILL_DURATION_BAR_INSET = 2
+local SKILL_COUNTER_BUTTON = ADDON .. "SkillCounterButton"
+local SKILL_PREVIEW_UPDATE = ADDON .. "SkillDurationPreview"
+local SKILL_PREVIEW_BUTTON = ADDON .. "SkillDurationPreviewButton"
+local skillMotion = {
+    activeScale = 0.8, peakScale = 1.5, shrinkSeconds = 0.16, previewSeconds = 5, states = {},
+    floats = {
+        cards = {}, pending = {}, sources = {}, updateName = ADDON .. "SkillExpiryFloats",
+        lifetime = 2.5, width = 294, height = 50, visibleLimit = 6,
+    },
+}
+local RESOURCE_SIDE_WIDTH = 128
+local RESOURCE_HEALTH_WIDTH = 208
+local RESOURCE_GAP = 8
+local PLAYER_INSET = 9
+local PLAYER_NAME_HEIGHT = 22
+local RESOURCE_PANEL_HEIGHT = 82
+local GROUP_CARD_WIDTH, GROUP_CARD_HEIGHT = 216, 75
+local GROUP_COLUMN_GAP, GROUP_ROW_GAP = 6, 5
+local GROUP_HEADING_HEIGHT, GROUP_ROWS_PER_COLUMN = 24, 4
+local GROUP_WIDTH = 3 * GROUP_CARD_WIDTH + 2 * GROUP_COLUMN_GAP
+local groupActions = { dialog = ADDON .. "RemoveGroupMember" }
+local HEALTH_ALERT_PERIOD = 1.25
+local RESOURCE_ALERT_COLORS = {
+    [POWER_MAGICKA] = {r = 0.20, g = 0.53, b = 1},
+    [POWER_STAMINA] = {r = 0.74, g = 0.36, b = 1},
+}
+local GROUP_PREVIEW_UPDATE = ADDON .. "GroupAlertPreview"
+local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
+local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
+local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
+local indicatorLayout = { width = 224, height = 72 }
+local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
+local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
+
+-- Provisioning effect IDs, including recovery drinks. XP and festival effects are excluded.
+local FOOD_EFFECT_IDS = {}
+for _, id in ipairs({
+    17407, 17577, 17581, 17614, 61218, 61255, 61257, 61259, 61260, 61261, 61294,
+    61335, 61340, 61341, 61344, 61345, 61350, 66124, 66125, 66127, 66128, 66129, 66130,
+    66131, 66132, 66136, 66137, 66140, 66141, 66551, 66568, 68411, 68412, 68413, 68416,
+    72816, 72819, 72822, 72824, 72956, 72957, 72959, 72960, 72961, 72962,
+    84678, 84681, 84700, 84704, 84709, 84720, 84725, 84731, 84735, 85484,
+    86559, 86673, 86746, 86749, 89955, 89957, 89971, 100488, 100498, 100502,
+    107748, 107789, 127531, 127572, 127596,
+}) do
+    FOOD_EFFECT_IDS[id] = true
+end
+
+local COLORS = {
+    text = {0.96, 0.92, 0.80, 1}, gold = {0.81, 0.69, 0.44, 1},
+    muted = {0.75, 0.79, 0.65, 1}, border = {0.48, 0.44, 0.29, 1},
+    panel = {0.065, 0.105, 0.085, 0.92},
+    magicka = {0.39, 0.70, 0.74, 1}, stamina = {0.67, 0.54, 0.82, 1},
+    green = {0.59, 0.76, 0.38, 1}, yellow = {0.88, 0.74, 0.30, 1}, red = {0.81, 0.34, 0.26, 1},
+    shield = {0.86, 0.81, 0.66, 1}, xp = {0.79, 0.61, 0.29, 1}, mount = {0.53, 0.70, 0.48, 1},
+    counterBackground = {0.025, 0.035, 0.03, 0.92},
+    durationText = {0.83, 1, 0.58, 1}, cooldownText = {1, 0.89, 0.62, 1},
+    bevel = {1, 1, 1, 1}, meterTrack = {1, 1, 1, 1},
+    primaryWeapon = {0.055, 0.27, 0.125, 0.96}, primaryWeaponEdge = {0.43, 0.85, 0.48, 1},
+    backupWeapon = {0.34, 0.085, 0.085, 0.96}, backupWeaponEdge = {0.97, 0.39, 0.37, 1},
+    floatHotkey = {1, 1, 1, 1}, floatHotkeyBackground = {0.01, 0.012, 0.015, 1},
+}
+
+skillMotion.weaponColors = {
+    [HOTBAR_CATEGORY_PRIMARY] = { background = COLORS.primaryWeapon, edge = COLORS.primaryWeaponEdge },
+    [HOTBAR_CATEGORY_BACKUP] = { background = COLORS.backupWeapon, edge = COLORS.backupWeaponEdge },
+}
+
+local THEMES = {
+    woodland = {},
+    dark = {
+        [COLORS.panel] = {0.017, 0.025, 0.022, 0.97},
+        [COLORS.border] = {0.24, 0.31, 0.27, 1},
+        [COLORS.text] = {0.92, 0.95, 0.90, 1},
+        [COLORS.muted] = {0.68, 0.76, 0.70, 1},
+        [COLORS.gold] = {0.80, 0.72, 0.54, 1},
+        [COLORS.counterBackground] = {0.009, 0.014, 0.012, 0.98},
+        [COLORS.bevel] = {0.63, 0.74, 0.68, 1},
+        [COLORS.meterTrack] = {0.60, 0.73, 0.65, 1},
+    },
+}
+
+local DEFAULTS = {
+    hudTheme = "woodland",
+    enabled = true, showPlayerName = true, showAttributes = true, showGroup = true, showBuffs = true,
+    showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = false,
+    groupHealthAlerts = true, groupHealthAlertThreshold = 40,
+    groupHealthAlertGrowth = 15, groupHealthAlertFlashSpeed = 100,
+    groupHealthAlertColor = {r = 1, g = 0.31, b = 0.23},
+    playerHealthAlerts = true, playerHealthAlertThreshold = 40,
+    playerHealthAlertGrowth = 15, playerHealthAlertFlashSpeed = 100,
+    playerHealthAlertColor = {r = 1, g = 0.31, b = 0.23},
+    playerMagickaAlerts = true, playerMagickaAlertThreshold = 20,
+    playerStaminaAlerts = true, playerStaminaAlertThreshold = 20,
+    primaryStat = "magicka",
+    showSkills = true, bothSkills = true, showQuickslots = true,
+    showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
+    showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
+    showSkillHotkeys = true, showSkillDurations = true, showSkillDurationBars = true,
+    skillDurationBarWidth = 5,
+    skillExpiryPulseSeconds = 0.5,
+    showSkillExpiryAlerts = true,
+    skillExpiryAlertSize = 100,
+    skillDurationBarColor = {r = 0.83, g = 1, b = 0.58},
+    showSkillCooldowns = true, backBarOpacity = 58,
+    showQuickslotHotkeys = true, showQuickslotCount = true, showQuickslotCooldowns = true,
+    buffTooltips = true, skillTooltips = true, quickslotTooltips = true, showBuffAbilityIds = false,
+    attributeMax = false, attributePercent = false, groupMax = false, groupPercent = true,
+    healthSectionWidth = 100,
+    showIndicators = true, unlockIndicators = false, repairWarningPercent = 20,
+    scale = 100, playerWidth = 100, playerHeight = 100, groupWidth = 100, groupHeight = 100, opacity = 100,
+    playerBottom = 160, groupLeft = 24, groupTop = 175,
+}
+
+local settings, root, playerWindow, groupWindow
+local groupPreviewWindow, groupPreview
+local skillPreviewWindow, skillPreview
+local playerAlertPreviewWindow, playerAlertPreview
+local playerName, groupHeading, resources, playerBuffs, skillBars, skillPanel, quickslots, indicators
+local groupRows = {}
+local alertResize = { duration = 0.28, updateName = ADDON .. "AlertResize", running = false }
+local activePalette = THEMES.woodland
+local themedControls, themedBackdrops = {}, {}
+local hiddenDefaultGroup, restoreDefaultGroupHidden
+local controlLayout = {}
+local playerLayout = { widthRatio = 1, controls = {} }
+local groupLayout = {
+    widthRatio = 1, controls = {}, size = 0,
+    minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
+}
+local squareContentsLayout = { widthRatio = 1, controls = {} }
+local sceneShowing, activeCharacter, ticking = false, false, false
+local nextDetailRefresh = 0
+local hoveredSlot, openTooltip
+
+local function Clamp(value, minimum, maximum)
+    return math.max(minimum, math.min(maximum, value))
+end
+
+function alertResize.Ease(progress)
+    return progress * progress * (3 - 2 * progress)
+end
+
+local function NumberText(value)
+    return ZO_CommaDelimitDecimalNumber(math.floor((value or 0) + 0.5))
+end
+
+local function PercentText(ratio)
+    return string.format("%d%%", math.floor(ratio * 100 + 0.5))
+end
+
+local function Ratio(current, maximum)
+    return maximum and maximum > 0 and Clamp((current or 0) / maximum, 0, 1) or 0
+end
+
+local function HealthSectionWidth()
+    return RESOURCE_HEALTH_WIDTH * settings.healthSectionWidth / 100
+end
+
+local function ResourceLayoutWidth(healthWidth)
+    return 2 * (RESOURCE_SIDE_WIDTH + RESOURCE_GAP) + healthWidth
+end
+
+local function HealthColor(ratio)
+    local from, to, fraction = COLORS.red, COLORS.yellow, Clamp((ratio - 0.25) / 0.30, 0, 1)
+    if ratio > 0.55 then
+        from, to, fraction = COLORS.yellow, COLORS.green, Clamp((ratio - 0.55) / 0.30, 0, 1)
+    end
+    return from[1] + (to[1] - from[1]) * fraction,
+        from[2] + (to[2] - from[2]) * fraction,
+        from[3] + (to[3] - from[3]) * fraction, 1
+end
+
+local function ThemeColor(color)
+    return activePalette[color] or color
+end
+
+local function SetThemedColor(control, color)
+    themedControls[control] = color
+    control:SetColor(unpack(ThemeColor(color)))
+end
+
+local function ApplyTheme()
+    local palette = THEMES[settings.hudTheme] or THEMES.woodland
+    if palette == activePalette then return end
+    activePalette = palette
+    for control, color in pairs(themedControls) do
+        control:SetColor(unpack(ThemeColor(color)))
+    end
+    for backdrop, colors in pairs(themedBackdrops) do
+        backdrop:SetCenterColor(unpack(ThemeColor(colors.center)))
+        backdrop:SetEdgeColor(unpack(ThemeColor(colors.edge)))
+    end
+end
+
+local function AnchorControl(control, point, parent, x, y)
+    local bounds = controlLayout[control]
+    if bounds then
+        bounds.point, bounds.x, bounds.y = point, x, y
+        x = x * bounds.layout.widthRatio
+    end
+    control:ClearAnchors()
+    control:SetAnchor(point, parent, point, x, y)
+end
+
+local function SetFontForWidth(label, font, size, widthRatio)
+    local scaledSize = math.floor(size * math.min(1, widthRatio) + 0.5)
+    label:SetFont(string.format(font, scaledSize))
+    return scaledSize
+end
+
+local function ResizeControlWidth(control, bounds)
+    local widthRatio = bounds.layout.widthRatio
+    if bounds.square then
+        control:SetDimensions(bounds.width, bounds.width)
+        control:SetScale(math.min(1, widthRatio) * (bounds.motionScale or 1))
+        AnchorControl(control, CENTER, bounds.parent, 0, 0)
+    else
+        control:SetWidth(bounds.width * widthRatio)
+        AnchorControl(control, bounds.point, bounds.parent, bounds.x, bounds.y)
+        if bounds.font then SetFontForWidth(control, bounds.font, bounds.fontSize, widthRatio) end
+    end
+end
+
+local function SetLayoutWidth(control, width)
+    local bounds = controlLayout[control]
+    bounds.width = width
+    ResizeControlWidth(control, bounds)
+end
+
+local function SetLayoutX(control, x)
+    local bounds = controlLayout[control]
+    AnchorControl(control, bounds.point, bounds.parent, x, bounds.y)
+end
+
+local function Control(parent, kind, width, height, x, y)
+    local control = WM:CreateControl(nil, parent, kind)
+    local parentBounds = controlLayout[parent]
+    -- Children of a square tile inherit its uniform scale and use their base dimensions.
+    local layout = (parent == playerWindow or parent == skillPreviewWindow or parent == playerAlertPreviewWindow) and playerLayout or
+        (parent == groupWindow or parent == groupPreviewWindow) and groupLayout or
+        parentBounds and (parentBounds.square and squareContentsLayout or parentBounds.layout)
+    if layout then
+        local bounds = { parent = parent, width = width, layout = layout }
+        controlLayout[control] = bounds
+        layout.controls[control] = bounds
+        width = width * layout.widthRatio
+    end
+    control:SetDimensions(width, height)
+    AnchorControl(control, TOPLEFT, parent, x, y)
+    return control
+end
+
+local function Backdrop(parent, width, height, x, y, color, border)
+    local backdrop = Control(parent, CT_BACKDROP, width, height, x, y)
+    backdrop:SetEdgeTexture("", 8, 2, 2, 0)
+    backdrop:SetInsets(1, 1, 1, 1)
+    themedBackdrops[backdrop] = { center = color, edge = border }
+    backdrop:SetCenterColor(unpack(ThemeColor(color)))
+    backdrop:SetEdgeColor(unpack(ThemeColor(border)))
+    backdrop:SetDrawLayer(DL_BACKGROUND)
+    return backdrop
+end
+
+local function Label(parent, width, height, x, y, size, color, align, bold)
+    local label = Control(parent, CT_LABEL, width, height, x, y)
+    local font = bold and BOLD or FONT
+    local bounds = controlLayout[label]
+    if bounds then bounds.font, bounds.fontSize = font, size end
+    SetFontForWidth(label, font, size, bounds and bounds.layout.widthRatio or 1)
+    SetThemedColor(label, color)
+    label:SetHorizontalAlignment(align or TEXT_ALIGN_LEFT)
+    label:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+    label:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    return label
+end
+
+local function CreateHudButton(parent, width, height, x, y, onClick)
+    local button = Control(parent, CT_BUTTON, width, height, x, y)
+    button:SetMouseEnabled(true)
+    button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
+    Backdrop(button, width, height, 0, 0, COLORS.panel, COLORS.border)
+    GeurtsSettingsMenu.BevelButton(button, ADDON, true)
+    local label = Label(button, width, height, 0, 0, 11, COLORS.text, TEXT_ALIGN_CENTER, true)
+    label:SetDrawLayer(DL_TEXT)
+    label:SetMouseEnabled(false)
+    button:SetHandler("OnClicked", function(control, mouseButton)
+        if mouseButton == MOUSE_BUTTON_INDEX_LEFT and not control:IsControlHidden() then onClick() end
+    end)
+    return button, label
+end
+
+local function SetCapsuleWidth(capsule, width)
+    local capWidth = math.min(capsule.height / 2, width / 2)
+    local middleWidth = width - 2 * capWidth
+    capsule.control:SetWidth(width)
+    capsule.left:SetWidth(capWidth)
+    capsule.middle:SetHidden(middleWidth <= 0)
+    capsule.middle:SetWidth(math.max(1, middleWidth))
+    capsule.right:SetWidth(capWidth)
+end
+
+local function CreateCapsule(parent, width, height, x, y, fill)
+    local container = Control(parent, CT_CONTROL, width, height, x, y)
+    local top, bottom = 0, 0.25
+    if fill then top, bottom = 0.5, 0.75 end
+
+    local function Slice(left, right, anchor, anchorX)
+        local texture = WM:CreateControl(nil, container, CT_TEXTURE)
+        texture:SetDimensions(height / 2, height)
+        texture:SetAnchor(anchor, container, anchor, anchorX, 0)
+        texture:SetTexture(ATTRIBUTE_TEXTURE)
+        texture:SetTextureCoords(left, right, top, bottom)
+        texture:SetDrawLayer(fill and DL_CONTROLS or DL_BACKGROUND)
+        if not fill then SetThemedColor(texture, COLORS.meterTrack) end
+        return texture
+    end
+
+    -- The center stretches to the meter width while the caps retain their curve.
+    local capsule = {
+        control = container, height = height,
+        left = Slice(0, 0.25, TOPLEFT, 0),
+        middle = Slice(0.25, 0.75, TOPLEFT, height / 2),
+        right = Slice(0.75, 1, TOPRIGHT, 0),
+    }
+    local bounds = controlLayout[container]
+    SetCapsuleWidth(capsule, width * (bounds and bounds.layout.widthRatio or 1))
+    return capsule
+end
+
+local function CreateMeter(parent, width, height, x, y)
+    local frame = CreateCapsule(parent, width, height, x, y)
+    local fill = CreateCapsule(frame.control, width - 2, height - 2, 1, 1, true)
+    fill.track = frame
+    fill.maxWidth = width - 2
+    local bounds = controlLayout[fill.control]
+    fill.widthRatio = bounds and bounds.layout.widthRatio or 1
+    return fill
+end
+
+local function SetMeter(meter, ratio, red, green, blue, alpha)
+    local bounds = controlLayout[meter.control]
+    local widthRatio = bounds and bounds.layout.widthRatio or 1
+    if widthRatio ~= meter.widthRatio then
+        SetCapsuleWidth(meter.track, (meter.maxWidth + 2) * widthRatio)
+        meter.widthRatio = widthRatio
+    end
+    meter.control:SetHidden(ratio <= 0)
+    SetCapsuleWidth(meter, math.max(1, meter.maxWidth * widthRatio * ratio))
+    meter.left:SetColor(red, green, blue, alpha)
+    meter.middle:SetColor(red, green, blue, alpha)
+    meter.right:SetColor(red, green, blue, alpha)
+end
+
+local function CreateResource(parent, name, x, y, width, primary)
+    local height = primary and 42 or 26
+    local control = Control(parent, CT_CONTROL, width, height, x, y)
+    local title = Label(control, width - 44, 16, 0, 0, primary and 14 or 12, COLORS.text, nil, true)
+    title:SetText(name)
+    return {
+        control = control,
+        title = title,
+        value = Label(control, 52, 16, width - 52, 0, primary and 13 or 12, COLORS.text, TEXT_ALIGN_RIGHT),
+        meter = CreateMeter(control, width, primary and 11 or 5, 0, 17),
+        detail = primary and Label(control, width, 14, 0, 28, 11, COLORS.muted, TEXT_ALIGN_RIGHT),
+    }
+end
+
+local function ResizeResource(resource, width)
+    SetLayoutWidth(resource.control, width)
+    SetLayoutWidth(resource.title, width - 44)
+    SetLayoutX(resource.value, width - 52)
+    if resource.detail then SetLayoutWidth(resource.detail, width) end
+
+    local meter = resource.meter
+    meter.maxWidth = width - 2
+    controlLayout[meter.control].width = meter.maxWidth
+    local trackBounds = controlLayout[meter.track.control]
+    trackBounds.width = width
+    SetCapsuleWidth(meter.track, width * trackBounds.layout.widthRatio)
+end
+
+local function ResizeAttributeLayout(view)
+    local healthWidth = HealthSectionWidth()
+    local layoutWidth = ResourceLayoutWidth(healthWidth)
+    local health, stamina = view.primary[2], view.primary[3]
+    if controlLayout[health.control].width ~= healthWidth then
+        ResizeResource(health, healthWidth)
+        ResizeResource(view.shield, healthWidth)
+        local staminaX = RESOURCE_SIDE_WIDTH + healthWidth + 2 * RESOURCE_GAP
+        SetLayoutX(stamina.control, staminaX)
+        SetLayoutX(view.mount.control, staminaX)
+        SetLayoutWidth(view.control, layoutWidth)
+        SetLayoutWidth(view.card, layoutWidth)
+        SetLayoutWidth(view.background, layoutWidth + 12)
+    end
+    return layoutWidth
+end
+
+local function CreateAttributePanel(parent)
+    local healthWidth = HealthSectionWidth()
+    local width = ResourceLayoutWidth(healthWidth)
+    local control = Control(parent, CT_CONTROL, width, RESOURCE_PANEL_HEIGHT, 0, 0)
+    local card = Control(control, CT_CONTROL, width, RESOURCE_PANEL_HEIGHT, 0, 0)
+    AnchorControl(card, TOP, control, 0, 0)
+    local background = Backdrop(card, width + 12, RESOURCE_PANEL_HEIGHT + 4, -6, -2, COLORS.panel, COLORS.border)
+    local healthX = RESOURCE_SIDE_WIDTH + RESOURCE_GAP
+    local staminaX = healthX + healthWidth + RESOURCE_GAP
+    local magicka = CreateResource(card, "Magicka", 0, 0, RESOURCE_SIDE_WIDTH, true)
+    local health = CreateResource(card, "Health", healthX, 0, healthWidth, true)
+    local stamina = CreateResource(card, "Stamina", staminaX, 0, RESOURCE_SIDE_WIDTH, true)
+    magicka.power, magicka.color = POWER_MAGICKA, COLORS.magicka
+    health.power = POWER_HEALTH
+    stamina.power, stamina.color = POWER_STAMINA, COLORS.stamina
+    local xp = CreateResource(card, "XP", 0, 42, RESOURCE_SIDE_WIDTH, false)
+    xp.control:SetHeight(40)
+    xp.progress = Label(xp.control, RESOURCE_SIDE_WIDTH, 15, 0, 23, 11, COLORS.muted, TEXT_ALIGN_RIGHT)
+    return {
+        control = control, card = card, background = background, primary = { magicka, health, stamina },
+        xp = xp, alertScale = 1,
+        shield = CreateResource(card, "Shield", healthX, 42, healthWidth, false),
+        mount = CreateResource(card, "Mount Stamina", staminaX, 42, RESOURCE_SIDE_WIDTH, false),
+    }
+end
+
+local function FormatBuffTime(seconds)
+    if seconds >= 3600 then
+        local hours = math.floor(seconds / 3600)
+        return hours .. "h", string.format("%d:%02d:%02d", hours, math.floor(seconds / 60) % 60, seconds % 60)
+    end
+    if seconds >= 60 then return math.ceil(seconds / 60) .. "m", string.format("%d:%02d", math.floor(seconds / 60), seconds % 60) end
+    return tostring(seconds), seconds .. "s"
+end
+
+local function ReadFoodTime(now)
+    local library = LIB_FOOD_DRINK_BUFF or LibFoodDrinkBuff
+    if library and type(library.GetFoodBuffInfos) == "function" then
+        local _, _, id, _, _, ends = library:GetFoodBuffInfos(PLAYER)
+        if id and ends and ends > now then return ends - now end
+    end
+
+    local banditsFoodId
+    if BUI and type(BUI.GetFoodBuff) == "function" then
+        local _, id = BUI.GetFoodBuff()
+        banditsFoodId = id
+    end
+    local latestEnd = now
+    for index = 1, GetNumBuffs(PLAYER) do
+        local _, _, ends, _, _, _, _, effectType, _, _, id = GetUnitBuffInfo(PLAYER, index)
+        if effectType == BUFF_EFFECT_TYPE_BUFF and ends and ends > latestEnd and id and
+            (id == banditsFoodId or FOOD_EFFECT_IDS[id]) then
+            latestEnd = ends
+        end
+    end
+    if latestEnd > now then return latestEnd - now end
+end
+
+local function ReadEquipmentCondition()
+    local lowest
+    for slot = 0, GetBagSize(BAG_WORN) - 1 do
+        if DoesItemHaveDurability(BAG_WORN, slot) then
+            local condition = GetItemCondition(BAG_WORN, slot)
+            lowest = math.min(lowest or 100, condition)
+        end
+    end
+    return lowest
+end
+
+local function UpdateIndicators(now)
+    local visible = settings.enabled and settings.showIndicators
+    indicators.control:SetHidden(not visible)
+    if not visible then return end
+    local foodTime = ReadFoodTime(now)
+    if foodTime then
+        local _, time = FormatBuffTime(math.ceil(foodTime))
+        indicators.food:SetText("Active  ·  " .. time)
+    else
+        indicators.food:SetText("Eat or drink")
+    end
+    SetThemedColor(indicators.food, foodTime and COLORS.text or COLORS.cooldownText)
+
+    local condition = ReadEquipmentCondition()
+    local repair = condition and condition < settings.repairWarningPercent
+    if condition then
+        indicators.gear:SetText((repair and "Repair gear" or "OK") .. "  ·  " .. condition .. "%")
+    else
+        indicators.gear:SetText("No repairable gear")
+    end
+    SetThemedColor(indicators.gear, repair and COLORS.cooldownText or COLORS.text)
+end
+
+local function AnchorIndicators()
+    local panel = indicators.control
+    local position = settings.indicatorPosition
+    panel:ClearAnchors()
+    if position then
+        panel:SetAnchor(TOPLEFT, root, TOPLEFT, position.x, position.y)
+    elseif ZO_CompassFrame then
+        panel:SetAnchor(TOP, ZO_CompassFrame, BOTTOM, 0, 8)
+    else
+        panel:SetAnchor(TOP, root, TOP, 0, 84)
+    end
+end
+
+function indicatorLayout.SelectInventoryFilter(filter)
+    local backpack = PLAYER_INVENTORY.inventories[INVENTORY_BACKPACK]
+    INVENTORY_MENU_BAR.modeBar:SelectFragment(SI_INVENTORY_MODE_ITEMS)
+    if backpack.currentContext == "playerInventoryTextSearch" and backpack.searchBox:GetText() ~= "" then
+        backpack.searchBox:SetText("")
+    end
+    ZO_MenuBar_SelectDescriptor(backpack.filterBar, ITEM_TYPE_DISPLAY_CATEGORY_CONSUMABLE, true)
+    ZO_MenuBar_SelectDescriptor(backpack.subFilterBar, filter, true)
+end
+
+function indicatorLayout.OnInventoryState(_, state)
+    if state == SCENE_SHOWN then
+        local request = indicatorLayout.inventoryRequest
+        indicatorLayout.inventoryRequest = nil
+        if request and GetFrameTimeSeconds() <= request.expires then
+            indicatorLayout.SelectInventoryFilter(request.filter)
+        end
+    elseif state == SCENE_HIDDEN then
+        indicatorLayout.inventoryRequest = nil
+    end
+end
+
+function indicatorLayout.OpenInventory(filter)
+    local scene = SCENE_MANAGER:GetScene("inventory")
+    if not scene or not MAIN_MENU_KEYBOARD or not PLAYER_INVENTORY or not INVENTORY_MENU_BAR then return end
+    local state = scene:GetState()
+    if state == SCENE_SHOWN then
+        indicatorLayout.SelectInventoryFilter(filter)
+        return
+    end
+    if not indicatorLayout.watchingInventory then
+        scene:RegisterCallback("StateChange", indicatorLayout.OnInventoryState)
+        indicatorLayout.watchingInventory = true
+    end
+    indicatorLayout.inventoryRequest = { filter = filter, expires = GetFrameTimeSeconds() + 5 }
+    if state ~= SCENE_SHOWING then MAIN_MENU_KEYBOARD:ShowScene("inventory") end
+end
+
+local function CreateIndicators()
+    local width, height = indicatorLayout.width, indicatorLayout.height
+    local panel = Control(root, CT_CONTROL, width, height, 0, 0)
+    Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
+    panel:SetClampedToScreen(true)
+    panel:SetHandler("OnMoveStop", function()
+        if not settings.unlockIndicators then return end
+        settings.indicatorPosition = { x = panel:GetLeft() - root:GetLeft(), y = panel:GetTop() - root:GetTop() }
+        AnchorIndicators()
+    end)
+    local foodTitle = Label(panel, 82, 17, 9, 5, 12, COLORS.gold, nil, true)
+    local gearTitle = Label(panel, 82, 17, 9, 24, 12, COLORS.gold, nil, true)
+    foodTitle:SetText("Food / drink")
+    gearTitle:SetText("Gear")
+    indicators = {
+        control = panel,
+        food = Label(panel, 122, 17, 93, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+        gear = Label(panel, 122, 17, 93, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+    }
+    for index, shortcut in ipairs({
+        { text = "Eat", filter = ITEM_TYPE_DISPLAY_CATEGORY_FOOD },
+        { text = "Drink", filter = ITEM_TYPE_DISPLAY_CATEGORY_DRINK },
+        { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM },
+    }) do
+        local filter = shortcut.filter
+        local _, label = CreateHudButton(panel, 64, 19, 9 + (index - 1) * 71, 46, function()
+            indicatorLayout.OpenInventory(filter)
+        end)
+        label:SetText(shortcut.text)
+    end
+end
+
+local function AddTooltipLine(tooltip, message, heading)
+    if message and message ~= "" then
+        local color = ThemeColor(heading and COLORS.gold or COLORS.text)
+        tooltip:AddLine(message, heading and "$(BOLD_FONT)|18" or "$(MEDIUM_FONT)|14", color[1], color[2], color[3])
+    end
+end
+
+local function AddTimeLine(tooltip, label, seconds)
+    local _, detail = FormatBuffTime(math.ceil(seconds))
+    AddTooltipLine(tooltip, label .. detail)
+end
+
+local function AddBuffDetails(tooltip, slot, now)
+    local effect = slot.effect
+    if not effect then return end
+    local description
+    if effect.recallCooldown then
+        description = "Time until the wayshrine recall cost returns to normal."
+    elseif effect.artificialId then
+        description = GetArtificialEffectTooltipText(effect.artificialId)
+    elseif effect.abilityId and effect.abilityId > 0 then
+        description = GetAbilityDescription(effect.abilityId)
+        if effect.abilityId == ESO_PLUS_BUFF and (not description or description == "") then
+            description = "ESO Plus membership benefits are active."
+        end
+    end
+    AddTooltipLine(tooltip, description)
+    if effect.ends == math.huge then
+        AddTooltipLine(tooltip, "No expiry timer")
+    else
+        AddTimeLine(tooltip, "Remaining: ", math.max(0, effect.ends - now))
+        if effect.duration and not effect.recallCooldown then AddTimeLine(tooltip, "Duration: ", effect.duration) end
+    end
+    if (effect.stacks or 0) > 1 then AddTooltipLine(tooltip, "Stacks: " .. effect.stacks) end
+    if effect.castByPlayer then AddTooltipLine(tooltip, "Source: You") end
+    if settings.showBuffAbilityIds and effect.abilityId and effect.abilityId > 0 then
+        AddTooltipLine(tooltip, "Ability ID: " .. effect.abilityId)
+    end
+end
+
+local function CloseHoveredTooltip()
+    if openTooltip and hoveredSlot and openTooltip:GetOwner() == hoveredSlot.frame then ClearTooltip(openTooltip) end
+    openTooltip = nil
+end
+
+local function RefreshHoveredTooltip(now)
+    local slot = hoveredSlot
+    if not slot then return end
+    if openTooltip and openTooltip:GetOwner() ~= slot.frame then
+        openTooltip, hoveredSlot = nil, nil
+        return
+    end
+    if slot.frame:IsControlHidden() then
+        CloseHoveredTooltip()
+        hoveredSlot = nil
+        return
+    end
+    if not settings[slot.tooltipSetting] or not slot.frame.tooltip then
+        CloseHoveredTooltip()
+        return
+    end
+
+    local link = slot.quickslotIndex and GetSlotItemLink(slot.quickslotIndex, QUICKSLOT_CATEGORY)
+    local hasItem = link and link ~= "" and ItemTooltip
+    local actionData, skillTooltip
+    if slot.actionSlot and ACTION_BAR_ASSIGNMENT_MANAGER and
+        (slot.category == HOTBAR_CATEGORY_PRIMARY or slot.category == HOTBAR_CATEGORY_BACKUP) then
+        local hotbar = ACTION_BAR_ASSIGNMENT_MANAGER:GetHotbar(slot.category)
+        actionData = hotbar and hotbar:GetSlotData(slot.actionSlot)
+        skillTooltip = actionData and actionData:GetKeyboardTooltipControl()
+    end
+    local actionTooltip = skillTooltip or (slot.actionSlot and AbilityTooltip)
+    local tooltip = hasItem and ItemTooltip or actionTooltip or InformationTooltip
+    if not tooltip then return end
+    if tooltip ~= openTooltip then CloseHoveredTooltip() end
+    InitializeTooltip(tooltip, slot.frame, BOTTOM, 0, -5, TOP)
+    openTooltip = tooltip
+
+    if hasItem then
+        tooltip:SetLink(link)
+        if ZO_ItemTooltip_ClearCondition then ZO_ItemTooltip_ClearCondition(tooltip) end
+        if ZO_ItemTooltip_ClearCharges then ZO_ItemTooltip_ClearCharges(tooltip) end
+    elseif skillTooltip then
+        actionData:SetKeyboardTooltip(tooltip)
+    elseif actionTooltip then
+        tooltip:SetAction(slot.actionSlot, slot.category)
+    else
+        AddTooltipLine(tooltip, slot.frame.tooltip, true)
+    end
+    AddBuffDetails(tooltip, slot, now)
+    if slot.key then
+        local binding = slot.key:GetText()
+        if binding ~= "" then
+            local action = slot.wheelSlot and "Select: " or "Hotkey: "
+            AddTooltipLine(tooltip, action .. binding)
+        end
+    end
+    if slot.effectRemaining and slot.effectRemaining > 0 then AddTimeLine(tooltip, "Active remaining: ", slot.effectRemaining / 1000) end
+    if slot.cooldownRemaining and slot.cooldownRemaining > 0 then AddTimeLine(tooltip, "Cooldown: ", slot.cooldownRemaining / 1000) end
+    if hasItem and slot.itemCount then AddTooltipLine(tooltip, "In inventory: " .. NumberText(slot.itemCount)) end
+    if slot.quickslotIndex and slot.selected then AddTooltipLine(tooltip, "Selected quickslot") end
+end
+
+local function AttachHudTooltip(slot)
+    local frame = slot.frame
+    frame:SetMouseEnabled(true)
+    frame:SetHandler("OnMouseEnter", function()
+        CloseHoveredTooltip()
+        hoveredSlot = slot
+        RefreshHoveredTooltip(GetFrameTimeSeconds())
+    end)
+    frame:SetHandler("OnMouseExit", function()
+        if hoveredSlot == slot then
+            CloseHoveredTooltip()
+            hoveredSlot = nil
+        end
+    end)
+end
+
+local function CreateIcon(parent, size, x, y, border, customCounters)
+    local cell = Control(parent, CT_CONTROL, size, size, x, y)
+    local frame = Control(cell, CT_CONTROL, size, size, 0, 0)
+    local bounds = controlLayout[frame]
+    bounds.square = true
+    ResizeControlWidth(frame, bounds)
+
+    local art = Control(frame, CT_CONTROL, size, size, 0, 0)
+    art:SetMouseEnabled(false)
+    local backdrop = Backdrop(art, size, size, 0, 0, COLORS.panel, border)
+    local icon = Control(art, CT_TEXTURE, size - 4, size - 4, 2, 2)
+    local bevel = GeurtsSettingsMenu.BevelButton(art, ADDON)
+    SetThemedColor(bevel, COLORS.bevel)
+    bevel:SetAlpha(border == COLORS.gold and 1 or 0.8)
+    local text
+    if not customCounters then
+        text = Label(frame, size - 4, 14, 2, size - 15, size < 29 and 10 or 12, COLORS.text, TEXT_ALIGN_RIGHT, true)
+    end
+    local slot = { cell = cell, frame = frame, art = art, icon = icon, text = text, backdrop = backdrop, bevel = bevel }
+    AttachHudTooltip(slot)
+    return slot
+end
+
+local function CreateBuffs(parent, columns, size, width, x, y, centered, rows)
+    local control = Control(parent, CT_CONTROL, width, size, x, y)
+    local slots = {}
+    for index = 1, columns * (rows or 1) do
+        local slot = CreateIcon(control, size, 0, 0, COLORS.border)
+        slot.tooltipSetting = "buffTooltips"
+        slot.stacks = Label(slot.frame, size - 5, 10, 2, 1, 9, COLORS.gold, TEXT_ALIGN_LEFT, true)
+        slot.frame:SetHidden(true)
+        slots[index] = slot
+    end
+    return { control = control, slots = slots, columns = columns, size = size, width = width, height = size,
+        centered = centered, effects = {} }
+end
+
+local function BuffOrder(left, right)
+    if left.priority ~= right.priority then return left.priority < right.priority end
+    if left.ends == right.ends then return left.index < right.index end
+    return left.ends < right.ends
+end
+
+local function AddBuff(effects, count, name, started, ending, stacks, icon, priority, now)
+    if not name or name == "" or not icon or icon == "" or not ending then return count end
+    local permanent = ending == 0 or ending == started
+    if permanent and not settings.showPermanentBuffs then return count end
+    if not permanent and ending <= now then return count end
+
+    count = count + 1
+    local effect = effects[count] or {}
+    effect.name, effect.ends, effect.stacks = name, permanent and math.huge or ending, stacks
+    effect.icon, effect.index, effect.priority = icon, count, priority
+    effect.duration = not permanent and started and ending - started or nil
+    effect.abilityId, effect.artificialId, effect.castByPlayer, effect.recallCooldown = nil, nil, nil, nil
+    effects[count] = effect
+    return count
+end
+
+local function ReadBuffs(effects, unit, now, includeUtility)
+    local count, hasESOPlus, recallIndex = 0, false, nil
+    local mundus = {}
+    if includeUtility then
+        for _, index in ipairs({GetUnitActiveMundusStoneBuffIndices(unit)}) do mundus[index] = true end
+    end
+    for index = 1, GetNumBuffs(unit) do
+        local name, started, ending, _, stacks, icon, _, effectType, _, _, abilityId, _, castByPlayer = GetUnitBuffInfo(unit, index)
+        local esoPlus = includeUtility and abilityId == ESO_PLUS_BUFF
+        if (effectType == BUFF_EFFECT_TYPE_BUFF or mundus[index] or esoPlus) and not (esoPlus and hasESOPlus) then
+            local priority = 3
+            if mundus[index] or esoPlus then
+                priority = 1
+            elseif includeUtility and started and ending and ending - started >= LONG_BUFF_SECONDS then
+                priority = 2
+            end
+            local previousCount = count
+            count = AddBuff(effects, count, name, started, ending, stacks, icon, priority, now)
+            if count > previousCount then
+                effects[count].abilityId, effects[count].castByPlayer = abilityId, castByPlayer
+                if esoPlus then hasESOPlus = true end
+                if abilityId == RECALL_BUFF then recallIndex = count end
+            end
+        end
+    end
+
+    if includeUtility then
+        local plusName = GetAbilityName(ESO_PLUS_BUFF, PLAYER)
+        if not plusName or plusName == "" then plusName = "ESO Plus" end
+        local effectId = GetNextActiveArtificialEffectId()
+        while effectId do
+            local name, icon, effectType, _, started, ending = GetArtificialEffectInfo(effectId)
+            local esoPlus = name == plusName or icon == ESO_PLUS_ICON
+            if effectType == BUFF_EFFECT_TYPE_BUFF and not (esoPlus and hasESOPlus) then
+                local previousCount = count
+                count = AddBuff(effects, count, name, started, ending, 0, icon, esoPlus and 1 or 2, now)
+                if count > previousCount then effects[count].artificialId = effectId end
+                if esoPlus and count > previousCount then hasESOPlus = true end
+            end
+            effectId = GetNextActiveArtificialEffectId(effectId)
+        end
+        if not hasESOPlus and IsESOPlusSubscriber() then
+            local previousCount = count
+            count = AddBuff(effects, count, plusName, 0, 0, 0, ESO_PLUS_ICON, 1, now)
+            if count > previousCount then effects[count].abilityId = ESO_PLUS_BUFF end
+        end
+        local recallMS = GetRecallCooldown()
+        if recallMS and recallMS > 0 then
+            if not recallIndex then
+                local recallName = GetAbilityName(RECALL_BUFF, PLAYER)
+                for index = 1, count do
+                    local effect = effects[index]
+                    if effect.name == recallName and effect.icon == RECALL_ICON then
+                        recallIndex = index
+                        break
+                    end
+                end
+            end
+            local ending = now + recallMS / 1000
+            if recallIndex then
+                effects[recallIndex].ends, effects[recallIndex].priority = ending, 1
+                effects[recallIndex].recallCooldown = true
+            else
+                local previousCount = count
+                count = AddBuff(effects, count, "Recall cooldown", now, ending, 0, RECALL_ICON, 1, now)
+                if count > previousCount then effects[count].recallCooldown = true end
+            end
+        end
+    end
+    for index = #effects, count + 1, -1 do effects[index] = nil end
+    table.sort(effects, BuffOrder)
+    return count
+end
+
+local function UpdateBuffs(strip, unit, now, visible, includeUtility)
+    strip.control:SetHidden(not visible)
+    if not visible then return end
+    local effects = strip.effects
+    local count = ReadBuffs(effects, unit, now, includeUtility)
+
+    local size = strip.size
+    local shown = math.min(count, #strip.slots)
+    local step = size + BUFF_GAP
+    strip.height = math.max(1, math.ceil(shown / strip.columns)) * step - BUFF_GAP
+    strip.control:SetHeight(strip.height)
+    for index, slot in ipairs(strip.slots) do
+        local effect = effects[index]
+        slot.frame:SetHidden(not effect)
+        slot.frame.tooltip = effect and effect.name or nil
+        slot.effect = effect
+        if effect then
+            local row = math.floor((index - 1) / strip.columns)
+            local inRow = math.min(strip.columns, shown - row * strip.columns)
+            local firstX = strip.centered and (strip.width - inRow * step + BUFF_GAP) / 2 or 0
+            AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % strip.columns) * step, row * step)
+            local overflow = includeUtility and index == shown and count > shown
+            slot.icon:SetHidden(overflow)
+            if overflow then
+                slot.effect = nil
+                slot.stacks:SetText("")
+                local names = {}
+                for extra = index, count do names[#names + 1] = effects[extra].name end
+                slot.text:SetText("+" .. #names)
+                slot.frame.tooltip = table.concat(names, "\n")
+            else
+                slot.icon:SetTexture(effect.icon)
+                local hasTimer = settings.showBuffTimers and effect.ends < math.huge
+                local stacks = settings.showBuffStacks and (effect.stacks or 0) > 1 and tostring(effect.stacks) or ""
+                slot.text:SetText(hasTimer and FormatBuffTime(math.ceil(effect.ends - now)) or stacks)
+                slot.stacks:SetText(hasTimer and stacks or "")
+            end
+        end
+    end
+end
+
+local function CreateSkillCounter(parent, width, height, x, y, color)
+    local background = Backdrop(parent, width, height, x, y, COLORS.counterBackground, COLORS.border)
+    background:SetDrawLayer(DL_OVERLAY)
+    background:SetDrawLevel(0)
+    background:SetMouseEnabled(false)
+    background:SetHidden(true)
+    local label = Label(parent, width - 2, height, x + 1, y, height, color, TEXT_ALIGN_CENTER, true)
+    label:SetDrawLayer(DL_TEXT)
+    label:SetDrawLevel(3)
+    label:SetMouseEnabled(false)
+    label:SetHidden(true)
+    return { background = background, label = label, baseWidth = width }
+end
+
+local function SetSkillCounter(counter, text, reservedWidth)
+    local label = counter.label
+    local bounds = controlLayout[label]
+    local widthRatio = bounds.layout.widthRatio
+    local width = counter.baseWidth - reservedWidth
+    local widthChanged = bounds.width ~= width - 2
+    if not widthChanged and counter.text == text and counter.widthRatio == widthRatio and
+        (text == "" or counter.font == label:GetFont()) then return end
+    if widthChanged then
+        local backgroundBounds = controlLayout[counter.background]
+        backgroundBounds.width, bounds.width = width, width - 2
+        ResizeControlWidth(counter.background, backgroundBounds)
+        ResizeControlWidth(label, bounds)
+    end
+    counter.text, counter.widthRatio = text, widthRatio
+    counter.background:SetHidden(text == "")
+    label:SetHidden(text == "")
+    label:SetText(text)
+    if text == "" then return end
+
+    local fontSize = SetFontForWidth(label, bounds.font, bounds.fontSize, widthRatio)
+    local textWidth = label:GetStringWidth(text)
+    local availableWidth = bounds.width * widthRatio
+    if textWidth > availableWidth then
+        label:SetFont(string.format(bounds.font, math.max(1, math.floor(fontSize * availableWidth / textWidth))))
+    end
+    counter.font = label:GetFont()
+end
+
+local function CreateSkillDurationBar(frame, size)
+    local width, inset = settings.skillDurationBarWidth, SKILL_DURATION_BAR_INSET
+    local height = size - 2 * inset
+    local track = Backdrop(frame, width, height, size - width, inset, COLORS.counterBackground, COLORS.border)
+    track:SetEdgeTexture("", 8, 1, 1, 0)
+    track:SetInsets(1, 1, 1, 1)
+    track:SetDrawLayer(DL_OVERLAY)
+    track:SetDrawLevel(1)
+    track:SetMouseEnabled(false)
+    track:SetHidden(true)
+
+    local fill = Control(track, CT_TEXTURE, width - 2, height - 2, 1, 1)
+    AnchorControl(fill, BOTTOMLEFT, track, 1, -1)
+    fill:SetTexture(ATTRIBUTE_TEXTURE)
+    fill:SetTextureCoords(0.375, 0.625, 0.52, 0.69)
+    fill:SetDrawLayer(DL_OVERLAY)
+    fill:SetDrawLevel(2)
+    fill:SetMouseEnabled(false)
+    return { track = track, fill = fill, height = height - 2 }
+end
+
+local function SetSkillDurationBar(bar, ratio)
+    bar.track:SetHidden(ratio <= 0)
+    if ratio > 0 then bar.fill:SetHeight(math.max(1, bar.height * ratio)) end
+end
+
+local function UpdateSkillTimers(slot, durationText, cooldownText, ratio)
+    local reservedWidth = ratio > 0 and settings.skillDurationBarWidth - 1 or 0
+    SetSkillCounter(slot.duration, durationText, reservedWidth)
+    if slot.cooldown then SetSkillCounter(slot.cooldown, cooldownText, reservedWidth) end
+    SetSkillDurationBar(slot.durationBar, ratio)
+end
+
+local function ApplySkillDurationBarAppearance(bar)
+    local width = settings.skillDurationBarWidth
+    local trackBounds = controlLayout[bar.track]
+    if trackBounds.width ~= width then
+        -- Grow inward so the track's outer edge stays clear of the next ability.
+        trackBounds.x = trackBounds.x + trackBounds.width - width
+        trackBounds.width = width
+        ResizeControlWidth(bar.track, trackBounds)
+        local fillBounds = controlLayout[bar.fill]
+        fillBounds.width = width - 2
+        ResizeControlWidth(bar.fill, fillBounds)
+    end
+    local color = settings.skillDurationBarColor
+    bar.fill:SetColor(color.r, color.g, color.b, 1)
+end
+
+local function CreateSkillTile(row, x, size, border)
+    local slot = CreateIcon(row, size, x, 0, border, true)
+    slot.baseBorder = border
+    local counterHeight = size == ACTIVE_SLOT_SIZE and 18 or 15
+    slot.duration = CreateSkillCounter(slot.frame, size - 4, counterHeight, 2, 1, COLORS.durationText)
+    slot.durationBar = CreateSkillDurationBar(slot.frame, size)
+    return slot, counterHeight
+end
+
+local function SkillRowWidth(size)
+    -- The extra space before the ultimate is one more slot gap.
+    return SKILL_SLOTS * (size + SKILL_SLOT_GAP)
+end
+
+local function CreateSkillRow(parent, size)
+    local width = SkillRowWidth(size)
+    local height = size + SKILL_KEY_HEIGHT
+    local row = Control(parent, CT_CONTROL, width, height, 0, 0)
+    local slots = {}
+    for index = 1, SKILL_SLOTS do
+        local ultimate = index == SKILL_SLOTS
+        local x = (index - 1) * (size + SKILL_SLOT_GAP) + (ultimate and SKILL_SLOT_GAP or 0)
+        local slot, counterHeight = CreateSkillTile(row, x, size, ultimate and COLORS.gold or COLORS.border)
+        slot.tooltipSetting = "skillTooltips"
+        slot.actionSlot = ultimate and ACTION_BAR_ULTIMATE_SLOT_INDEX + 1 or ACTION_BAR_FIRST_NORMAL_SLOT_INDEX + index
+        slot.cooldown = CreateSkillCounter(slot.frame, size - 4, counterHeight, 2, size - counterHeight - 1, COLORS.cooldownText)
+        slot.key = Label(row, size + 4, SKILL_KEY_HEIGHT, x - 2, size, 11, COLORS.text, TEXT_ALIGN_CENTER, true)
+        ZO_Keybindings_RegisterLabelForBindingUpdate(slot.key, "ACTION_BUTTON_" .. slot.actionSlot, false,
+            "GAMEPAD_ACTION_BUTTON_" .. slot.actionSlot, nil, nil, nil, 100)
+        slots[index] = slot
+    end
+    return { control = row, slots = slots, height = height, iconSize = size }
+end
+
+local function ReadSlotCooldown(index, category)
+    local remaining, _, isGlobal = GetSlotCooldownInfo(index, category)
+    return remaining > 100 and not isGlobal and remaining or 0
+end
+
+local function SetSkillPressed(slot, pressed)
+    if slot.pressed == pressed then return end
+    slot.pressed = pressed
+    local iconSize = controlLayout[slot.icon].width
+    if pressed then
+        slot.icon:SetDimensions(iconSize - 4, iconSize - 4)
+        AnchorControl(slot.icon, CENTER, slot.art, 0, 1)
+        slot.bevel:SetTextureCoords(0.5, 0, 0.5, 0)
+    else
+        slot.icon:SetDimensions(iconSize, iconSize)
+        AnchorControl(slot.icon, TOPLEFT, slot.art, 2, 2)
+        slot.bevel:SetTextureCoords(0, 0.5, 0, 0.5)
+    end
+end
+
+local function ClearSkillPress(slot)
+    slot.press = nil
+    SetSkillPressed(slot, false)
+end
+
+local function ClearSkillPresses()
+    for _, slot in ipairs(skillBars.active.slots) do
+        if slot.press then ClearSkillPress(slot) end
+    end
+end
+
+local function OnSkillPressed(actionSlot, hotbarCategory)
+    if not ticking or not settings.showSkills then return end
+    local activeCategory = GetActiveHotbarCategory()
+    if hotbarCategory and hotbarCategory ~= activeCategory then return end
+    for _, slot in ipairs(skillBars.active.slots) do
+        if slot.actionSlot == actionSlot and IsSlotUsed(actionSlot, activeCategory) then
+            local press = { category = activeCategory, actionId = GetSlotBoundId(actionSlot, activeCategory) }
+            slot.press = press
+            SetSkillPressed(slot, slot.category == activeCategory)
+            zo_callLater(function()
+                if slot.press == press then ClearSkillPress(slot) end
+            end, SKILL_PRESS_MS)
+            return
+        end
+    end
+end
+
+function skillMotion.ScaleAt(state, now)
+    if not state or not state.started then return 1, false end
+    local elapsed = math.max(0, now - state.started)
+    if state.active then
+        local progress = math.min(1, elapsed / skillMotion.shrinkSeconds)
+        return state.from + (skillMotion.activeScale - state.from) * alertResize.Ease(progress), progress < 1
+    end
+    local progress = elapsed / settings.skillExpiryPulseSeconds
+    local ramp = 0.3
+    if progress < ramp then
+        return state.from + (skillMotion.peakScale - state.from) * alertResize.Ease(progress / ramp), true
+    elseif progress < 1 - ramp then
+        return skillMotion.peakScale, true
+    elseif progress < 1 then
+        return 1 + (skillMotion.peakScale - 1) * alertResize.Ease((1 - progress) / ramp), true
+    end
+    return 1, false
+end
+
+function skillMotion.Observe(state, active, now)
+    if state.active ~= active then
+        if active or (state.seen and now - state.seen <= 0.5) then
+            state.from = skillMotion.ScaleAt(state, now)
+            state.started = now
+        else
+            state.started = nil
+        end
+        state.active = active
+    end
+    state.seen = now
+end
+
+function skillMotion.SetScale(slot, scale)
+    local bounds = controlLayout[slot.frame]
+    if (bounds.motionScale or 1) == scale then return false end
+    bounds.motionScale = scale
+    slot.frame:SetScale(math.min(1, bounds.layout.widthRatio) * scale)
+    return true
+end
+
+function skillMotion.PositionTiles(row)
+    local size, widthRatio = row.iconSize, playerLayout.widthRatio
+    local maxScale = 1
+    for _, slot in ipairs(row.slots) do
+        maxScale = math.max(maxScale, controlLayout[slot.frame].motionScale or 1)
+    end
+    local squareScale = math.min(1, widthRatio)
+    local yPadding = math.max(0, size * (squareScale * maxScale - 1) / 2)
+    local x = 0
+    for index, slot in ipairs(row.slots) do
+        if index == SKILL_SLOTS then x = x + SKILL_SLOT_GAP end
+        local scale = controlLayout[slot.frame].motionScale or 1
+        local xPadding = math.max(0, size * (squareScale * scale / widthRatio - 1) / 2)
+        AnchorControl(slot.cell, TOPLEFT, row.control, x + xPadding, yPadding)
+        AnchorControl(slot.key, TOPLEFT, row.control, x + xPadding - 2, size + 2 * yPadding)
+        x = x + size + 2 * xPadding + SKILL_SLOT_GAP
+    end
+    row.width = x - SKILL_SLOT_GAP
+    row.height = size + row.keyHeight + 2 * yPadding
+    SetLayoutWidth(row.control, row.width)
+    row.control:SetHeight(row.height)
+    row.layoutKeyHeight, row.layoutWidthRatio = row.keyHeight, widthRatio
+end
+
+function skillMotion.AdvanceRow(row, now)
+    local changed = row.keyHeight ~= row.layoutKeyHeight or playerLayout.widthRatio ~= row.layoutWidthRatio
+    local moving = false
+    for _, slot in ipairs(row.slots) do
+        local scale, animating = skillMotion.ScaleAt(slot.motion, now)
+        if skillMotion.SetScale(slot, scale) then changed = true end
+        moving = moving or animating
+    end
+    row.animating = moving
+    if changed then skillMotion.PositionTiles(row) end
+    return changed
+end
+
+function skillMotion.IsWeaponBar(category)
+    return skillMotion.weaponColors[category] ~= nil
+end
+
+function skillMotion.SetBackdropColors(backdrop, center, edge)
+    local colors = themedBackdrops[backdrop]
+    if colors.center == center and colors.edge == edge then return end
+    colors.center, colors.edge = center, edge
+    backdrop:SetCenterColor(unpack(ThemeColor(center)))
+    backdrop:SetEdgeColor(unpack(ThemeColor(edge)))
+end
+
+function skillMotion.CreateFloatLane()
+    local floats = skillMotion.floats
+    floats.lane = Control(root, CT_CONTROL, floats.width, 1, 0, 0)
+    floats.lane:ClearAnchors()
+    floats.lane:SetAnchor(BOTTOM, playerWindow, TOP, 0, -12)
+    floats.lane:SetMouseEnabled(false)
+end
+
+function skillMotion.CreateFloat()
+    local floats = skillMotion.floats
+    local frame = Control(floats.lane, CT_CONTROL, floats.width, floats.height, 0, 0)
+    frame:SetMouseEnabled(false)
+    local background = Backdrop(frame, floats.width, floats.height, 0, 0, COLORS.panel, COLORS.border)
+    local art = Control(frame, CT_CONTROL, 34, 34, 7, 8)
+    local icon = Control(art, CT_TEXTURE, 32, 32, 1, 1)
+    SetThemedColor(GeurtsSettingsMenu.BevelButton(art, ADDON), COLORS.bevel)
+    local keyBadge = Backdrop(frame, 76, 27, floats.width - 83, 4, COLORS.floatHotkeyBackground, COLORS.border)
+    keyBadge:SetDrawLayer(DL_CONTROLS)
+    local key = Label(keyBadge, 62, 27, 7, 0, 22, COLORS.floatHotkey, TEXT_ALIGN_CENTER, true)
+    key:SetDrawLayer(DL_TEXT)
+    return {
+        frame = frame, background = background, icon = icon, key = key, keyBadge = keyBadge,
+        name = Label(frame, floats.width - 137, 23, 49, 5, 14, COLORS.text, nil, true),
+        status = Label(frame, floats.width - 56, 15, 49, 32, 11, COLORS.text),
+    }
+end
+
+function skillMotion.StopFloats()
+    local floats = skillMotion.floats
+    if not floats.running then return end
+    for _, card in ipairs(floats.cards) do
+        card.started = nil
+        card.frame:SetHidden(true)
+    end
+    floats.pending = {}
+    floats.running = false
+    EVENT_MANAGER:UnregisterForUpdate(floats.updateName)
+end
+
+function skillMotion.AdvanceFloats()
+    local floats = skillMotion.floats
+    local now = GetFrameTimeSeconds()
+    local showing = false
+    for index = 1, floats.visibleLimit do
+        local card = floats.cards[index]
+        if card and card.started and now - card.started >= floats.lifetime then
+            card.started = nil
+            card.frame:SetHidden(true)
+        end
+        if (not card or not card.started) and #floats.pending > 0 then
+            if not card then
+                card = skillMotion.CreateFloat()
+                floats.cards[index] = card
+            end
+            local notice = table.remove(floats.pending, 1)
+            local palette = skillMotion.weaponColors[notice.category]
+            skillMotion.SetBackdropColors(card.background, palette.background, palette.edge)
+            skillMotion.SetBackdropColors(card.keyBadge, COLORS.floatHotkeyBackground, palette.edge)
+            card.name:SetText(notice.name)
+            card.key:SetText(notice.key)
+            card.key:SetFont(string.format(BOLD, 22))
+            local textWidth = card.key:GetStringWidth(notice.key)
+            local badgeWidth = Clamp(math.ceil(textWidth) + 14, 76, 152)
+            local keyWidth = badgeWidth - 14
+            if textWidth > keyWidth then
+                card.key:SetFont(string.format(BOLD, math.max(1, math.floor(22 * keyWidth / textWidth))))
+            end
+            card.keyBadge:SetWidth(badgeWidth)
+            AnchorControl(card.keyBadge, TOPLEFT, card.frame, floats.width - badgeWidth - 7, 4)
+            card.key:SetWidth(keyWidth)
+            card.name:SetWidth(floats.width - badgeWidth - 61)
+            card.status:SetText(notice.status)
+            SetThemedColor(card.status, notice.active and COLORS.gold or COLORS.muted)
+            card.icon:SetTexture(notice.icon)
+            card.abilityId, card.endedAt, card.started = notice.abilityId, notice.endedAt, now
+            card.frame:SetHidden(false)
+        end
+        if card and card.started then
+            local age = now - card.started
+            local enter = alertResize.Ease(Clamp(age / 0.24, 0, 1))
+            local leave = alertResize.Ease(Clamp((age - (floats.lifetime - 0.42)) / 0.42, 0, 1))
+            local offset = (index - 1) * (floats.height + 12)
+            AnchorControl(card.frame, BOTTOM, floats.lane, 18 * (1 - enter), -offset - 10 * leave)
+            card.frame:SetAlpha(enter * (1 - leave) * settings.opacity / 100)
+            showing = true
+        end
+    end
+    if not showing then skillMotion.StopFloats() end
+end
+
+function skillMotion.FindActionTile(actionSlot)
+    for _, tile in ipairs(skillBars.active.slots) do
+        if tile.actionSlot == actionSlot then return tile end
+    end
+end
+
+function skillMotion.RememberCast(actionSlot)
+    if not ticking or not settings.showSkillExpiryAlerts then return end
+    local category = GetActiveHotbarCategory()
+    if not skillMotion.IsWeaponBar(category) or not skillMotion.FindActionTile(actionSlot) then return end
+    local abilityId = GetSlotBoundId(actionSlot, category)
+    if abilityId and abilityId > 0 then
+        skillMotion.floats.sources[abilityId] = { category = category, slot = actionSlot }
+    end
+end
+
+function skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
+    local floats = skillMotion.floats
+    for _, card in ipairs(floats.cards) do
+        if card.started and card.abilityId == state.actionId and now - card.endedAt < 0.3 then return end
+    end
+    for _, notice in ipairs(floats.pending) do
+        if notice.abilityId == state.actionId and now - notice.endedAt < 0.3 then return end
+    end
+    local source = floats.sources[state.actionId]
+    if source and GetSlotBoundId(source.slot, source.category) == state.actionId then
+        category, actionSlot = source.category, source.slot
+    end
+    local active = category == activeBar
+    local weaponNumber = category == HOTBAR_CATEGORY_PRIMARY and "1" or "2"
+    local bar = (active and "Active bar" or "Inactive bar") .. " (" .. weaponNumber .. ")"
+    local tile = skillMotion.FindActionTile(actionSlot)
+    local key = tile and tile.key:GetText()
+    local duration = state.duration and state.duration > 0 and "  ·  " .. math.ceil(state.duration / 1000) .. "s effect ended"
+    local name = GetSlotName(actionSlot, category)
+    floats.pending[#floats.pending + 1] = {
+        abilityId = state.actionId, endedAt = now, active = active, category = category,
+        name = name and name ~= "" and name or "Ability", key = key and key ~= "" and key or "Unbound",
+        status = bar .. (duration or "  ·  Effect ended"), icon = GetSlotTexture(actionSlot, category),
+    }
+    skillMotion.AdvanceFloats()
+    if not floats.running then
+        floats.running = true
+        EVENT_MANAGER:RegisterForUpdate(floats.updateName, 0, skillMotion.AdvanceFloats)
+    end
+end
+
+function skillMotion.TrackSlot(category, actionSlot, now, activeBar, fromEffectEvent)
+    local states = skillMotion.states[category]
+    if not states then
+        states = {}
+        skillMotion.states[category] = states
+    end
+    if not IsSlotUsed(actionSlot, category) then
+        states[actionSlot] = nil
+        return false, nil, 0, 0, nil
+    end
+    local actionId = GetSlotBoundId(actionSlot, category)
+    local state = states[actionSlot]
+    if not state or state.actionId ~= actionId then
+        state = { actionId = actionId, active = false }
+        states[actionSlot] = state
+    end
+    local remaining = GetActionSlotEffectTimeRemaining(actionSlot, category) or 0
+    local total = 0
+    if remaining > 0 then
+        if settings.showSkillDurationBars or settings.showSkillExpiryAlerts then
+            total = GetActionSlotEffectDuration(actionSlot, category) or 0
+        end
+        if not state.active then state.duration = nil end
+        state.duration = total > 0 and total or math.max(state.duration or 0, remaining)
+    elseif settings.showSkillExpiryAlerts and skillMotion.IsWeaponBar(category) and actionId and actionId > 0
+        and state.active and (fromEffectEvent or now - state.seen <= 0.5) then
+        skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
+    end
+    skillMotion.Observe(state, remaining > 0, now)
+    return true, actionId, remaining, total, state
+end
+
+function skillMotion.TrackHiddenBar(category, now, activeBar)
+    for _, tile in ipairs(skillBars.active.slots) do
+        skillMotion.TrackSlot(category, tile.actionSlot, now, activeBar)
+    end
+end
+
+function skillMotion.OnEffectUpdate(_, category, actionSlot)
+    if ticking and settings.showSkillExpiryAlerts and skillMotion.IsWeaponBar(category) and skillMotion.FindActionTile(actionSlot) then
+        skillMotion.TrackSlot(category, actionSlot, GetFrameTimeSeconds(), GetActiveHotbarCategory(), true)
+    end
+end
+
+function skillMotion.Reset()
+    skillMotion.states = {}
+    skillMotion.floats.sources = {}
+    skillMotion.StopFloats()
+    skillBars.active.animating, skillBars.back.animating = false, false
+end
+
+local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
+    row.control:SetHidden(false)
+    local active = category == activeBar
+    local iconOpacity = active and 1 or settings.backBarOpacity / 100
+    local palette = skillMotion.weaponColors[category]
+    row.keyHeight = keyHeight
+    for _, slot in ipairs(row.slots) do
+        local actionSlot = slot.actionSlot
+        local used, actionId, remaining, total, state = skillMotion.TrackSlot(category, actionSlot, now, activeBar)
+        if slot.press then
+            if used and active and slot.press.category == category and slot.press.actionId == actionId then
+                SetSkillPressed(slot, true)
+            else
+                ClearSkillPress(slot)
+            end
+        end
+        slot.art:SetAlpha(iconOpacity)
+        slot.icon:SetHidden(not used)
+        slot.key:SetAlpha(used and settings.showSkillHotkeys and iconOpacity or 0)
+        slot.frame.tooltip = nil
+        if slot.category ~= category then
+            skillMotion.SetBackdropColors(slot.backdrop, palette and palette.background or COLORS.panel,
+                palette and palette.edge or slot.baseBorder)
+            SetThemedColor(slot.bevel, palette and palette.edge or COLORS.bevel)
+        end
+        slot.category = category
+        slot.effectRemaining, slot.cooldownRemaining = remaining, 0
+        local durationText, cooldownText, durationRatio = "", "", 0
+        if used then
+            slot.icon:SetTexture(GetSlotTexture(actionSlot, category))
+            slot.frame.tooltip = GetSlotName(actionSlot, category)
+            slot.cooldownRemaining = ReadSlotCooldown(actionSlot, category)
+            if slot.effectRemaining > 0 then
+                if settings.showSkillDurations then durationText = math.ceil(slot.effectRemaining / 1000) .. "s" end
+                if settings.showSkillDurationBars then
+                    durationRatio = Ratio(slot.effectRemaining, total)
+                end
+            end
+            if settings.showSkillCooldowns and slot.cooldownRemaining > 0 then
+                cooldownText = tostring(math.ceil(slot.cooldownRemaining / 1000))
+            end
+        end
+        slot.motion = state
+        UpdateSkillTimers(slot, durationText, cooldownText, durationRatio)
+    end
+    skillMotion.AdvanceRow(row, now)
+end
+
+function GeurtsWoodlandHUD_SelectQuickslot(index)
+    if not ticking or not settings.showQuickslots or not IsSlotUsed(index, QUICKSLOT_CATEGORY) then return end
+    if GetCurrentQuickslot() ~= index then SetCurrentQuickslot(index) end
+end
+
+local function CreateQuickslots(parent)
+    local small, gap = 20, 4
+    local quickWidth = QUICK_SLOTS * small + (QUICK_SLOTS - 1) * gap
+    local width = quickWidth + QUICK_GAP + ACTIVE_SLOT_SIZE
+    local height = ACTIVE_SLOT_SIZE
+    local control = Control(parent, CT_CONTROL, width, height, 0, 0)
+    local slots = {}
+    for index = 1, QUICK_SLOTS do
+        local x = (index - 1) * (small + gap)
+        local slot = CreateIcon(control, small, x, (height - small) / 2, COLORS.border)
+        slot.tooltipSetting = "quickslotTooltips"
+        slot.wheelSlot = index
+        slot.key = Label(slot.frame, small - 3, 10, 2, 0, 8, COLORS.text, nil, true)
+        slot.frame:SetHandler("OnMouseUp", function(_, button, upInside)
+            if button == MOUSE_BUTTON_INDEX_LEFT and upInside then GeurtsWoodlandHUD_SelectQuickslot(slot.wheelSlot) end
+        end)
+        slots[index] = slot
+    end
+    local active = CreateIcon(control, ACTIVE_SLOT_SIZE, quickWidth + QUICK_GAP, 0, COLORS.gold)
+    active.tooltipSetting = "quickslotTooltips"
+    active.key = Label(active.frame, ACTIVE_SLOT_SIZE - 5, 15, 3, 1, 12, COLORS.text, nil, true)
+    return { control = control, slots = slots, active = active, height = height }
+end
+
+local function ReadQuickslotBinding(action)
+    local text = ZO_Keybindings_GetHighestPriorityBindingStringFromAction(action)
+    return text ~= "" and text or nil
+end
+
+local function RefreshQuickslotBindings()
+    local banditsBindings = {}
+    if BUI and BUI.QuickSlots and type(BUI.QuickSlots.SelectQuickSlot) == "function" then
+        for index = 1, QUICK_SLOTS do
+            banditsBindings[index] = ReadQuickslotBinding("BUI_QUICKSLOT_" .. index)
+        end
+    end
+    local useBanditsOrder = next(banditsBindings) ~= nil
+    for index, slot in ipairs(quickslots.slots) do
+        local wheelSlot = useBanditsOrder and BANDITS_QUICKSLOT_ORDER[index] or index
+        local binding = banditsBindings[index]
+        if not binding and wheelSlot <= QUICK_SLOTS then binding = ReadQuickslotBinding(QUICKSLOT_BINDING_PREFIX .. wheelSlot) end
+        slot.wheelSlot = wheelSlot
+        slot.key:SetText(binding or "")
+    end
+    quickslots.active.key:SetText(ReadQuickslotBinding("ACTION_BUTTON_9") or "")
+end
+
+local function UpdateQuickslot(slot, index, selected)
+    local used = index and index > 0 and IsSlotUsed(index, QUICKSLOT_CATEGORY)
+    slot.key:SetHidden(not settings.showQuickslotHotkeys)
+    slot.icon:SetHidden(not used)
+    local border = selected and COLORS.gold or COLORS.border
+    themedBackdrops[slot.backdrop].edge = border
+    slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
+    slot.bevel:SetAlpha(selected and 1 or 0.8)
+    if not used then
+        slot.quickslotIndex, slot.itemCount, slot.cooldownRemaining = nil, nil, nil
+        slot.frame.tooltip = "Empty quickslot"
+        slot.text:SetText("")
+        return
+    end
+
+    slot.icon:SetTexture(GetSlotTexture(index, QUICKSLOT_CATEGORY))
+    slot.quickslotIndex, slot.selected = index, selected
+    slot.itemCount = GetSlotItemCount(index, QUICKSLOT_CATEGORY)
+    slot.cooldownRemaining = ReadSlotCooldown(index, QUICKSLOT_CATEGORY)
+    slot.frame.tooltip = GetSlotName(index, QUICKSLOT_CATEGORY)
+    local status = ""
+    if settings.showQuickslotCooldowns and slot.cooldownRemaining > 0 then
+        status = math.ceil(slot.cooldownRemaining / 1000) .. "s"
+    elseif settings.showQuickslotCount and slot.itemCount and slot.itemCount > 0 then
+        status = NumberText(slot.itemCount)
+    end
+    slot.text:SetText(status)
+end
+
+local function UpdateQuickslots(refreshBindings)
+    if refreshBindings then RefreshQuickslotBindings() end
+    local current = GetCurrentQuickslot()
+    for _, slot in ipairs(quickslots.slots) do
+        UpdateQuickslot(slot, slot.wheelSlot, slot.wheelSlot == current)
+    end
+    UpdateQuickslot(quickslots.active, current, true)
+end
+
+local function ReadPower(unit, power)
+    local current, maximum, effective = GetUnitPower(unit, power)
+    return current or 0, effective and effective > 0 and effective or (maximum or 0)
+end
+
+local function ReadShield(unit)
+    return GetUnitAttributeVisualizerEffectInfo(unit, ATTRIBUTE_VISUAL_POWER_SHIELDING,
+        STAT_MITIGATION, ATTRIBUTE_HEALTH, POWER_HEALTH) or 0
+end
+
+local function SetShield(display, amount, maximum)
+    display.value:SetText(amount ~= nil and NumberText(amount) or "–")
+    SetMeter(display.meter, Ratio(amount, maximum), unpack(COLORS.shield))
+end
+
+local function UnitName(unit)
+    local name = GetUnitName(unit)
+    if name == "" then name = GetUnitDisplayName(unit) end
+    return zo_strformat(SI_UNIT_NAME, name or "")
+end
+
+local function Experience(level)
+    if IsUnitChampion(PLAYER) then
+        local points = GetPlayerChampionPointsEarned()
+        return GetPlayerChampionXP(), GetNumChampionXPInChampionPoint(points), string.format("CP %d XP", points)
+    end
+    return GetUnitXP(PLAYER), GetNumExperiencePointsInLevel(level), string.format("Lv. %d XP", level)
+end
+
+local function UpdateAttributes(view, level, previewHealth)
+    local preview = previewHealth ~= nil
+    local showShield, showXP, showMount = settings.showPlayerShield, settings.showXP, settings.showMountStamina
+    view.shield.control:SetHidden(not showShield)
+    view.xp.control:SetHidden(not showXP)
+    view.mount.control:SetHidden(not showMount)
+    local healthRatio, magickaRatio, staminaRatio
+    for _, resource in ipairs(view.primary) do
+        local current, maximum
+        if preview then
+            maximum = 20000
+            current = maximum * (resource.power == POWER_HEALTH and previewHealth or 0.8)
+        else
+            current, maximum = ReadPower(PLAYER, resource.power)
+        end
+        local ratio = Ratio(current, maximum)
+        resource.value:SetText(NumberText(current))
+        local detail = ""
+        if settings.attributeMax then detail = "Max " .. NumberText(maximum) end
+        if settings.attributePercent then
+            detail = detail == "" and PercentText(ratio) or detail .. "  ·  " .. PercentText(ratio)
+        end
+        resource.detail:SetText(detail)
+        if resource.power == POWER_HEALTH then
+            healthRatio = maximum > 0 and ratio or nil
+            SetMeter(resource.meter, ratio, HealthColor(ratio))
+            if showShield then SetShield(view.shield, preview and 3000 or ReadShield(PLAYER), maximum) end
+        else
+            if maximum > 0 then
+                if resource.power == POWER_MAGICKA then magickaRatio = ratio end
+                if resource.power == POWER_STAMINA then staminaRatio = ratio end
+            end
+            SetMeter(resource.meter, ratio, unpack(resource.color))
+        end
+    end
+
+    if showXP then
+        local experience, maximum, title
+        if preview then
+            experience, maximum, title = 12000, 20000, "Lv. 50 XP"
+        else
+            experience, maximum, title = Experience(level)
+        end
+        local xpRatio = Ratio(experience, maximum)
+        local hasGoal = maximum and maximum > 0
+        view.xp.title:SetText(title)
+        view.xp.value:SetText(hasGoal and PercentText(xpRatio) or "–")
+        view.xp.progress:SetHidden(not settings.showXPProgress)
+        view.xp.progress:SetText(hasGoal and (NumberText(experience) .. " / " .. NumberText(maximum)) or "")
+        SetMeter(view.xp.meter, xpRatio, unpack(COLORS.xp))
+    end
+
+    if showMount then
+        local mountStamina, mountMaximum = 0, 0
+        if preview then
+            mountStamina, mountMaximum = 75, 100
+        elseif IsMounted() then
+            mountStamina, mountMaximum = ReadPower(PLAYER, POWER_MOUNT)
+        end
+        local mountRatio = Ratio(mountStamina, mountMaximum)
+        view.mount.value:SetText(mountMaximum > 0 and PercentText(mountRatio) or "–")
+        SetMeter(view.mount.meter, mountRatio, unpack(COLORS.mount))
+    end
+    if showXP and settings.showXPProgress then return RESOURCE_PANEL_HEIGHT, healthRatio, magickaRatio, staminaRatio end
+    return (showShield or showXP or showMount) and 68 or 42, healthRatio, magickaRatio, staminaRatio
+end
+
+function groupActions.RemovalMode()
+    if not IsUnitGroupLeader(PLAYER) or not IsGroupModificationAvailable() then return end
+    return DoesGroupModificationRequireVote() and "Vote Kick" or "Kick"
+end
+
+function groupActions.Matches(tag, target)
+    return (GetRawUnitName(tag) or "") == target.character and (GetUnitDisplayName(tag) or "") == target.account
+end
+
+function groupActions.RegisterDialog()
+    ZO_Dialogs_RegisterCustomDialog(groupActions.dialog, {
+        gamepadInfo = { dialogType = GAMEPAD_DIALOGS.BASIC },
+        title = { text = function(dialog) return dialog.data.mode end },
+        mainText = { text = function(dialog) return dialog.data.prompt end },
+        buttons = {
+            {
+                text = SI_DIALOG_ACCEPT,
+                callback = function(dialog)
+                    local target = dialog.data
+                    if target.mode ~= groupActions.RemovalMode() then return end
+                    local ownTag = GetLocalPlayerGroupUnitTag()
+                    if not ownTag then return end
+                    for index = 1, GetGroupSize() do
+                        local tag = GetGroupUnitTagByIndex(index)
+                        if tag and tag ~= ownTag and groupActions.Matches(tag, target) then
+                            if target.mode == "Vote Kick" then
+                                BeginGroupElection(GROUP_ELECTION_TYPE_KICK_MEMBER, ZO_GROUP_ELECTION_DESCRIPTORS.NONE, tag)
+                            else
+                                GroupKick(tag)
+                            end
+                            return
+                        end
+                    end
+                end,
+            },
+            { text = SI_DIALOG_CANCEL },
+        },
+    })
+end
+
+function groupActions.Activate(action)
+    if not action.mode then return end
+    if action.mode == "Leave Group" then
+        if GetGroupSize() > 0 then ZO_Dialogs_ShowPlatformDialog("GROUP_LEAVE_DIALOG") end
+        return
+    end
+    local ownTag = GetLocalPlayerGroupUnitTag()
+    if not ownTag or action.mode ~= groupActions.RemovalMode() or action.tag == ownTag
+        or not groupActions.Matches(action.tag, action) then return end
+    local name = UnitName(action.tag)
+    if action.account ~= "" and action.account ~= name then name = name .. " (" .. action.account .. ")" end
+    local prompt = action.mode == "Vote Kick" and "Start a vote to kick " or "Kick "
+    ZO_Dialogs_ShowPlatformDialog(groupActions.dialog, {
+        mode = action.mode, character = action.character, account = action.account, prompt = prompt .. name .. " from the group?",
+    })
+end
+
+function groupActions.Create(details)
+    local action = {}
+    action.button, action.label = CreateHudButton(details, 84, 18, 116, 14, function()
+        groupActions.Activate(action)
+    end)
+    action.button:SetHidden(true)
+    return action
+end
+
+function groupActions.Update(row, tag, mode)
+    local action = row.action
+    if mode and mode ~= "Leave Group" then
+        action.character = GetRawUnitName(tag) or ""
+        action.account = GetUnitDisplayName(tag) or ""
+        if action.character == "" and action.account == "" then mode = nil end
+    end
+    action.tag = tag
+    if action.mode == mode then return end
+    action.mode = mode
+    action.button:SetHidden(not mode)
+    action.label:SetText(mode or "")
+    SetLayoutWidth(row.roleName, mode and 112 or 200)
+end
+
+function groupLayout.ShieldSpace()
+    return settings.showGroupShield and 22 or 0
+end
+
+function groupLayout.CardHeight(action)
+    return GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + ((settings.showGroupRoles or action and action.mode) and 16 or 0)
+end
+
+local function CreateGroupRow(parent)
+    local height = groupLayout.CardHeight()
+    local control = Control(parent, CT_CONTROL, GROUP_CARD_WIDTH, height, 0, 0)
+    local card = Control(control, CT_CONTROL, GROUP_CARD_WIDTH, height, 0, 0)
+    local background = Backdrop(card, GROUP_CARD_WIDTH, height, 0, 0, COLORS.panel, COLORS.border)
+    local name = Label(card, 147, 17, 8, 4, 13, COLORS.text, nil, true)
+    AttachHudTooltip({ frame = name, tooltipSetting = "showGroupRoles" })
+    local percent = Label(card, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT)
+    local buffs = CreateBuffs(card, 7, 23, 200, 8, 22)
+    local health = CreateMeter(card, 200, 7, 8, 49)
+    local shieldControl = Control(card, CT_CONTROL, 200, 21, 8, 58)
+    local shieldTitle = Label(shieldControl, 38, 14, 0, 6, 10, COLORS.muted)
+    shieldTitle:SetText("Shield")
+    local shield = {
+        control = shieldControl,
+        value = Label(shieldControl, 54, 14, 146, 6, 11, COLORS.text, TEXT_ALIGN_RIGHT),
+        meter = CreateMeter(shieldControl, 200, 5, 0, 0),
+    }
+    local detailsY = 57 + groupLayout.ShieldSpace()
+    local details = Control(card, CT_CONTROL, 200, height - detailsY, 8, detailsY)
+    local className = Label(details, 114, 14, 0, 0, 11, COLORS.gold, TEXT_ALIGN_LEFT, true)
+    local maximum = Label(details, 82, 14, 118, 0, 11, COLORS.muted, TEXT_ALIGN_RIGHT)
+    local roleName = Label(details, 200, 14, 0, 16, 12, COLORS.text, TEXT_ALIGN_LEFT, true)
+    local action = parent == groupWindow and groupActions.Create(details) or nil
+    return { control = control, card = card, background = background, name = name, percent = percent, buffs = buffs, health = health,
+        className = className, maximum = maximum, roleName = roleName, shield = shield, details = details, action = action,
+        cardHeight = height, alertScale = 1 }
+end
+
+local function GroupMemberLevelText(unit)
+    if IsUnitChampion(unit) then
+        local points = GetUnitChampionPoints(unit)
+        if points and points > 0 then return "CP " .. NumberText(points) end
+    end
+    local level = GetUnitLevel(unit)
+    if level and level > 0 then return "Lv " .. level end
+end
+
+local function SetGroupMemberName(row, name, role, levelText)
+    if levelText then name = levelText .. "  " .. name end
+    row.name.tooltip = nil
+    local roleText = ""
+    if settings.showGroupRoles then
+        local roleName = role and role ~= LFG_ROLE_INVALID and GetString("SI_LFGROLE", role)
+        if roleName and roleName ~= "" then
+            roleText = roleName
+            row.name.tooltip = "Role: " .. roleName
+            local icon = ZO_GetRoleIcon(role)
+            if icon then name = zo_iconFormat(icon, 14, 14) .. " " .. name end
+        else
+            roleText = "Role unassigned"
+            row.name.tooltip = roleText
+        end
+    end
+    row.roleName:SetText(roleText)
+    row.roleName:SetHidden(not settings.showGroupRoles)
+    row.name:SetText(name)
+end
+
+function alertResize.UpdatePanel(view, active, now, growth, flashSpeed, color, instant)
+    local target = active and (1 + growth / 100) or 1
+    if instant then
+        view.alertScaleTarget = target
+        view.alertScaleStarted = nil
+    elseif target ~= (view.alertScaleTarget or 1) then
+        view.alertScaleTarget = target
+        view.alertScaleFrom = view.alertScale
+        view.alertScaleStarted = view.alertScale ~= target and now or nil
+    end
+
+    local scale = target
+    if view.alertScaleStarted then
+        local progress = Clamp((now - view.alertScaleStarted) / alertResize.duration, 0, 1)
+        if progress < 1 then
+            local eased = alertResize.Ease(progress)
+            scale = view.alertScaleFrom + (target - view.alertScaleFrom) * eased
+        else
+            view.alertScaleStarted = nil
+        end
+    end
+    if scale ~= view.alertScale then
+        view.alertScale = scale
+        view.card:SetScale(scale)
+    end
+    if active then
+        view.alertStarted = view.alertStarted or now
+        local cycles = (now - view.alertStarted) * flashSpeed / (100 * HEALTH_ALERT_PERIOD)
+        local pulse = (1 + math.cos(2 * math.pi * cycles)) / 2
+        view.background:SetEdgeColor(color.r, color.g, color.b, 0.45 + 0.55 * pulse)
+        local tint = 0.10 + 0.19 * pulse
+        view.background:SetCenterColor(color.r * tint, color.g * tint, color.b * tint, ThemeColor(COLORS.panel)[4])
+    elseif view.alertStarted then
+        view.alertStarted = nil
+        view.background:SetEdgeColor(unpack(ThemeColor(COLORS.border)))
+        view.background:SetCenterColor(unpack(ThemeColor(COLORS.panel)))
+    end
+    return scale
+end
+
+local function UpdateGroupHealthAlert(row, lowHealth, now, instant)
+    local previousScale = row.alertScale
+    local scale = alertResize.UpdatePanel(row, lowHealth, now,
+        settings.groupHealthAlertGrowth, settings.groupHealthAlertFlashSpeed, settings.groupHealthAlertColor, instant)
+    local height = groupLayout.CardHeight(row.action)
+    local heightChanged = height ~= row.cardHeight
+    if heightChanged then
+        row.cardHeight = height
+        row.card:SetHeight(height)
+        row.background:SetHeight(height)
+        local detailsY = 57 + groupLayout.ShieldSpace()
+        row.details:SetHeight(height - detailsY)
+        AnchorControl(row.details, TOPLEFT, row.card, 8, detailsY)
+    end
+    if heightChanged or scale ~= previousScale then row.control:SetHeight(height * scale) end
+    if scale ~= previousScale then
+        SetLayoutWidth(row.control, GROUP_CARD_WIDTH * scale)
+    end
+    return scale
+end
+
+local function UpdatePlayerAttributeAlert(view, power, now, height, instant)
+    if power and view.alertPower ~= power then view.alertStarted = now end
+    view.alertPower = power
+    local color = RESOURCE_ALERT_COLORS[power] or settings.playerHealthAlertColor
+    local scale = alertResize.UpdatePanel(view, power ~= nil, now,
+        settings.playerHealthAlertGrowth, settings.playerHealthAlertFlashSpeed, color, instant)
+    view.alertHeight = height
+    view.background:SetHidden(not power and activePalette ~= THEMES.dark)
+    view.card:SetHeight(height)
+    view.background:SetHeight(height + 4)
+    view.control:SetHeight(height * scale)
+    return scale
+end
+
+local function SelectPlayerAlert(healthRatio, magickaRatio, staminaRatio)
+    if settings.playerHealthAlerts and healthRatio and healthRatio < settings.playerHealthAlertThreshold / 100 then
+        return POWER_HEALTH
+    end
+    local lowMagicka = settings.playerMagickaAlerts and magickaRatio and magickaRatio < settings.playerMagickaAlertThreshold / 100
+    local lowStamina = settings.playerStaminaAlerts and staminaRatio and staminaRatio < settings.playerStaminaAlertThreshold / 100
+    if lowStamina and (not lowMagicka or settings.primaryStat == "stamina") then return POWER_STAMINA end
+    if lowMagicka then return POWER_MAGICKA end
+end
+
+local function SetSettingsButtonText(reference, text)
+    local control = _G[reference]
+    if control and control.button then control.button:SetText(text) end
+end
+
+local function CreatePreviewWindow(container, width, height, onHide)
+    container:SetResizeToFitDescendents(false)
+    container:SetHeight(0)
+    container:SetHandler("OnEffectivelyHidden", onHide)
+    local window = Control(container, CT_CONTROL, width, height, 0, 0)
+    AnchorControl(window, TOP, container, 0, 4)
+    window:SetHidden(true)
+    return window
+end
+
+local function StopSkillPreview()
+    if not skillPreview or not skillPreview.started then return end
+    EVENT_MANAGER:UnregisterForUpdate(SKILL_PREVIEW_UPDATE)
+    skillPreview.started = nil
+    skillPreview.motion = nil
+    skillMotion.SetScale(skillPreview.slot, 1)
+    skillPreviewWindow:SetHidden(true)
+    skillPreview.container:SetHeight(0)
+    SetSettingsButtonText(SKILL_PREVIEW_BUTTON, "Preview duration bar")
+end
+
+local function UpdateSkillPreview()
+    local preview = skillPreview
+    if not preview or not preview.started then return end
+    if preview.container:IsControlHidden() then
+        StopSkillPreview()
+        return
+    end
+
+    local now = GetFrameTimeSeconds()
+    local cycle = skillMotion.previewSeconds + settings.skillExpiryPulseSeconds + 0.5
+    local elapsed = (now - preview.started) % cycle
+    local remaining = math.max(0, skillMotion.previewSeconds - elapsed)
+    local durationText = settings.showSkillDurations and remaining > 0 and math.ceil(remaining) .. "s" or ""
+    UpdateSkillTimers(preview.slot, durationText, "", remaining / skillMotion.previewSeconds)
+    skillMotion.Observe(preview.motion, remaining > 0, now)
+    skillMotion.SetScale(preview.slot, skillMotion.ScaleAt(preview.motion, now))
+
+    local size = ACTIVE_SLOT_SIZE * skillMotion.peakScale * math.min(1, playerLayout.widthRatio)
+    local hudScale = settings.scale * settings.playerHeight / 10000
+    local previewScale = math.min(hudScale, math.max(1, preview.container:GetWidth() - 8) / size, 72 / size)
+    skillPreviewWindow:SetDimensions(size, size)
+    skillPreviewWindow:SetScale(previewScale)
+    skillPreviewWindow:SetAlpha(settings.opacity / 100)
+    preview.container:SetHeight(size * previewScale + 8)
+end
+
+local function ToggleSkillPreview()
+    if not skillPreview or skillPreview.container:IsControlHidden() then return end
+    if skillPreview.started then
+        StopSkillPreview()
+        return
+    end
+    skillPreview.started = GetFrameTimeSeconds()
+    skillPreview.motion = { active = false }
+    UpdateSkillPreview()
+    skillPreviewWindow:SetHidden(false)
+    SetSettingsButtonText(SKILL_PREVIEW_BUTTON, "Stop preview")
+    EVENT_MANAGER:RegisterForUpdate(SKILL_PREVIEW_UPDATE, 16, UpdateSkillPreview)
+end
+
+local function CreateSkillPreview(container)
+    skillPreviewWindow = CreatePreviewWindow(container, ACTIVE_SLOT_SIZE, ACTIVE_SLOT_SIZE, StopSkillPreview)
+    local slot = CreateSkillTile(skillPreviewWindow, 0, ACTIVE_SLOT_SIZE, COLORS.border)
+    AnchorControl(slot.cell, CENTER, skillPreviewWindow, 0, 0)
+    slot.frame:SetMouseEnabled(false)
+    slot.icon:SetTexture(RECALL_ICON)
+    ApplySkillDurationBarAppearance(slot.durationBar)
+    skillPreview = { container = container, slot = slot }
+end
+
+local function StopGroupPreview()
+    if not groupPreview or not groupPreview.started then return end
+    EVENT_MANAGER:UnregisterForUpdate(GROUP_PREVIEW_UPDATE)
+    groupPreview.started = nil
+    UpdateGroupHealthAlert(groupPreview.row, false, GetFrameTimeSeconds(), true)
+    groupPreviewWindow:SetHidden(true)
+    groupPreview.container:SetHeight(0)
+    SetSettingsButtonText(GROUP_PREVIEW_BUTTON, "Preview alert")
+end
+
+local function UpdateGroupPreview()
+    local preview = groupPreview
+    if not preview or not preview.started then return end
+    if preview.container:IsControlHidden() or not settings.groupHealthAlerts then
+        StopGroupPreview()
+        return
+    end
+
+    local now = GetFrameTimeSeconds()
+    local lowHealth = now - preview.started >= 1
+    local ratio = lowHealth and math.floor(settings.groupHealthAlertThreshold * 0.75) / 100 or 1
+    local row = preview.row
+    SetGroupMemberName(row, "Sample healer", LFG_ROLE_HEAL, "CP 1,260")
+    row.percent:SetText(settings.groupPercent and PercentText(ratio) or "")
+    row.className:SetText(settings.showGroupClasses and "Templar" or "")
+    row.maximum:SetText(settings.groupMax and "Max " .. NumberText(30000) or "")
+    row.shield.control:SetHidden(not settings.showGroupShield)
+    if settings.showGroupShield then SetShield(row.shield, 0, 30000) end
+    SetMeter(row.health, ratio, HealthColor(ratio))
+
+    local alertScale = UpdateGroupHealthAlert(row, lowHealth, now)
+    local cardWidth = GROUP_CARD_WIDTH * groupLayout.widthRatio
+    local alertWidth = cardWidth * (1 + settings.groupHealthAlertGrowth / 100)
+    local groupScale = settings.scale * settings.groupHeight / 10000
+    local previewScale = math.min(groupScale, math.max(1, preview.container:GetWidth() - 8) / alertWidth)
+    local height = row.cardHeight * alertScale
+    groupPreviewWindow:SetScale(previewScale)
+    groupPreviewWindow:SetAlpha(settings.opacity / 100)
+    groupPreviewWindow:SetDimensions(cardWidth * alertScale, height)
+    preview.container:SetHeight(height * previewScale + 8)
+end
+
+local function ToggleGroupPreview()
+    if not groupPreview or groupPreview.container:IsControlHidden() or not settings.groupHealthAlerts then return end
+    if groupPreview.started then
+        StopGroupPreview()
+        return
+    end
+    groupPreview.started = GetFrameTimeSeconds()
+    UpdateGroupPreview()
+    groupPreviewWindow:SetHidden(false)
+    SetSettingsButtonText(GROUP_PREVIEW_BUTTON, "Stop preview")
+    EVENT_MANAGER:RegisterForUpdate(GROUP_PREVIEW_UPDATE, 16, UpdateGroupPreview)
+end
+
+local function CreateGroupPreview(container)
+    groupPreviewWindow = CreatePreviewWindow(container, GROUP_CARD_WIDTH, groupLayout.CardHeight(), StopGroupPreview)
+    local row = CreateGroupRow(groupPreviewWindow)
+    row.buffs.control:SetHidden(true)
+    groupPreview = { container = container, row = row }
+end
+
+local function StopPlayerAlertPreview()
+    if not playerAlertPreview or not playerAlertPreview.started then return end
+    EVENT_MANAGER:UnregisterForUpdate(PLAYER_ALERT_PREVIEW_UPDATE)
+    playerAlertPreview.started = nil
+    UpdatePlayerAttributeAlert(playerAlertPreview.view, nil, GetFrameTimeSeconds(), RESOURCE_PANEL_HEIGHT, true)
+    playerAlertPreviewWindow:SetHidden(true)
+    playerAlertPreview.container:SetHeight(0)
+    SetSettingsButtonText(PLAYER_ALERT_PREVIEW_BUTTON, "Preview player alert")
+end
+
+local function UpdatePlayerAlertPreview()
+    local preview = playerAlertPreview
+    if not preview or not preview.started then return end
+    if preview.container:IsControlHidden() or not settings.playerHealthAlerts then
+        StopPlayerAlertPreview()
+        return
+    end
+
+    local now = GetFrameTimeSeconds()
+    local lowHealth = now - preview.started >= 1
+    local ratio = lowHealth and math.floor(settings.playerHealthAlertThreshold * 0.75) / 100 or 1
+    local width = (ResizeAttributeLayout(preview.view) + 12) * playerLayout.widthRatio
+    local height = UpdateAttributes(preview.view, 50, ratio)
+    local alertScale = UpdatePlayerAttributeAlert(preview.view, lowHealth and POWER_HEALTH or nil, now, height)
+    local maxWidth = width * (1 + settings.playerHealthAlertGrowth / 100)
+    local hudScale = settings.scale * settings.playerHeight / 10000
+    local previewScale = math.min(hudScale, math.max(1, preview.container:GetWidth() - 8) / maxWidth)
+    local scaledHeight = (height + 4) * alertScale
+    AnchorControl(preview.view.control, TOP, playerAlertPreviewWindow, 0, 2 * alertScale)
+    playerAlertPreviewWindow:SetDimensions(width * alertScale, scaledHeight)
+    playerAlertPreviewWindow:SetScale(previewScale)
+    playerAlertPreviewWindow:SetAlpha(settings.opacity / 100)
+    preview.container:SetHeight(scaledHeight * previewScale + 8)
+end
+
+local function TogglePlayerAlertPreview()
+    if not playerAlertPreview or playerAlertPreview.container:IsControlHidden() or not settings.playerHealthAlerts then return end
+    if playerAlertPreview.started then
+        StopPlayerAlertPreview()
+        return
+    end
+    playerAlertPreview.started = GetFrameTimeSeconds()
+    UpdatePlayerAlertPreview()
+    playerAlertPreviewWindow:SetHidden(false)
+    SetSettingsButtonText(PLAYER_ALERT_PREVIEW_BUTTON, "Stop preview")
+    EVENT_MANAGER:RegisterForUpdate(PLAYER_ALERT_PREVIEW_UPDATE, 16, UpdatePlayerAlertPreview)
+end
+
+local function CreatePlayerAlertPreview(container)
+    local width = ResourceLayoutWidth(HealthSectionWidth()) + 12
+    playerAlertPreviewWindow = CreatePreviewWindow(container, width, RESOURCE_PANEL_HEIGHT + 4, StopPlayerAlertPreview)
+    playerAlertPreview = { container = container, view = CreateAttributePanel(playerAlertPreviewWindow) }
+end
+
+function groupLayout.CreateCompanionRow()
+    local height = 52
+    local control = Control(groupWindow, CT_CONTROL, GROUP_CARD_WIDTH, height, 0, 0)
+    Backdrop(control, GROUP_CARD_WIDTH, height, 0, 0, COLORS.panel, COLORS.border)
+    local label = Label(control, 114, 14, 8, 34, 11, COLORS.gold, TEXT_ALIGN_LEFT, true)
+    label:SetText("Companion")
+    return {
+        control = control, cardHeight = height, alertScale = 1,
+        name = Label(control, 147, 17, 8, 4, 13, COLORS.text, nil, true),
+        percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT),
+        health = CreateMeter(control, 200, 7, 8, 24),
+        maximum = Label(control, 82, 14, 126, 34, 11, COLORS.muted, TEXT_ALIGN_RIGHT),
+    }
+end
+
+function groupLayout:UpdateCompanion(ownTag)
+    local unit
+    if settings.showGroup then
+        local groupTag = ownTag and GetCompanionUnitTagByGroupUnitTag(ownTag)
+        if groupTag and DoesUnitExist(groupTag) then
+            unit = groupTag
+        elseif DoesUnitExist("companion") then
+            unit = "companion"
+        end
+    end
+    local visible = settings.showGroup and (unit ~= nil or HasActiveCompanion())
+    self.companionVisible = visible
+    if not visible then
+        if self.companion then self.companion.control:SetHidden(true) end
+        return
+    end
+    if not self.companion then self.companion = self.CreateCompanionRow() end
+    local row = self.companion
+    row.control:SetHidden(false)
+
+    local current, maximum = 0, 0
+    if unit then current, maximum = ReadPower(unit, POWER_HEALTH) end
+    local ratio = Ratio(current, maximum)
+    local name = unit and GetUnitName(unit)
+    if not name or name == "" then
+        local companionId = GetActiveCompanionDefId()
+        if companionId and companionId > 0 then name = GetCompanionName(companionId) end
+    end
+    row.name:SetText(name and name ~= "" and zo_strformat(SI_UNIT_NAME, name) or "Companion")
+    row.percent:SetText(maximum > 0 and (settings.groupPercent and PercentText(ratio) or "") or "Away")
+    row.maximum:SetText(settings.groupMax and maximum > 0 and "Max " .. NumberText(maximum) or "")
+    SetMeter(row.health, ratio, HealthColor(ratio))
+end
+
+function groupLayout:PositionFrames()
+    local firstY = self.size > 0 and GROUP_HEADING_HEIGHT or 0
+    local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
+    local rowCount = self.size + (self.companionVisible and 1 or 0)
+    for index = 1, rowCount do
+        if (index - 1) % GROUP_ROWS_PER_COLUMN == 0 then
+            columnX = columnX + columnWidth
+            columnWidth, rowY = 0, firstY
+        end
+        local row = index <= self.size and groupRows[index] or self.companion
+        if row.x ~= columnX or row.y ~= rowY then
+            AnchorControl(row.control, TOPLEFT, groupWindow, columnX, rowY)
+            row.x, row.y = columnX, rowY
+        end
+        rowY = rowY + row.cardHeight * row.alertScale + GROUP_ROW_GAP
+        columnWidth = math.max(columnWidth, GROUP_CARD_WIDTH * row.alertScale + GROUP_COLUMN_GAP)
+        totalHeight = math.max(totalHeight, rowY)
+    end
+    groupWindow:SetWidth(math.max(GROUP_WIDTH, columnX + columnWidth - GROUP_COLUMN_GAP) * self.widthRatio)
+    groupWindow:SetHeight(totalHeight)
+end
+
+local function UpdateGroup(now, refreshBuffs)
+    local size = settings.showGroup and GetGroupSize() or 0
+    for index = size + 1, groupLayout.size do
+        local row = groupRows[index]
+        row.control:SetHidden(true)
+        groupActions.Update(row)
+        UpdateGroupHealthAlert(row, false, now, true)
+    end
+    groupLayout.size = size
+    local ownTag = size > 0 and GetLocalPlayerGroupUnitTag()
+    groupLayout:UpdateCompanion(ownTag)
+    local visible = size > 0 or groupLayout.companionVisible
+    groupWindow:SetHidden(not visible)
+    if not visible then return end
+    groupHeading:SetHidden(size == 0)
+    groupHeading:SetText(string.format("GROUP   %d", size))
+    local removalMode = ownTag and groupActions.RemovalMode()
+    local alertThreshold = settings.groupHealthAlertThreshold / 100
+    for index = 1, size do
+        local row = groupRows[index]
+        if not row then
+            row = CreateGroupRow(groupWindow)
+            groupRows[index] = row
+        end
+        local tag = GetGroupUnitTagByIndex(index)
+        row.control:SetHidden(not tag)
+        groupActions.Update(row, tag, tag and (tag == ownTag and "Leave Group" or removalMode))
+        local lowHealth = false
+        if tag then
+            local unit = tag == ownTag and PLAYER or tag
+            local isLocal = unit == PLAYER
+            local online = isLocal or IsUnitOnline(tag)
+            local nearby = online and (isLocal or IsGroupMemberInSameWorldAsPlayer(tag))
+            local current, maximum = 0, 0
+            if nearby then current, maximum = ReadPower(unit, POWER_HEALTH) end
+            local ratio = Ratio(current, maximum)
+            local hasHealth = nearby and maximum > 0
+            lowHealth = settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
+            local name = UnitName(unit)
+            local role = settings.showGroupRoles and GetGroupMemberSelectedRole(tag)
+            SetGroupMemberName(row, IsUnitGroupLeader(tag) and "◆ " .. name or name, role, GroupMemberLevelText(unit))
+            row.percent:SetText(hasHealth and (settings.groupPercent and PercentText(ratio) or "") or (online and "Away" or "Offline"))
+            local className = settings.showGroupClasses and GetUnitClass(unit)
+            row.className:SetText(className and className ~= "" and zo_strformat("<<C:1>>", className) or "")
+            row.maximum:SetText(settings.groupMax and hasHealth and "Max " .. NumberText(maximum) or "")
+            SetMeter(row.health, ratio, HealthColor(ratio))
+            row.shield.control:SetHidden(not settings.showGroupShield)
+            if settings.showGroupShield then SetShield(row.shield, hasHealth and ReadShield(unit) or nil, maximum) end
+            if refreshBuffs or row.unit ~= unit or row.nearby ~= nearby then
+                UpdateBuffs(row.buffs, unit, now, nearby and settings.showGroupBuffs)
+            end
+            row.unit, row.nearby = unit, nearby
+        end
+        UpdateGroupHealthAlert(row, lowHealth, now, not tag)
+    end
+    groupLayout:PositionFrames()
+end
+
+function playerLayout:PositionPanels()
+    local scale = resources.alertScale
+    local resourceWidth = controlLayout[resources.control].width
+    local windowWidth = math.max(resourceWidth + 2 * PLAYER_INSET, (resourceWidth + 12) * scale + 6)
+    playerWindow:SetWidth(windowWidth * self.widthRatio)
+
+    local y = settings.showPlayerName and PLAYER_NAME_HEIGHT or 0
+    if settings.showBuffs then y = y + playerBuffs.height + 6 end
+    AnchorControl(resources.control, TOP, playerWindow, 0, y)
+    if settings.showAttributes then y = y + (resources.alertHeight + 4) * scale end
+    if settings.showQuickslots then
+        AnchorControl(quickslots.control, TOP, playerWindow, 0, y)
+        y = y + quickslots.height + (settings.showSkills and QUICK_GAP or 0)
+    end
+    if settings.showSkills then
+        local panelY = y
+        local panelWidth = skillBars.active.width
+        y = y + SKILL_PANEL_PADDING
+        if not skillBars.back.control:IsHidden() then
+            AnchorControl(skillBars.back.control, TOP, playerWindow, 0, y)
+            y = y + skillBars.back.height + 5
+            panelWidth = math.max(panelWidth, skillBars.back.width)
+        end
+        AnchorControl(skillBars.active.control, TOP, playerWindow, 0, y)
+        y = y + skillBars.active.height + SKILL_PANEL_PADDING
+        AnchorControl(skillPanel, TOP, playerWindow, 0, panelY)
+        panelWidth = panelWidth + 2 * SKILL_PANEL_PADDING
+        if controlLayout[skillPanel].width ~= panelWidth then SetLayoutWidth(skillPanel, panelWidth) end
+        skillPanel:SetHeight(y - panelY)
+    end
+    playerWindow:SetHeight(y + 7)
+end
+
+local function UpdatePlayer(now, refreshDetails)
+    local nameVisible = settings.showPlayerName
+    local attributesVisible = settings.showAttributes
+    local skillsVisible = settings.showSkills
+    local buffsVisible = settings.showBuffs
+    local quickslotsVisible = settings.showQuickslots
+    playerWindow:SetHidden(not (attributesVisible or skillsVisible or buffsVisible or quickslotsVisible))
+    playerName:SetHidden(not nameVisible)
+    if nameVisible then playerName:SetText(UnitName(PLAYER)) end
+    local nameHeight = nameVisible and PLAYER_NAME_HEIGHT or 0
+    local level = GetUnitLevel(PLAYER)
+    resources.control:SetHidden(not attributesVisible)
+    local attributesHeight, healthRatio, magickaRatio, staminaRatio = 0, nil, nil, nil
+    if attributesVisible then attributesHeight, healthRatio, magickaRatio, staminaRatio = UpdateAttributes(resources, level) end
+    local alertPower = SelectPlayerAlert(healthRatio, magickaRatio, staminaRatio)
+    UpdatePlayerAttributeAlert(resources, alertPower, now, attributesHeight, not attributesVisible)
+    if refreshDetails then
+        AnchorControl(playerBuffs.control, TOP, playerWindow, 0, nameHeight)
+        UpdateBuffs(playerBuffs, PLAYER, now, buffsVisible, true)
+    end
+
+    local hasBackup = level >= GetWeaponSwapUnlockedLevel()
+    local activeBar = GetActiveHotbarCategory()
+    local weaponBar = skillMotion.IsWeaponBar(activeBar)
+    local showBackup = skillsVisible and settings.bothSkills and hasBackup and weaponBar
+    local shownBar = skillsVisible and activeBar
+    local shownBackup = showBackup and (activeBar == HOTBAR_CATEGORY_PRIMARY and HOTBAR_CATEGORY_BACKUP or HOTBAR_CATEGORY_PRIMARY)
+    local actionRow = skillBars.active
+    local keyHeight = skillsVisible and settings.showSkillHotkeys and SKILL_KEY_HEIGHT or 0
+    quickslots.control:SetHidden(not quickslotsVisible)
+    if quickslotsVisible then UpdateQuickslots(refreshDetails) end
+    skillPanel:SetHidden(not skillsVisible)
+    skillBars.back.control:SetHidden(not showBackup)
+    if showBackup then
+        UpdateSkillRow(skillBars.back, shownBackup, activeBar, keyHeight, now)
+    else
+        skillBars.back.animating = false
+    end
+    actionRow.control:SetHidden(not skillsVisible)
+    if skillsVisible then
+        local palette = skillMotion.weaponColors[activeBar]
+        skillMotion.SetBackdropColors(skillPanel, palette and palette.background or COLORS.panel,
+            palette and palette.edge or COLORS.border)
+        UpdateSkillRow(actionRow, activeBar, activeBar, keyHeight, now)
+    else
+        ClearSkillPresses()
+        if not settings.showSkillExpiryAlerts and next(skillMotion.states) then skillMotion.Reset() end
+    end
+    if settings.showSkillExpiryAlerts then
+        if shownBar ~= HOTBAR_CATEGORY_PRIMARY and shownBackup ~= HOTBAR_CATEGORY_PRIMARY then
+            skillMotion.TrackHiddenBar(HOTBAR_CATEGORY_PRIMARY, now, activeBar)
+        end
+        if hasBackup and shownBar ~= HOTBAR_CATEGORY_BACKUP and shownBackup ~= HOTBAR_CATEGORY_BACKUP then
+            skillMotion.TrackHiddenBar(HOTBAR_CATEGORY_BACKUP, now, activeBar)
+        end
+    end
+    playerLayout:PositionPanels()
+end
+
+function alertResize.HasPending()
+    if resources.alertScaleStarted or skillBars.active.animating or skillBars.back.animating then return true end
+    for index = 1, groupLayout.size do
+        if groupRows[index].alertScaleStarted then return true end
+    end
+    return false
+end
+
+function alertResize.Stop()
+    if not alertResize.running then return end
+    EVENT_MANAGER:UnregisterForUpdate(alertResize.updateName)
+    alertResize.running = false
+end
+
+function alertResize.Advance()
+    local now = GetFrameTimeSeconds()
+    local playerResized = resources.alertScaleStarted ~= nil
+    if playerResized then
+        UpdatePlayerAttributeAlert(resources, resources.alertPower, now, resources.alertHeight)
+    end
+    if skillBars.active.animating and skillMotion.AdvanceRow(skillBars.active, now) then playerResized = true end
+    if skillBars.back.animating and skillMotion.AdvanceRow(skillBars.back, now) then playerResized = true end
+    if playerResized then playerLayout:PositionPanels() end
+    local groupResized = false
+    for index = 1, groupLayout.size do
+        local row = groupRows[index]
+        if row.alertScaleStarted then
+            UpdateGroupHealthAlert(row, row.alertStarted ~= nil, now)
+            groupResized = true
+        end
+    end
+    if groupResized then groupLayout:PositionFrames() end
+    if not alertResize.HasPending() then alertResize.Stop() end
+end
+
+local function Refresh()
+    local now = GetFrameTimeSeconds()
+    local refreshDetails = now >= nextDetailRefresh
+    if refreshDetails then nextDetailRefresh = now + 0.30 end
+    UpdatePlayer(now, refreshDetails)
+    UpdateGroup(now, refreshDetails)
+    if refreshDetails then
+        UpdateIndicators(now)
+        RefreshHoveredTooltip(now)
+    end
+    if not alertResize.running and alertResize.HasPending() then
+        alertResize.running = true
+        EVENT_MANAGER:RegisterForUpdate(alertResize.updateName, 0, alertResize.Advance)
+    end
+end
+
+local function ResizeWindow(window, layout, baseWidth, scale, width, height)
+    window:SetScale(scale * height / 100)
+    -- ESO's uniform scale sets the height. The aspect ratio compensates in the horizontal layout.
+    local widthRatio = width / height
+    if layout.widthRatio ~= widthRatio or layout.baseWidth ~= baseWidth then
+        window:SetWidth(baseWidth * widthRatio)
+        layout.baseWidth = baseWidth
+    end
+    if layout.widthRatio ~= widthRatio then
+        layout.widthRatio = widthRatio
+        for control, bounds in pairs(layout.controls) do ResizeControlWidth(control, bounds) end
+    end
+end
+
+local function ApplyDefaultGroupVisibility()
+    if settings.enabled and settings.hideDefaultGroup then
+        local frames = ZO_UnitFramesGroups
+        if not frames or hiddenDefaultGroup then return end
+        hiddenDefaultGroup = frames
+        restoreDefaultGroupHidden = frames:IsHidden()
+        frames:SetHandler("OnShow", function(control)
+            restoreDefaultGroupHidden = false
+            control:SetHidden(true)
+        end, ADDON)
+        frames:SetHidden(true)
+    elseif hiddenDefaultGroup then
+        hiddenDefaultGroup:SetHandler("OnShow", nil, ADDON)
+        hiddenDefaultGroup:SetHidden(restoreDefaultGroupHidden)
+        hiddenDefaultGroup, restoreDefaultGroupHidden = nil, nil
+    end
+end
+
+local function ApplySettings()
+    ApplyTheme()
+    if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
+    resources.background:SetHidden(not resources.alertStarted and activePalette ~= THEMES.dark)
+    local scale = settings.scale / 100
+    local opacity = settings.opacity / 100
+    skillMotion.floats.lane:SetScale(scale * settings.skillExpiryAlertSize / 100)
+    local playerWidth = ResizeAttributeLayout(resources) + 2 * PLAYER_INSET
+    if controlLayout[playerName].width ~= playerWidth then SetLayoutWidth(playerName, playerWidth) end
+    ResizeWindow(playerWindow, playerLayout, playerWidth, scale, settings.playerWidth, settings.playerHeight)
+    playerWindow:SetAlpha(opacity)
+    for _, row in pairs(skillBars) do
+        for _, slot in ipairs(row.slots) do
+            ApplySkillDurationBarAppearance(slot.durationBar)
+        end
+    end
+    if skillPreview then ApplySkillDurationBarAppearance(skillPreview.slot.durationBar) end
+    playerWindow:ClearAnchors()
+    playerWindow:SetAnchor(BOTTOM, root, BOTTOM, 0, -settings.playerBottom)
+    ResizeWindow(groupWindow, groupLayout, GROUP_WIDTH, scale, settings.groupWidth, settings.groupHeight)
+    groupWindow:SetAlpha(opacity)
+    groupWindow:ClearAnchors()
+    groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, settings.groupLeft, settings.groupTop)
+    local indicatorPanel = indicators.control
+    indicatorPanel:SetHidden(not ticking or not settings.enabled or not settings.showIndicators)
+    indicatorPanel:SetAlpha(opacity)
+    indicatorPanel:SetMovable(settings.unlockIndicators)
+    indicatorPanel:SetMouseEnabled(settings.unlockIndicators)
+    AnchorIndicators()
+    ApplyDefaultGroupVisibility()
+    nextDetailRefresh = 0
+    if ticking then Refresh() end
+end
+
+local function UpdateRunning()
+    local shouldTick = settings.enabled and activeCharacter and sceneShowing
+    if shouldTick == ticking then return end
+    ticking = shouldTick
+    if ticking then
+        nextDetailRefresh = 0
+        Refresh()
+        EVENT_MANAGER:RegisterForUpdate(ADDON, 125, Refresh)
+    else
+        EVENT_MANAGER:UnregisterForUpdate(ADDON)
+        alertResize.Stop()
+        ClearSkillPresses()
+        skillMotion.Reset()
+        CloseHoveredTooltip()
+        hoveredSlot = nil
+        playerWindow:SetHidden(true)
+        groupWindow:SetHidden(true)
+        indicators.control:SetHidden(true)
+    end
+end
+
+local function CreateUI()
+    root = WM:CreateTopLevelWindow(ADDON .. "Root")
+    root:SetAnchorFill(GuiRoot)
+    root:SetMouseEnabled(false)
+    root:SetHidden(true)
+
+    local healthWidth = HealthSectionWidth()
+    local resourceWidth = ResourceLayoutWidth(healthWidth)
+    local playerWidth = resourceWidth + 2 * PLAYER_INSET
+    playerWindow = Control(root, CT_CONTROL, playerWidth, 218, 0, 0)
+    playerWindow:SetClampedToScreen(true)
+    playerWindow:SetHidden(true)
+    playerName = Label(playerWindow, playerWidth, PLAYER_NAME_HEIGHT, 0, 0, 17, COLORS.gold, TEXT_ALIGN_CENTER, true)
+    AnchorControl(playerName, TOP, playerWindow, 0, 0)
+    local buffWidth = 420
+    playerBuffs = CreateBuffs(playerWindow, 12, 28, buffWidth, 0, PLAYER_NAME_HEIGHT, true, 2)
+    resources = CreateAttributePanel(playerWindow)
+    skillPanel = Backdrop(playerWindow, SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * SKILL_PANEL_PADDING, 1, 0, 0, COLORS.panel, COLORS.border)
+    skillPanel:SetMouseEnabled(false)
+    skillPanel:SetHidden(true)
+    skillBars = { back = CreateSkillRow(playerWindow, 32), active = CreateSkillRow(playerWindow, ACTIVE_SLOT_SIZE) }
+    quickslots = CreateQuickslots(playerWindow)
+
+    groupWindow = Control(root, CT_CONTROL, GROUP_WIDTH, groupLayout.minimumHeight, 0, 0)
+    groupWindow:SetHidden(true)
+    groupHeading = Label(groupWindow, GROUP_CARD_WIDTH, 20, 0, 0, 15, COLORS.gold, nil, true)
+    CreateIndicators()
+    skillMotion.CreateFloatLane()
+    local fragment = ZO_HUDFadeSceneFragment:New(root)
+    fragment:RegisterCallback("StateChange", function(_, newState)
+        sceneShowing = newState == SCENE_FRAGMENT_SHOWING or newState == SCENE_FRAGMENT_SHOWN
+        UpdateRunning()
+    end)
+    HUD_SCENE:AddFragment(fragment)
+    HUD_UI_SCENE:AddFragment(fragment)
+end
+
+local function SetOption(key, value)
+    settings[key] = value
+    ApplySettings()
+    UpdateRunning()
+    UpdateGroupPreview()
+    UpdateSkillPreview()
+    UpdatePlayerAlertPreview()
+end
+
+local function RegisterSettings()
+    local function CounterButtonText()
+        return settings.showSkillDurations and "Hide counter" or "Show counter"
+    end
+    local function SetDurationCounters(enabled)
+        SetOption("showSkillDurations", enabled)
+        SetSettingsButtonText(SKILL_COUNTER_BUTTON, CounterButtonText())
+    end
+    local function Checkbox(name, key, tooltip)
+        return { type = "checkbox", name = name, tooltip = tooltip, default = DEFAULTS[key],
+            getFunc = function() return settings[key] end,
+            setFunc = function(value) SetOption(key, value) end }
+    end
+    local function Slider(name, key, minimum, maximum, tooltip, step, decimals)
+        return { type = "slider", name = name, min = minimum, max = maximum, step = step or 1, decimals = decimals,
+            tooltip = tooltip, default = DEFAULTS[key],
+            getFunc = function() return settings[key] end,
+            setFunc = function(value) SetOption(key, value) end }
+    end
+    local function ColorPicker(name, key, tooltip)
+        return {
+            type = "colorpicker", name = name, tooltip = tooltip, default = DEFAULTS[key],
+            getFunc = function()
+                local color = settings[key]
+                return color.r, color.g, color.b
+            end,
+            setFunc = function(red, green, blue)
+                -- The section reset passes the default table. The colour picker passes three channels.
+                if type(red) == "table" then red, green, blue = red.r, red.g, red.b end
+                SetOption(key, {r = red, g = green, b = blue})
+            end,
+        }
+    end
+    GeurtsSettingsMenu.Register(ADDON, {
+        Checkbox("Enable Geurts ESO Beast UI", "enabled"),
+        { type = "header", name = "Player and attributes" },
+        Checkbox("Character name", "showPlayerName"), Checkbox("Attribute bars", "showAttributes"),
+        Checkbox("Maximum attribute values", "attributeMax"), Checkbox("Attribute percentages", "attributePercent"),
+        Checkbox("Player shield bar", "showPlayerShield"), Checkbox("XP bar", "showXP"),
+        Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
+            "Widens the center attribute column containing Health and Shield."),
+        Checkbox("XP current / required", "showXPProgress"), Checkbox("Mount stamina bar", "showMountStamina"),
+        Checkbox("Player low health alerts", "playerHealthAlerts", "Enlarge and pulse the attribute panel below the health threshold."),
+        Slider("Player low health threshold (%)", "playerHealthAlertThreshold", 1, 100,
+            "The attribute panel alerts when your health falls below this percentage."),
+        Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
+            "Increases the attribute panel's width and height during resource alerts."),
+        Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
+            "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
+        ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
+        {
+            type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
+            choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
+            tooltip = "Health alerts come first. The primary stat takes priority when both Magicka and Stamina are low.",
+            getFunc = function() return settings.primaryStat end,
+            setFunc = function(value) SetOption("primaryStat", value) end,
+        },
+        Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Enlarge the attribute panel and pulse blue when Magicka is low."),
+        Slider("Player low Magicka threshold (%)", "playerMagickaAlertThreshold", 1, 100,
+            "The blue attribute panel alert starts below this percentage."),
+        Checkbox("Player low Stamina alerts", "playerStaminaAlerts", "Enlarge the attribute panel and pulse purple when Stamina is low."),
+        Slider("Player low Stamina threshold (%)", "playerStaminaAlertThreshold", 1, 100,
+            "The purple attribute panel alert starts below this percentage."),
+        {
+            type = "button", name = "Preview player alert", reference = PLAYER_ALERT_PREVIEW_BUTTON,
+            tooltip = "Watch a sample attribute panel drop below the chosen health threshold.",
+            disabled = function() return not settings.playerHealthAlerts end,
+            func = TogglePlayerAlertPreview,
+        },
+        { type = "custom", minHeight = 0, maxHeight = 250, createFunc = CreatePlayerAlertPreview },
+        { type = "header", name = "Buffs" },
+        Checkbox("Player buffs", "showBuffs"),
+        Checkbox("Permanent buffs", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
+        Checkbox("Buff countdowns", "showBuffTimers"), Checkbox("Buff stack counts", "showBuffStacks"),
+        Checkbox("Buff hover tooltips", "buffTooltips"), Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
+        { type = "header", name = "Abilities" },
+        Checkbox("Skill bars", "showSkills"), Checkbox("Show both skill bars", "bothSkills"),
+        Checkbox("Ability hotkeys", "showSkillHotkeys"),
+        {
+            type = "button", name = CounterButtonText(), reference = SKILL_COUNTER_BUTTON,
+            tooltip = "Toggles the numeric ability duration counter on both skill bars and in the preview.",
+            default = DEFAULTS.showSkillDurations, setFunc = SetDurationCounters,
+            func = function() SetDurationCounters(not settings.showSkillDurations) end,
+        },
+        Checkbox("Ability duration bars", "showSkillDurationBars", "Shows a vertical bar for time remaining on an active ability effect."),
+        Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
+            "Changes the width of the vertical duration bars and the preview."),
+        ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
+        Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
+            "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
+        Checkbox("Floating ability expiry alerts", "showSkillExpiryAlerts",
+            "Shows an ability's icon, hotkey and weapon bar when its timed effect ends, including abilities on a hidden weapon bar."),
+        Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
+            "Scales the whole floating alert, including its icon, text and hotkey."),
+        {
+            type = "button", name = "Preview duration bar", reference = SKILL_PREVIEW_BUTTON,
+            tooltip = "Watch a sample ability shrink as its timer drains, then expand when the effect ends.",
+            func = ToggleSkillPreview,
+        },
+        { type = "custom", minHeight = 0, maxHeight = 80, createFunc = CreateSkillPreview },
+        Checkbox("Ability cooldown counters", "showSkillCooldowns"), Checkbox("Ability hover tooltips", "skillTooltips"),
+        Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
+            "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
+        { type = "header", name = "Quickslots" },
+        Checkbox("Potion quickslots", "showQuickslots"),
+        Checkbox("Quickslot hotkeys", "showQuickslotHotkeys"), Checkbox("Quickslot item counts", "showQuickslotCount"),
+        Checkbox("Quickslot cooldowns", "showQuickslotCooldowns"), Checkbox("Quickslot hover tooltips", "quickslotTooltips"),
+        { type = "header", name = "Group frames" },
+        Checkbox("Group frames", "showGroup"), Checkbox("Group member classes", "showGroupClasses"),
+        Checkbox("Group member roles", "showGroupRoles", "Shows the name and icon of the role selected in ESO for each group member."),
+        Checkbox("Low health alerts", "groupHealthAlerts", "Enlarge and pulse group frames below the health threshold."),
+        Slider("Low health alert threshold (%)", "groupHealthAlertThreshold", 1, 100,
+            "Group frames grow and pulse when the member's health falls below this percentage."),
+        Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
+            "Increases the frame's width and height by this percentage during an alert."),
+        Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
+            "Higher values pulse faster. Zero keeps the highlight steady."),
+        ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
+        {
+            type = "button", name = "Preview alert", reference = GROUP_PREVIEW_BUTTON,
+            tooltip = "Watch a sample party member drop below the chosen health threshold.",
+            disabled = function() return not settings.groupHealthAlerts end,
+            func = ToggleGroupPreview,
+        },
+        { type = "custom", minHeight = 0, maxHeight = 250, createFunc = CreateGroupPreview },
+        Checkbox("Group buffs reported by ESO", "showGroupBuffs"),
+        Checkbox("Group shield bars", "showGroupShield"), Checkbox("Hide ESO group frames", "hideDefaultGroup"),
+        Checkbox("Maximum group health", "groupMax"), Checkbox("Group health percentages", "groupPercent"),
+        { type = "header", name = "Indicators" },
+        Checkbox("Food and repair panel", "showIndicators"),
+        Checkbox("Unlock indicator panel", "unlockIndicators", "Enable the in-game cursor and drag the panel to move it."),
+        Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
+            "Warns when any equipped item's durability falls below this percentage."),
+        {
+            type = "button", name = "Reset indicator position",
+            func = function()
+                settings.indicatorPosition = nil
+                AnchorIndicators()
+            end,
+        },
+        { type = "header", name = "Appearance and position" },
+        {
+            type = "dropdown", name = "HUD theme", default = DEFAULTS.hudTheme,
+            choices = {"Woodland", "Dark Woodland"}, choicesValues = {"woodland", "dark"},
+            getFunc = function() return settings.hudTheme end,
+            setFunc = function(value) SetOption("hudTheme", value) end,
+        },
+        Slider("HUD scale (%)", "scale", 65, 115), Slider("Player HUD width (%)", "playerWidth", 100, 150),
+        Slider("Player HUD height (%)", "playerHeight", 100, 150),
+        Slider("Group frame width (%)", "groupWidth", 100, 150), Slider("Group frame height (%)", "groupHeight", 100, 150),
+        Slider("HUD opacity (%)", "opacity", 35, 100),
+        Slider("Player distance from bottom", "playerBottom", 10, 380),
+        Slider("Group distance from left", "groupLeft", 0, 550), Slider("Group distance from top", "groupTop", 35, 360),
+    })
+end
+
+local function OnSlashCommand(arguments)
+    local command = (arguments or ""):match("^%s*(%S*)"):lower()
+    if command == "on" or command == "off" then
+        SetOption("enabled", command == "on")
+        d(DISPLAY_NAME .. (settings.enabled and " enabled." or " disabled."))
+    elseif not GeurtsSettingsMenu.Open(ADDON) then
+        d(DISPLAY_NAME .. " commands are /esobeast on and /esobeast off. LibAddonMenu is required for the settings panel.")
+    end
+end
+
+local function OnLoaded(_, addonName)
+    if addonName ~= ADDON then return end
+    EVENT_MANAGER:UnregisterForEvent(ADDON, EVENT_ADD_ON_LOADED)
+    settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, DEFAULTS)
+    if type(settings.playerSize) == "number" then
+        local previousSize = Clamp(settings.playerSize, 100, 150)
+        settings.playerWidth, settings.playerHeight = previousSize, previousSize
+        settings.playerSize = nil
+    end
+    CreateUI()
+    groupActions.RegisterDialog()
+    ApplySettings()
+    RegisterSettings()
+    SLASH_COMMANDS["/esobeast"] = OnSlashCommand
+    SLASH_COMMANDS["/woodland"] = OnSlashCommand
+    SecurePostHook(_G, "ZO_ActionBar_OnActionButtonDown", OnSkillPressed)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_ABILITY_USED, function(_, actionSlot)
+        skillMotion.RememberCast(actionSlot)
+        if IsInGamepadPreferredMode() then OnSkillPressed(actionSlot) end
+    end)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECT_UPDATE, skillMotion.OnEffectUpdate)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_ACTIVATED, function()
+        activeCharacter = true
+        ApplyDefaultGroupVisibility()
+        UpdateRunning()
+    end)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEACTIVATED, function()
+        activeCharacter = false
+        indicatorLayout.inventoryRequest = nil
+        StopGroupPreview()
+        StopSkillPreview()
+        StopPlayerAlertPreview()
+        UpdateRunning()
+    end)
+end
+
+for index = 1, QUICK_SLOTS do
+    ZO_CreateStringId("SI_BINDING_NAME_" .. QUICKSLOT_BINDING_PREFIX .. index, "Select quickslot " .. index)
+end
+
+EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ADD_ON_LOADED, OnLoaded)

@@ -1,0 +1,23 @@
+# Geurts ESO Beast UI
+
+An Elder Scrolls Online HUD with player and party frames, companion health, weapon-coloured skill bars, floating effect expiry alerts, and food and repair reminders. Developed with AI assistance.
+
+## Windows
+
+1. Download **GeurtsESOBeastUISetup.exe** from the [latest GitHub release](https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest).
+2. Run it and click **Install / Update**. The installer detects the ESO AddOns folder in Documents. Use **Browse** for a different location.
+3. Enable **! Geurts ESO Beast UI** in ESO's Add-Ons menu. Use **/reloadui** if you installed or updated while already in game.
+
+**Check for updates** shows the latest release and notes from GitHub. **Install / Update** checks the package against the SHA-256 digest in the GitHub release before replacing the add-on.
+
+With automatic updates enabled, the updater starts when you sign in to Windows and checks GitHub each time the ESO game process opens. Uncheck **Install updates when ESO opens** to turn it off. The updater keeps the previous add-on version and leaves ESO's SavedVariables in place.
+
+## Manual installation
+
+Download the versioned ZIP from the same release and extract **GeurtsWoodlandHUD** into **Documents/Elder Scrolls Online/live/AddOns**. Keep that folder name. Install [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) to open the settings with **/esobeast**. Bandits UI integration is optional.
+
+## Publishing an update
+
+Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.53**. The release workflow publishes the versioned ZIP and the Windows x64 installer. The installer tracks published stable releases.
+
+To build locally on Windows with the .NET 10 SDK, run **./scripts/Build-Release.ps1**. The release files appear in **artifacts**.
