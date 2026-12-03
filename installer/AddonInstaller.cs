@@ -16,6 +16,10 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         Manifest, "GeurtsWoodlandHUD.lua", "GeurtsSettingsMenu.lua", "Bindings.xml",
         "AttributeBars.dds", "ButtonBevel.dds",
     ];
+    private static readonly string[] OptionalFiles =
+    [
+        "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt", "MatrixPanel.dds", "README.txt",
+    ];
     private static readonly string[] LibraryFiles =
     [
         SettingsLibrary + ".addon", "LibAddonMenu-2.0.lua", "LICENSE", "exampleoptions.lua",
@@ -53,12 +57,31 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         var installedLibrary = false;
         await ReplacePackageAsync(parent, Folder, async stage =>
         {
-            ExtractFiles(data, stage, Folder, RequiredFiles, "README.txt");
-            if (ReadVersion(Path.Combine(stage, Manifest)) != release.Version)
-                throw new InvalidDataException("The version in the packaged manifest does not match the GitHub release.");
+            ExtractAddon(data, stage, release.Version);
             installedLibrary = await EnsureSettingsLibraryAsync(parent, cancellationToken);
         }, cancellationToken);
         return new UpdateResult(release, release.Version, true, installedLibrary);
+    }
+
+    internal static void VerifyPackage(string archive, Version version)
+    {
+        var data = File.ReadAllBytes(archive);
+        var stage = Directory.CreateTempSubdirectory("GeurtsESOBeastUI-");
+        try
+        {
+            ExtractAddon(data, stage.FullName, version);
+        }
+        finally
+        {
+            stage.Delete(recursive: true);
+        }
+    }
+
+    private static void ExtractAddon(byte[] data, string stage, Version version)
+    {
+        ExtractFiles(data, stage, Folder, RequiredFiles, OptionalFiles);
+        if (ReadVersion(Path.Combine(stage, Manifest)) != version)
+            throw new InvalidDataException($"The version in the packaged manifest does not match v{version}.");
     }
 
     private async Task<bool> EnsureSettingsLibraryAsync(string parent, CancellationToken cancellationToken)
@@ -195,7 +218,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         Directory.Delete(path, true);
     }
 
-    private static void ExtractFiles(byte[] data, string stage, string folder, string[] required, string? optional = null)
+    private static void ExtractFiles(byte[] data, string stage, string folder, string[] required, params string[] optional)
     {
         using var zip = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read);
         var extracted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -210,7 +233,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
                 throw new InvalidDataException($"The ZIP must contain only the {folder} folder.");
 
             var file = path[prefix.Length..];
-            if ((!required.Contains(file, StringComparer.Ordinal) && file != optional) ||
+            if ((!required.Contains(file, StringComparer.Ordinal) && !optional.Contains(file, StringComparer.Ordinal)) ||
                 !extracted.Add(file) || entry.Length <= 0 ||
                 (size += entry.Length) > MaxUncompressedBytes)
                 throw new InvalidDataException($"Unexpected or invalid package entry: {file}");

@@ -41,5 +41,9 @@ $project = Join-Path $root 'installer/GeurtsESOBeastUISetup.csproj'
 dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o $publish
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed with exit code $LASTEXITCODE." }
 
-Copy-Item -LiteralPath (Join-Path $publish 'GeurtsESOBeastUISetup.exe') -Destination $artifacts -Force
+$installer = Join-Path $publish 'GeurtsESOBeastUISetup.exe'
+$verification = Start-Process -FilePath $installer -ArgumentList '--verify-package', "`"$archive`"", $version -WindowStyle Hidden -Wait -PassThru
+if ($verification.ExitCode -ne 0) { throw "The installer rejected the packaged add-on (exit code $($verification.ExitCode))." }
+
+Copy-Item -LiteralPath $installer -Destination $artifacts -Force
 Get-Item -LiteralPath $archive, (Join-Path $artifacts 'GeurtsESOBeastUISetup.exe') | Select-Object FullName, Length
