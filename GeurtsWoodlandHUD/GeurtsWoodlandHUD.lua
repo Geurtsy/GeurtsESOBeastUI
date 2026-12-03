@@ -55,7 +55,7 @@ local GROUP_PREVIEW_UPDATE = ADDON .. "GroupAlertPreview"
 local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
-local indicatorLayout = { width = 224, height = 72 }
+local indicatorLayout = { width = 360, height = 72, inset = 9, statusX = 93 }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
 
@@ -481,18 +481,23 @@ local function ReadFoodStatus()
     end
 
     local now = GetGameTimeSeconds()
-    local active, latestEnd = false, now
+    local activeId, activeName, latestEnd = nil, nil, now
     for index = 1, GetNumBuffs(PLAYER) do
-        local _, _, ends, _, _, _, _, effectType, _, _, id = GetUnitBuffInfo(PLAYER, index)
+        local name, _, ends, _, _, _, _, effectType, _, _, id = GetUnitBuffInfo(PLAYER, index)
         if id and id > 0 and effectType ~= BUFF_EFFECT_TYPE_DEBUFF and
             (not ends or ends == 0 or ends > now) and
             (FOOD_EFFECT_IDS[id] or id == libraryFoodId or id == banditsFoodId or
                 (classify and classify(library, id))) then
-            active = true
-            if ends and ends > latestEnd then latestEnd = ends end
+            if not activeId or (ends and ends > latestEnd) then
+                activeId, activeName = id, name
+                latestEnd = math.max(latestEnd, ends or 0)
+            end
         end
     end
-    return active, latestEnd > now and latestEnd - now or nil
+    if not activeId then return nil end
+    if not activeName or activeName == "" then activeName = GetAbilityName(activeId, PLAYER) end
+    local name = activeName and activeName ~= "" and zo_strformat("<<C:1>>", activeName) or "Active"
+    return name, latestEnd > now and latestEnd - now or nil
 end
 
 local function ReadEquipmentCondition()
@@ -510,14 +515,30 @@ local function UpdateIndicators()
     local visible = settings.enabled and settings.showIndicators
     indicators.control:SetHidden(not visible)
     if not visible then return end
-    local foodActive, foodTime = ReadFoodStatus()
+    local foodName, foodTime = ReadFoodStatus()
+    local timerWidth = 0
     if foodTime then
         local _, time = FormatBuffTime(math.ceil(foodTime))
-        indicators.food:SetText("Active  ·  " .. time)
-    else
-        indicators.food:SetText(foodActive and "Active" or "Eat or Drink")
+        local timerText = "·  " .. time
+        timerWidth = math.ceil(indicators.foodTimer:GetStringWidth(timerText)) + 2
+        indicators.foodTimer:SetWidth(timerWidth)
+        indicators.foodTimer:SetText(timerText)
     end
-    SetThemedColor(indicators.food, foodActive and COLORS.text or COLORS.cooldownText)
+    indicators.foodTimer:SetHidden(not foodTime)
+    local statusWidth = indicatorLayout.width - indicatorLayout.statusX - indicatorLayout.inset
+    local nameWidth = statusWidth - (foodTime and timerWidth + 6 or 0)
+    local nameLabel = indicators.food
+    local nameText = foodName or "Eat or Drink"
+    if nameLabel:GetText() ~= nameText or nameLabel:GetWidth() ~= nameWidth then
+        nameLabel:SetWidth(nameWidth)
+        nameLabel:SetFont(string.format(BOLD, 12))
+        local textWidth = nameLabel:GetStringWidth(nameText)
+        if textWidth > nameWidth then
+            nameLabel:SetFont(string.format(BOLD, math.max(10, math.floor(12 * nameWidth / textWidth))))
+        end
+        nameLabel:SetText(nameText)
+    end
+    SetThemedColor(nameLabel, foodName and COLORS.text or COLORS.cooldownText)
 
     local condition = ReadEquipmentCondition()
     local repair = condition and condition < settings.repairWarningPercent
@@ -582,6 +603,8 @@ end
 
 local function CreateIndicators()
     local width, height = indicatorLayout.width, indicatorLayout.height
+    local inset, statusX = indicatorLayout.inset, indicatorLayout.statusX
+    local titleWidth, statusWidth = statusX - inset - 2, width - statusX - inset
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
     panel:SetClampedToScreen(true)
@@ -590,22 +613,28 @@ local function CreateIndicators()
         settings.indicatorPosition = { x = panel:GetLeft() - root:GetLeft(), y = panel:GetTop() - root:GetTop() }
         AnchorIndicators()
     end)
-    local foodTitle = Label(panel, 82, 17, 9, 5, 12, COLORS.gold, nil, true)
-    local gearTitle = Label(panel, 82, 17, 9, 24, 12, COLORS.gold, nil, true)
+    local foodTitle = Label(panel, titleWidth, 17, inset, 5, 12, COLORS.gold, nil, true)
+    local gearTitle = Label(panel, titleWidth, 17, inset, 24, 12, COLORS.gold, nil, true)
     foodTitle:SetText("Food / drink")
     gearTitle:SetText("Gear")
     indicators = {
         control = panel,
-        food = Label(panel, 122, 17, 93, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
-        gear = Label(panel, 122, 17, 93, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+        food = Label(panel, statusWidth, 17, statusX, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+        foodTimer = Label(panel, 1, 17, 0, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+        gear = Label(panel, statusWidth, 17, statusX, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
     }
+    AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -inset, 5)
+    indicators.foodTimer:SetHidden(true)
+    local buttonWidth, buttonGap = 64, 7
+    local buttonLeft = (width - 3 * buttonWidth - 2 * buttonGap) / 2
     for index, shortcut in ipairs({
         { text = "Eat", filter = ITEM_TYPE_DISPLAY_CATEGORY_FOOD },
         { text = "Drink", filter = ITEM_TYPE_DISPLAY_CATEGORY_DRINK },
         { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM },
     }) do
         local filter = shortcut.filter
-        local _, label = CreateHudButton(panel, 64, 19, 9 + (index - 1) * 71, 46, function()
+        local x = buttonLeft + (index - 1) * (buttonWidth + buttonGap)
+        local _, label = CreateHudButton(panel, buttonWidth, 19, x, 46, function()
             indicatorLayout.OpenInventory(filter)
         end)
         label:SetText(shortcut.text)
