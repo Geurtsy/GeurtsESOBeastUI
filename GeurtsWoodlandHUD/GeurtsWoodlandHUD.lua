@@ -1495,27 +1495,26 @@ function GeurtsWoodlandHUD_SelectQuickslot(index)
 end
 
 local function CreateQuickslots(parent)
-    local small, gap = 20, 4
-    local quickWidth = QUICK_SLOTS * small + (QUICK_SLOTS - 1) * gap
-    local width = quickWidth + QUICK_GAP + ACTIVE_SLOT_SIZE
-    local height = ACTIVE_SLOT_SIZE
-    local control = Control(parent, CT_CONTROL, width, height, 0, 0)
+    local smallSize, activeSize, gap = 28, 48, 4
+    local quickWidth = QUICK_SLOTS * smallSize + (QUICK_SLOTS - 1) * gap
+    local width = quickWidth + QUICK_GAP + activeSize
+    local control = Control(parent, CT_CONTROL, width, activeSize, 0, 0)
     local slots = {}
     for index = 1, QUICK_SLOTS do
-        local x = (index - 1) * (small + gap)
-        local slot = CreateIcon(control, small, x, (height - small) / 2, COLORS.border)
+        local x = (index - 1) * (smallSize + gap)
+        local slot = CreateIcon(control, smallSize, x, (activeSize - smallSize) / 2, COLORS.border)
         slot.tooltipSetting = "quickslotTooltips"
         slot.wheelSlot = index
-        slot.key = Label(slot.frame, small - 3, 10, 2, 0, 8, COLORS.text, nil, true)
+        slot.key = Label(slot.frame, smallSize - 4, 12, 2, 0, 10, COLORS.text, nil, true)
         slot.frame:SetHandler("OnMouseUp", function(_, button, upInside)
             if button == MOUSE_BUTTON_INDEX_LEFT and upInside then GeurtsWoodlandHUD_SelectQuickslot(slot.wheelSlot) end
         end)
         slots[index] = slot
     end
-    local active = CreateIcon(control, ACTIVE_SLOT_SIZE, quickWidth + QUICK_GAP, 0, COLORS.gold)
+    local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
-    active.key = Label(active.frame, ACTIVE_SLOT_SIZE - 5, 15, 3, 1, 12, COLORS.text, nil, true)
-    return { control = control, slots = slots, active = active, height = height }
+    active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true)
+    return { control = control, slots = slots, active = active, height = activeSize }
 end
 
 local function ReadQuickslotBinding(action)
