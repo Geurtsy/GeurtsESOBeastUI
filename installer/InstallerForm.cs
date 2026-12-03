@@ -178,8 +178,9 @@ internal sealed class InstallerForm : Form
 
     private void ShowRelease(Release release)
     {
-        latest.Text = $"Latest release    v{release.Version}  |  {release.Title}";
-        notes.Text = release.Notes.Length > 0 ? release.Notes : release.Title;
+        latest.Text = $"Latest release    v{release.Version}";
+        var body = release.Notes.Length > 0 ? release.Notes : release.Title;
+        notes.Text = body.Replace("**", "", StringComparison.Ordinal).ReplaceLineEndings();
     }
 
     private void SelectFolder()
