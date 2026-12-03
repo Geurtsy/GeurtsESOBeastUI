@@ -8,9 +8,9 @@ An Elder Scrolls Online HUD with player and party frames, companion health, weap
 2. Run it and click **Install / Update**. The installer finds the AddOns folder in your active ESO profile, including Documents redirected to OneDrive. If it finds no profile, open ESO once or select the folder with **Browse**.
 3. Enable **! Geurts ESO Beast UI** in ESO's Add-Ons menu. Use **/reloadui** if you installed or updated while already in game.
 
-**Check for updates** shows the latest release and notes from GitHub. **Install / Update** checks the package against the SHA-256 digest in the GitHub release before replacing the add-on.
+**Check for updates** shows the latest release and notes from GitHub. **Install / Update** verifies the add-on package and sets up [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) for the in-game settings. It downloads the verified library from ESOUI and installs it in its own folder when needed. A complete r43 or newer installation is kept in place. The Windows installer includes the .NET runtime.
 
-With automatic updates enabled, the updater starts when you sign in to Windows and checks GitHub each time the ESO game process opens. Uncheck **Install updates when ESO opens** to turn it off. The updater keeps the previous add-on version and leaves ESO's SavedVariables in place.
+With automatic updates enabled, the updater starts when you sign in to Windows and checks GitHub each time the ESO game process opens. Uncheck **Install updates when ESO opens** to turn it off. The updater also checks the settings library, keeps the previous version of each package it replaces, and leaves ESO's SavedVariables in place.
 
 ## Manual installation
 

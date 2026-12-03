@@ -166,7 +166,9 @@ internal sealed class InstallerForm : Form
         ShowRelease(release);
         var version = UpdateInstalledLabel();
         status.Text = path.Text.Length == 0 ? MissingFolder
-            : version is null || version < release.Version ? $"v{release.Version} is available." : "You have the latest add-on version.";
+            : version is null || version < release.Version ? $"v{release.Version} is available."
+            : AddonInstaller.NeedsSettingsLibrary(path.Text) ? "Use Install / Update to set up LibAddonMenu-2.0."
+            : "You have the latest add-on version.";
     }
 
     private async Task InstallAsync()
@@ -179,7 +181,7 @@ internal sealed class InstallerForm : Form
         var result = await new AddonInstaller(github).UpdateAsync(path.Text, release, closing.Token);
         UpdateInstalledLabel();
         new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder).Apply();
-        status.Text = result.Changed ? $"Installed v{result.Installed}. Use /reloadui if already in ESO."
+        status.Text = result.InstallMessage is { } message ? $"{message} Use /reloadui if already in ESO."
             : $"v{result.Installed} is current. Automatic updates are {(automatic.Checked ? "on" : "off")}.";
         UpdaterSettings.Log(status.Text);
     }

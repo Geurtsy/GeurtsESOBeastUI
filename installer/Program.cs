@@ -58,9 +58,7 @@ internal static class Program
         else
         {
             var result = await new AddonInstaller(github).UpdateAsync(path, release, CancellationToken.None);
-            UpdaterSettings.Log(result.Changed
-                ? $"Installed add-on v{result.Installed}."
-                : $"Add-on v{result.Installed} is current.");
+            UpdaterSettings.Log(result.InstallMessage ?? $"Add-on v{result.Installed} and its settings library are current.");
         }
     }
 }

@@ -53,14 +53,18 @@ internal sealed class GitHubReleases : IDisposable
         return new Release(version, title, data.Notes ?? "", new Uri(expectedUrl), asset.Size, digest);
     }
 
-    internal async Task<byte[]> DownloadAsync(Release release, CancellationToken cancellationToken)
+    internal Task<byte[]> DownloadAsync(Release release, CancellationToken cancellationToken) =>
+        DownloadVerifiedAsync(release.DownloadUrl, release.Digest, release.Size, cancellationToken);
+
+    internal async Task<byte[]> DownloadVerifiedAsync(
+        Uri uri, byte[] digest, int? expectedSize, CancellationToken cancellationToken)
     {
-        using var response = await http.GetAsync(release.DownloadUrl, cancellationToken);
+        using var response = await http.GetAsync(uri, cancellationToken);
         response.EnsureSuccessStatusCode();
         var data = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        if (data.Length != release.Size ||
-            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(data), release.Digest))
-            throw new InvalidDataException("The download does not match the size and SHA-256 digest published by GitHub.");
+        if ((expectedSize is int size && data.Length != size) ||
+            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(data), digest))
+            throw new InvalidDataException($"The archive {Path.GetFileName(uri.AbsolutePath)} did not pass its integrity check.");
         return data;
     }
 
