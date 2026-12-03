@@ -25,9 +25,9 @@ local SKILL_KEY_HEIGHT = 14
 local SKILL_PRESS_MS = 220
 local SKILL_DURATION_BAR_INSET = 2
 local SKILL_COUNTER_BUTTON = ADDON .. "SkillCounterButton"
-local SKILL_PREVIEW_UPDATE = ADDON .. "SkillDurationPreview"
-local SKILL_PREVIEW_BUTTON = ADDON .. "SkillDurationPreviewButton"
 local skillMotion = {
+    previewUpdate = ADDON .. "SkillDurationPreview",
+    previewButton = ADDON .. "SkillDurationPreviewButton",
     activeScale = 0.8, peakScale = 1.5, shrinkSeconds = 0.16, previewSeconds = 5, states = {},
     weaponFadeSeconds = 0.24, weaponFades = {},
     floats = {
@@ -109,10 +109,29 @@ local THEMES = {
         [COLORS.bevel] = {0.63, 0.74, 0.68, 1},
         [COLORS.meterTrack] = {0.60, 0.73, 0.65, 1},
     },
+    matrix = {
+        [COLORS.panel] = {0.013, 0.042, 0.029, 0.95},
+        [COLORS.border] = {0.17, 0.46, 0.29, 1},
+        [COLORS.text] = {0.89, 1, 0.93, 1},
+        [COLORS.muted] = {0.58, 0.76, 0.66, 1},
+        [COLORS.gold] = {0.49, 1, 0.65, 1},
+        [COLORS.magicka] = {0.27, 0.89, 1, 1},
+        [COLORS.green] = {0.30, 1, 0.56, 1},
+        [COLORS.stamina] = {0.77, 0.96, 0.32, 1},
+        [COLORS.xp] = {0.40, 0.75, 0.53, 1},
+        [COLORS.mount] = {0.62, 0.84, 0.38, 1},
+        [COLORS.counterBackground] = {0.01, 0.035, 0.021, 0.98},
+        [COLORS.bevel] = {0.41, 0.74, 0.54, 1},
+        [COLORS.meterTrack] = {0.42, 0.70, 0.53, 1},
+        [COLORS.primaryWeapon] = {0.017, 0.077, 0.043, 0.97},
+        [COLORS.primaryWeaponEdge] = {0.38, 0.95, 0.55, 1},
+        [COLORS.backupWeapon] = {0.013, 0.065, 0.063, 0.97},
+        [COLORS.backupWeaponEdge] = {0.35, 0.84, 0.73, 1},
+    },
 }
 
 local DEFAULTS = {
-    hudTheme = "woodland",
+    hudTheme = "matrix",
     enabled = true, showPlayerName = true, showAttributes = true, showGroup = true, showBuffs = true,
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = false,
     groupHealthAlerts = true, groupHealthAlertThreshold = 40,
@@ -163,6 +182,10 @@ local groupLayout = {
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
 }
 local squareContentsLayout = { widthRatio = 1, controls = {} }
+local matrix = {
+    font = "GeurtsWoodlandHUD/IBMPlexMono-Medium.slug|%d|soft-shadow-thin",
+    fonts = {}, captions = {}, decorations = {}, resourceTitles = {},
+}
 local sceneShowing, activeCharacter, ticking = false, false, false
 local nextDetailRefresh = 0
 local hoveredSlot, openTooltip
@@ -200,6 +223,7 @@ local function HealthColor(ratio)
     if ratio > 0.55 then
         from, to, fraction = COLORS.yellow, COLORS.green, Clamp((ratio - 0.55) / 0.30, 0, 1)
     end
+    from, to = activePalette[from] or from, activePalette[to] or to
     return from[1] + (to[1] - from[1]) * fraction,
         from[2] + (to[2] - from[2]) * fraction,
         from[3] + (to[3] - from[3]) * fraction, 1
@@ -225,6 +249,7 @@ local function ApplyTheme()
         backdrop:SetCenterColor(unpack(ThemeColor(colors.center)))
         backdrop:SetEdgeColor(unpack(ThemeColor(colors.edge)))
     end
+    matrix.Apply()
 end
 
 local function AnchorControl(control, point, parent, x, y)
@@ -239,6 +264,7 @@ end
 
 local function SetFontForWidth(label, font, size, widthRatio)
     local scaledSize = math.floor(size * math.min(1, widthRatio) + 0.5)
+    if activePalette == THEMES.matrix and matrix.fonts[label] then font = matrix.font end
     label:SetFont(string.format(font, scaledSize))
     return scaledSize
 end
@@ -296,9 +322,10 @@ local function Backdrop(parent, width, height, x, y, color, border)
     return backdrop
 end
 
-local function Label(parent, width, height, x, y, size, color, align, bold)
+local function Label(parent, width, height, x, y, size, color, align, bold, terminal)
     local label = Control(parent, CT_LABEL, width, height, x, y)
     local font = bold and BOLD or FONT
+    if terminal then matrix.fonts[label] = { font = font, size = size } end
     local bounds = controlLayout[label]
     if bounds then bounds.font, bounds.fontSize = font, size end
     SetFontForWidth(label, font, size, bounds and bounds.layout.widthRatio or 1)
@@ -309,13 +336,58 @@ local function Label(parent, width, height, x, y, size, color, align, bold)
     return label
 end
 
+function matrix.Caption(label, text, shortText)
+    matrix.captions[label] = { text, shortText or text:upper() }
+    label:SetText(activePalette == THEMES.matrix and matrix.captions[label][2] or text)
+end
+
+function matrix.Solid(parent, layer, red, green, blue, alpha)
+    local rectangle = WM:CreateControl(nil, parent, CT_BACKDROP)
+    rectangle:SetCenterColor(red, green, blue, alpha)
+    rectangle:SetEdgeColor(0, 0, 0, 0)
+    rectangle:SetDrawLayer(layer)
+    return rectangle
+end
+
+function matrix.Decoration(control)
+    matrix.decorations[#matrix.decorations + 1] = control
+    control:SetHidden(activePalette ~= THEMES.matrix)
+    return control
+end
+
+function matrix.Corners(panel)
+    for _, point in ipairs({TOPLEFT, TOPRIGHT, BOTTOMLEFT, BOTTOMRIGHT}) do
+        for _, dimensions in ipairs({{7, 1}, {1, 7}}) do
+            local accent = matrix.Decoration(matrix.Solid(panel, DL_CONTROLS, 0.44, 0.96, 0.60, 0.9))
+            accent:SetDimensions(unpack(dimensions))
+            accent:SetAnchor(point, panel, point, 0, 0)
+        end
+    end
+end
+
+function matrix.Apply()
+    local isMatrix = activePalette == THEMES.matrix
+    for label, style in pairs(matrix.fonts) do
+        local bounds = controlLayout[label]
+        SetFontForWidth(label, style.font, style.size, bounds and bounds.layout.widthRatio or 1)
+    end
+    for label, captions in pairs(matrix.captions) do label:SetText(captions[isMatrix and 2 or 1]) end
+    for label, color in pairs(matrix.resourceTitles) do
+        label:SetColor(unpack(ThemeColor(isMatrix and color or COLORS.text)))
+    end
+    for _, decoration in ipairs(matrix.decorations) do decoration:SetHidden(not isMatrix) end
+    if indicators then matrix.PositionIndicators() end
+    if groupLayout.companion then matrix.PositionCompanion(groupLayout.companion) end
+end
+
 local function CreateHudButton(parent, width, height, x, y, onClick)
     local button = Control(parent, CT_BUTTON, width, height, x, y)
     button:SetMouseEnabled(true)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
     Backdrop(button, width, height, 0, 0, COLORS.panel, COLORS.border)
-    GeurtsSettingsMenu.BevelButton(button, ADDON, true)
-    local label = Label(button, width, height, 0, 0, 11, COLORS.text, TEXT_ALIGN_CENTER, true)
+    local bevel = GeurtsSettingsMenu.BevelButton(button, ADDON, true)
+    SetThemedColor(bevel, COLORS.bevel)
+    local label = Label(button, width, height, 0, 0, 11, COLORS.text, TEXT_ALIGN_CENTER, true, true)
     label:SetDrawLayer(DL_TEXT)
     label:SetMouseEnabled(false)
     button:SetHandler("OnClicked", function(control, mouseButton)
@@ -362,13 +434,29 @@ local function CreateCapsule(parent, width, height, x, y, fill)
     return capsule
 end
 
-local function CreateMeter(parent, width, height, x, y)
+local function CreateMeter(parent, width, height, x, y, segments)
     local frame = CreateCapsule(parent, width, height, x, y)
     local fill = CreateCapsule(frame.control, width - 2, height - 2, 1, 1, true)
     fill.track = frame
     fill.maxWidth = width - 2
     local bounds = controlLayout[fill.control]
     fill.widthRatio = bounds and bounds.layout.widthRatio or 1
+    if segments then
+        local flat = { dividers = {} }
+        flat.track = matrix.Solid(frame.control, DL_BACKGROUND, 0.09, 0.20, 0.14, 1)
+        flat.track:SetAnchorFill(frame.control)
+        flat.fill = matrix.Solid(flat.track, DL_CONTROLS, 1, 1, 1, 1)
+        flat.fill:SetAnchor(TOPLEFT, flat.track, TOPLEFT, 1, 1)
+        flat.fill:SetHeight(height - 2)
+        for index = 1, segments - 1 do
+            local divider = matrix.Solid(flat.track, DL_CONTROLS, 0.025, 0.07, 0.043, 1)
+            divider:SetDimensions(1, height - 2)
+            divider:SetDrawTier(DT_HIGH)
+            flat.dividers[index] = divider
+        end
+        flat.track:SetHidden(true)
+        fill.flat = flat
+    end
     return fill
 end
 
@@ -379,6 +467,29 @@ local function SetMeter(meter, ratio, red, green, blue, alpha)
         SetCapsuleWidth(meter.track, (meter.maxWidth + 2) * widthRatio)
         meter.widthRatio = widthRatio
     end
+    local flat = meter.flat
+    if flat then
+        local isMatrix = activePalette == THEMES.matrix
+        flat.track:SetHidden(not isMatrix)
+        meter.track.left:SetHidden(isMatrix)
+        meter.track.middle:SetHidden(isMatrix)
+        meter.track.right:SetHidden(isMatrix)
+        if isMatrix then
+            meter.control:SetHidden(true)
+            local width = math.max(0, (meter.maxWidth + 2) * widthRatio - 2)
+            flat.fill:SetHidden(ratio <= 0)
+            flat.fill:SetWidth(math.max(1, width * ratio))
+            flat.fill:SetCenterColor(red, green, blue, alpha)
+            if width ~= flat.width then
+                flat.width = width
+                for index, divider in ipairs(flat.dividers) do
+                    divider:ClearAnchors()
+                    divider:SetAnchor(TOPLEFT, flat.track, TOPLEFT, 1 + index * width / (#flat.dividers + 1), 1)
+                end
+            end
+            return
+        end
+    end
     meter.control:SetHidden(ratio <= 0)
     SetCapsuleWidth(meter, math.max(1, meter.maxWidth * widthRatio * ratio))
     meter.left:SetColor(red, green, blue, alpha)
@@ -386,16 +497,20 @@ local function SetMeter(meter, ratio, red, green, blue, alpha)
     meter.right:SetColor(red, green, blue, alpha)
 end
 
-local function CreateResource(parent, name, x, y, width, primary)
+local function CreateResource(parent, name, x, y, width, primary, color, shortName)
     local height = primary and 42 or 26
     local control = Control(parent, CT_CONTROL, width, height, x, y)
-    local title = Label(control, width - 44, 16, 0, 0, primary and 14 or 12, COLORS.text, nil, true)
-    title:SetText(name)
+    local title = Label(control, width - 44, 16, 0, 0, primary and 14 or 12, COLORS.text, nil, true, true)
+    if color then
+        matrix.resourceTitles[title] = color
+        if activePalette == THEMES.matrix then title:SetColor(unpack(ThemeColor(color))) end
+    end
+    matrix.Caption(title, name, shortName)
     return {
         control = control,
         title = title,
-        value = Label(control, 52, 16, width - 52, 0, primary and 13 or 12, COLORS.text, TEXT_ALIGN_RIGHT),
-        meter = CreateMeter(control, width, primary and 11 or 5, 0, 17),
+        value = Label(control, 52, 16, width - 52, 0, primary and 13 or 12, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
+        meter = CreateMeter(control, width, primary and 11 or 5, 0, 17, primary and 12 or 1),
         detail = primary and Label(control, width, 14, 0, 28, 11, COLORS.muted, TEXT_ALIGN_RIGHT),
     }
 end
@@ -438,22 +553,28 @@ local function CreateAttributePanel(parent)
     local card = Control(control, CT_CONTROL, width, RESOURCE_PANEL_HEIGHT, 0, 0)
     AnchorControl(card, TOP, control, 0, 0)
     local background = Backdrop(card, width + 12, RESOURCE_PANEL_HEIGHT + 4, -6, -2, COLORS.panel, COLORS.border)
+    matrix.Corners(background)
     local healthX = RESOURCE_SIDE_WIDTH + RESOURCE_GAP
     local staminaX = healthX + healthWidth + RESOURCE_GAP
-    local magicka = CreateResource(card, "Magicka", 0, 0, RESOURCE_SIDE_WIDTH, true)
-    local health = CreateResource(card, "Health", healthX, 0, healthWidth, true)
-    local stamina = CreateResource(card, "Stamina", staminaX, 0, RESOURCE_SIDE_WIDTH, true)
+    local magicka = CreateResource(card, "Magicka", 0, 0, RESOURCE_SIDE_WIDTH, true, COLORS.magicka)
+    local health = CreateResource(card, "Health", healthX, 0, healthWidth, true, COLORS.green)
+    local stamina = CreateResource(card, "Stamina", staminaX, 0, RESOURCE_SIDE_WIDTH, true, COLORS.stamina)
+    for _, resource in ipairs({magicka, health}) do
+        local line = matrix.Decoration(matrix.Solid(resource.control, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
+        line:SetDimensions(1, 29)
+        line:SetAnchor(TOPLEFT, resource.control, TOPRIGHT, 3, 0)
+    end
     magicka.power, magicka.color = POWER_MAGICKA, COLORS.magicka
     health.power = POWER_HEALTH
     stamina.power, stamina.color = POWER_STAMINA, COLORS.stamina
     local xp = CreateResource(card, "XP", 0, 42, RESOURCE_SIDE_WIDTH, false)
     xp.control:SetHeight(40)
-    xp.progress = Label(xp.control, RESOURCE_SIDE_WIDTH, 15, 0, 23, 11, COLORS.muted, TEXT_ALIGN_RIGHT)
+    xp.progress = Label(xp.control, RESOURCE_SIDE_WIDTH, 15, 0, 23, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true)
     return {
         control = control, card = card, background = background, primary = { magicka, health, stamina },
         xp = xp, alertScale = 1,
         shield = CreateResource(card, "Shield", healthX, 42, healthWidth, false),
-        mount = CreateResource(card, "Mount Stamina", staminaX, 42, RESOURCE_SIDE_WIDTH, false),
+        mount = CreateResource(card, "Mount Stamina", staminaX, 42, RESOURCE_SIDE_WIDTH, false, nil, "MOUNT"),
     }
 end
 
@@ -512,7 +633,8 @@ local function ReadEquipmentCondition()
 end
 
 function indicatorLayout.SetCapacity(label, used, usable)
-    label:SetText(usable > 0 and (NumberText(used) .. " / " .. NumberText(usable)) or "–")
+    local separator = activePalette == THEMES.matrix and "/" or " / "
+    label:SetText(usable > 0 and (NumberText(used) .. separator .. NumberText(usable)) or "–")
 end
 
 local function UpdateIndicators()
@@ -529,16 +651,17 @@ local function UpdateIndicators()
         indicators.foodTimer:SetText(timerText)
     end
     indicators.foodTimer:SetHidden(not foodTime)
-    local statusWidth = indicatorLayout.width - indicatorLayout.statusX - indicatorLayout.inset
+    local statusX = activePalette == THEMES.matrix and 105 or indicatorLayout.statusX
+    local statusWidth = indicatorLayout.width - statusX - indicatorLayout.inset
     local nameWidth = statusWidth - (foodTime and timerWidth + 6 or 0)
     local nameLabel = indicators.food
     local nameText = foodName or "Eat or Drink"
     if nameLabel:GetText() ~= nameText or nameLabel:GetWidth() ~= nameWidth then
         nameLabel:SetWidth(nameWidth)
-        nameLabel:SetFont(string.format(BOLD, 12))
+        SetFontForWidth(nameLabel, BOLD, 12, 1)
         local textWidth = nameLabel:GetStringWidth(nameText)
         if textWidth > nameWidth then
-            nameLabel:SetFont(string.format(BOLD, math.max(10, math.floor(12 * nameWidth / textWidth))))
+            SetFontForWidth(nameLabel, BOLD, math.max(10, math.floor(12 * nameWidth / textWidth)), 1)
         end
         nameLabel:SetText(nameText)
     end
@@ -547,9 +670,13 @@ local function UpdateIndicators()
     local condition = ReadEquipmentCondition()
     local repair = condition and condition < settings.repairWarningPercent
     if condition then
-        indicators.gear:SetText((repair and "Repair gear" or "OK") .. "  ·  " .. condition .. "%")
+        if activePalette == THEMES.matrix then
+            indicators.gear:SetText(condition .. "%")
+        else
+            indicators.gear:SetText((repair and "Repair gear" or "OK") .. "  ·  " .. condition .. "%")
+        end
     else
-        indicators.gear:SetText("No repairable gear")
+        indicators.gear:SetText(activePalette == THEMES.matrix and "–" or "No repairable gear")
     end
     SetThemedColor(indicators.gear, repair and COLORS.cooldownText or COLORS.text)
 
@@ -557,6 +684,20 @@ local function UpdateIndicators()
     indicatorLayout.SetCapacity(indicators.bankSpace,
         GetNumBagUsedSlots(BAG_BANK) + GetNumBagUsedSlots(BAG_SUBSCRIBER_BANK),
         GetBagUseableSize(BAG_BANK) + GetBagUseableSize(BAG_SUBSCRIBER_BANK))
+end
+
+function matrix.PositionIndicators()
+    local panel = indicators.control
+    local isMatrix = activePalette == THEMES.matrix
+    local height = isMatrix and 80 or indicatorLayout.height
+    panel:SetHeight(height)
+    indicators.background:SetHeight(height)
+    for _, item in ipairs(indicators.positions) do
+        local control, standard, terminal = unpack(item)
+        local x, y, width = unpack(isMatrix and terminal or standard)
+        AnchorControl(control, TOPLEFT, panel, x, y)
+        control:SetWidth(width)
+    end
 end
 
 local function AnchorIndicators()
@@ -617,29 +758,50 @@ local function CreateIndicators()
     local capacityWidth = (width - 2 * inset - 20) / 2
     local bankX = width - inset - capacityWidth
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
-    Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
+    local background = Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
+    matrix.Corners(background)
+    for _, y in ipairs({25, 50}) do
+        local line = matrix.Decoration(matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
+        line:SetDimensions(width - 2 * inset, 1)
+        line:SetAnchor(TOPLEFT, panel, TOPLEFT, inset, y)
+    end
     panel:SetClampedToScreen(true)
     panel:SetHandler("OnMoveStop", function()
         if not settings.unlockIndicators then return end
         settings.indicatorPosition = { x = panel:GetLeft() - root:GetLeft(), y = panel:GetTop() - root:GetTop() }
         AnchorIndicators()
     end)
-    local foodTitle = Label(panel, titleWidth, 17, inset, 5, 12, COLORS.gold, nil, true)
-    local gearTitle = Label(panel, titleWidth, 17, inset, 24, 12, COLORS.gold, nil, true)
-    local bagTitle = Label(panel, titleWidth, 17, inset, 43, 12, COLORS.gold, nil, true)
-    local bankTitle = Label(panel, titleWidth, 17, bankX, 43, 12, COLORS.gold, nil, true)
-    foodTitle:SetText("Food / drink")
-    gearTitle:SetText("Gear")
-    bagTitle:SetText("Bag space")
-    bankTitle:SetText("Bank space")
+    local foodTitle = Label(panel, titleWidth, 17, inset, 5, 12, COLORS.gold, nil, true, true)
+    local gearTitle = Label(panel, titleWidth, 17, inset, 24, 12, COLORS.gold, nil, true, true)
+    local bagTitle = Label(panel, titleWidth, 17, inset, 43, 12, COLORS.gold, nil, true, true)
+    local bankTitle = Label(panel, titleWidth, 17, bankX, 43, 12, COLORS.gold, nil, true, true)
+    matrix.Caption(foodTitle, "Food / drink")
+    matrix.Caption(gearTitle, "Gear")
+    matrix.Caption(bagTitle, "Bag space", "BAG")
+    matrix.Caption(bankTitle, "Bank space", "BANK")
     indicators = {
-        control = panel,
+        control = panel, background = background,
         food = Label(panel, statusWidth, 17, statusX, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
-        foodTimer = Label(panel, 1, 17, 0, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
-        gear = Label(panel, statusWidth, 17, statusX, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
-        bagSpace = Label(panel, capacityWidth - titleWidth, 17, inset + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
-        bankSpace = Label(panel, capacityWidth - titleWidth, 17, bankX + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
+        foodTimer = Label(panel, 1, 17, 0, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+        gear = Label(panel, statusWidth, 17, statusX, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+        bagSpace = Label(panel, capacityWidth - titleWidth, 17, inset + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+        bankSpace = Label(panel, capacityWidth - titleWidth, 17, bankX + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
     }
+    indicators.positions = {
+        {foodTitle, {inset, 5, titleWidth}, {inset, 5, 90}},
+        {indicators.food, {statusX, 5, statusWidth}, {105, 5, width - 105 - inset}},
+        {gearTitle, {inset, 24, titleWidth}, {inset, 29, 35}},
+        {indicators.gear, {statusX, 24, statusWidth}, {43, 29, 39}},
+        {bagTitle, {inset, 43, titleWidth}, {108, 29, 30}},
+        {indicators.bagSpace, {inset + titleWidth, 43, capacityWidth - titleWidth}, {140, 29, 60}},
+        {bankTitle, {bankX, 43, titleWidth}, {227, 29, 35}},
+        {indicators.bankSpace, {bankX + titleWidth, 43, capacityWidth - titleWidth}, {270, 29, 81}},
+    }
+    for _, x in ipairs({94, 213}) do
+        local line = matrix.Decoration(matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
+        line:SetDimensions(1, 12)
+        line:SetAnchor(TOPLEFT, panel, TOPLEFT, x, 31)
+    end
     AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -inset, 5)
     indicators.foodTimer:SetHidden(true)
     local buttonWidth, buttonGap = 64, 7
@@ -651,10 +813,11 @@ local function CreateIndicators()
     }) do
         local filter = shortcut.filter
         local x = buttonLeft + (index - 1) * (buttonWidth + buttonGap)
-        local _, label = CreateHudButton(panel, buttonWidth, 19, x, 65, function()
+        local button, label = CreateHudButton(panel, buttonWidth, 19, x, 65, function()
             indicatorLayout.OpenInventory(filter)
         end)
-        label:SetText(shortcut.text)
+        matrix.Caption(label, shortcut.text)
+        indicators.positions[#indicators.positions + 1] = {button, {x, 65, buttonWidth}, {x, 55, buttonWidth}}
     end
 end
 
@@ -1069,7 +1232,7 @@ local function CreateSkillRow(parent, size)
         slot.tooltipSetting = "skillTooltips"
         slot.actionSlot = ultimate and ACTION_BAR_ULTIMATE_SLOT_INDEX + 1 or ACTION_BAR_FIRST_NORMAL_SLOT_INDEX + index
         slot.cooldown = CreateSkillCounter(slot.frame, size - 4, counterHeight, 2, size - counterHeight - 1, COLORS.cooldownText)
-        slot.key = Label(row, size + 4, SKILL_KEY_HEIGHT, x - 2, size, 11, COLORS.text, TEXT_ALIGN_CENTER, true)
+        slot.key = Label(row, size + 4, SKILL_KEY_HEIGHT, x - 2, size, 11, COLORS.text, TEXT_ALIGN_CENTER, true, true)
         ZO_Keybindings_RegisterLabelForBindingUpdate(slot.key, "ACTION_BUTTON_" .. slot.actionSlot, false,
             "GAMEPAD_ACTION_BUTTON_" .. slot.actionSlot, nil, nil, nil, 100)
         slots[index] = slot
@@ -1167,6 +1330,8 @@ end
 
 function skillMotion.PositionTiles(row)
     local size, widthRatio = row.iconSize, playerLayout.widthRatio
+    local isMatrix = activePalette == THEMES.matrix
+    local gap = SKILL_SLOT_GAP + (isMatrix and ACTIVE_SLOT_SIZE - size or 0)
     local maxScale = 1
     for _, slot in ipairs(row.slots) do
         maxScale = math.max(maxScale, controlLayout[slot.frame].motionScale or 1)
@@ -1180,17 +1345,18 @@ function skillMotion.PositionTiles(row)
         local xPadding = math.max(0, size * (squareScale * scale / widthRatio - 1) / 2)
         AnchorControl(slot.cell, TOPLEFT, row.control, x + xPadding, yPadding)
         AnchorControl(slot.key, TOPLEFT, row.control, x + xPadding - 2, size + 2 * yPadding)
-        x = x + size + 2 * xPadding + SKILL_SLOT_GAP
+        x = x + size + 2 * xPadding + gap
     end
-    row.width = x - SKILL_SLOT_GAP
+    row.width = x - gap
     row.height = size + row.keyHeight + 2 * yPadding
     SetLayoutWidth(row.control, row.width)
     row.control:SetHeight(row.height)
-    row.layoutKeyHeight, row.layoutWidthRatio = row.keyHeight, widthRatio
+    row.layoutKeyHeight, row.layoutWidthRatio, row.layoutMatrix = row.keyHeight, widthRatio, isMatrix
 end
 
 function skillMotion.AdvanceRow(row, now)
     local changed = row.keyHeight ~= row.layoutKeyHeight or playerLayout.widthRatio ~= row.layoutWidthRatio
+        or row.layoutMatrix ~= (activePalette == THEMES.matrix)
     local moving = false
     for _, slot in ipairs(row.slots) do
         local scale, animating = skillMotion.ScaleAt(slot.motion, now)
@@ -1245,8 +1411,8 @@ function skillMotion.AdvanceWeaponFades(now)
         local background, edge = fade.target.background, fade.target.edge
         if progress < 1 then
             local fraction = alertResize.Ease(progress)
-            background = skillMotion.BlendColor(fade.fromBackground, background, fraction)
-            edge = skillMotion.BlendColor(fade.fromEdge, edge, fraction)
+            background = skillMotion.BlendColor(ThemeColor(fade.fromBackground), ThemeColor(background), fraction)
+            edge = skillMotion.BlendColor(ThemeColor(fade.fromEdge), ThemeColor(edge), fraction)
         else
             skillMotion.weaponFades[backdrop] = nil
         end
@@ -1505,7 +1671,7 @@ local function CreateQuickslots(parent)
         local slot = CreateIcon(control, smallSize, x, (activeSize - smallSize) / 2, COLORS.border)
         slot.tooltipSetting = "quickslotTooltips"
         slot.wheelSlot = index
-        slot.key = Label(slot.frame, smallSize - 4, 12, 2, 0, 10, COLORS.text, nil, true)
+        slot.key = Label(slot.frame, smallSize - 4, 12, 2, 0, 10, COLORS.text, nil, true, true)
         slot.frame:SetHandler("OnMouseUp", function(_, button, upInside)
             if button == MOUSE_BUTTON_INDEX_LEFT and upInside then GeurtsWoodlandHUD_SelectQuickslot(slot.wheelSlot) end
         end)
@@ -1513,7 +1679,7 @@ local function CreateQuickslots(parent)
     end
     local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
-    active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true)
+    active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true, true)
     return { control = control, slots = slots, active = active, height = activeSize }
 end
 
@@ -1609,7 +1775,7 @@ end
 
 function alertResize.DrawResource(resource, ratio)
     if resource.color then
-        SetMeter(resource.meter, ratio, unpack(resource.color))
+        SetMeter(resource.meter, ratio, unpack(ThemeColor(resource.color)))
     else
         SetMeter(resource.meter, ratio, HealthColor(ratio))
     end
@@ -1718,11 +1884,11 @@ local function UpdateAttributes(view, level, now, previewHealth)
         end
         local xpRatio = Ratio(experience, maximum)
         local hasGoal = maximum and maximum > 0
-        view.xp.title:SetText(title)
+        view.xp.title:SetText(activePalette == THEMES.matrix and title:upper() or title)
         view.xp.value:SetText(hasGoal and PercentText(xpRatio) or "–")
         view.xp.progress:SetHidden(not settings.showXPProgress)
         view.xp.progress:SetText(hasGoal and (NumberText(experience) .. " / " .. NumberText(maximum)) or "")
-        SetMeter(view.xp.meter, xpRatio, unpack(COLORS.xp))
+        SetMeter(view.xp.meter, xpRatio, unpack(ThemeColor(COLORS.xp)))
     end
 
     if showMount then
@@ -1734,7 +1900,7 @@ local function UpdateAttributes(view, level, now, previewHealth)
         end
         local mountRatio = Ratio(mountStamina, mountMaximum)
         view.mount.value:SetText(mountMaximum > 0 and PercentText(mountRatio) or "–")
-        SetMeter(view.mount.meter, mountRatio, unpack(COLORS.mount))
+        SetMeter(view.mount.meter, mountRatio, unpack(ThemeColor(COLORS.mount)))
     end
     if showXP and settings.showXPProgress then return RESOURCE_PANEL_HEIGHT, healthRatio, magickaRatio, staminaRatio end
     return (showShield or showXP or showMount) and 68 or 42, healthRatio, magickaRatio, staminaRatio
@@ -1956,7 +2122,7 @@ local function UpdatePlayerAttributeAlert(view, power, now, height, instant)
     local scale = alertResize.UpdatePanel(view, power ~= nil, now,
         settings.playerHealthAlertGrowth, settings.playerHealthAlertFlashSpeed, color, instant)
     view.alertHeight = height
-    view.background:SetHidden(not power and activePalette ~= THEMES.dark)
+    view.background:SetHidden(not power and activePalette == THEMES.woodland)
     view.card:SetHeight(height)
     view.background:SetHeight(height + 4)
     view.control:SetHeight(height * scale)
@@ -1990,13 +2156,13 @@ end
 
 local function StopSkillPreview()
     if not skillPreview or not skillPreview.started then return end
-    EVENT_MANAGER:UnregisterForUpdate(SKILL_PREVIEW_UPDATE)
+    EVENT_MANAGER:UnregisterForUpdate(skillMotion.previewUpdate)
     skillPreview.started = nil
     skillPreview.motion = nil
     skillMotion.SetScale(skillPreview.slot, 1)
     skillPreviewWindow:SetHidden(true)
     skillPreview.container:SetHeight(0)
-    SetSettingsButtonText(SKILL_PREVIEW_BUTTON, "Preview duration bar")
+    SetSettingsButtonText(skillMotion.previewButton, "Preview duration bar")
 end
 
 local function UpdateSkillPreview()
@@ -2035,8 +2201,8 @@ local function ToggleSkillPreview()
     skillPreview.motion = { active = false }
     UpdateSkillPreview()
     skillPreviewWindow:SetHidden(false)
-    SetSettingsButtonText(SKILL_PREVIEW_BUTTON, "Stop preview")
-    EVENT_MANAGER:RegisterForUpdate(SKILL_PREVIEW_UPDATE, 16, UpdateSkillPreview)
+    SetSettingsButtonText(skillMotion.previewButton, "Stop preview")
+    EVENT_MANAGER:RegisterForUpdate(skillMotion.previewUpdate, 16, UpdateSkillPreview)
 end
 
 local function CreateSkillPreview(container)
@@ -2165,19 +2331,31 @@ local function CreatePlayerAlertPreview(container)
     playerAlertPreview = { container = container, view = CreateAttributePanel(playerAlertPreviewWindow) }
 end
 
+function matrix.PositionCompanion(row)
+    local isMatrix = activePalette == THEMES.matrix
+    AnchorControl(row.label, TOPLEFT, row.control, 8, isMatrix and 3 or 34)
+    AnchorControl(row.name, TOPLEFT, row.control, 8, isMatrix and 17 or 4)
+    AnchorControl(row.percent, TOPLEFT, row.control, 154, isMatrix and 17 or 4)
+    AnchorControl(row.health.track.control, TOPLEFT, row.control, 8, isMatrix and 37 or 24)
+    AnchorControl(row.maximum, TOPLEFT, row.control, 126, isMatrix and 3 or 34)
+end
+
 function groupLayout.CreateCompanionRow()
     local height = 52
     local control = Control(groupWindow, CT_CONTROL, GROUP_CARD_WIDTH, height, 0, 0)
-    Backdrop(control, GROUP_CARD_WIDTH, height, 0, 0, COLORS.panel, COLORS.border)
-    local label = Label(control, 114, 14, 8, 34, 11, COLORS.gold, TEXT_ALIGN_LEFT, true)
-    label:SetText("Companion")
-    return {
-        control = control, cardHeight = height, alertScale = 1,
+    local background = Backdrop(control, GROUP_CARD_WIDTH, height, 0, 0, COLORS.panel, COLORS.border)
+    matrix.Corners(background)
+    local label = Label(control, 114, 14, 8, 34, 11, COLORS.gold, TEXT_ALIGN_LEFT, true, true)
+    matrix.Caption(label, "Companion")
+    local row = {
+        control = control, cardHeight = height, alertScale = 1, label = label,
         name = Label(control, 147, 17, 8, 4, 13, COLORS.text, nil, true),
-        percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT),
-        health = CreateMeter(control, 200, 7, 8, 24),
-        maximum = Label(control, 82, 14, 126, 34, 11, COLORS.muted, TEXT_ALIGN_RIGHT),
+        percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
+        health = CreateMeter(control, 200, 7, 8, 24, 1),
+        maximum = Label(control, 82, 14, 126, 34, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true),
     }
+    matrix.PositionCompanion(row)
+    return row
 end
 
 function groupLayout:UpdateCompanion(ownTag)
@@ -2304,12 +2482,15 @@ function playerLayout:PositionPanels()
     if settings.showBuffs then y = y + playerBuffs.height + 6 end
     AnchorControl(resources.control, TOP, playerWindow, 0, y)
     if settings.showAttributes then y = y + (resources.alertHeight + 4) * scale end
+    local quickY
     if settings.showQuickslots then
+        quickY = y
         AnchorControl(quickslots.control, TOP, playerWindow, 0, y)
         y = y + quickslots.height + (settings.showSkills and QUICK_GAP or 0)
     end
     if settings.showSkills then
-        local panelY = y
+        local dockQuickslots = quickY ~= nil and activePalette == THEMES.matrix
+        local panelY = dockQuickslots and quickY - 4 or y
         local panelWidth = skillBars.active.width
         y = y + SKILL_PANEL_PADDING
         if not skillBars.back.control:IsHidden() then
@@ -2319,6 +2500,7 @@ function playerLayout:PositionPanels()
         end
         AnchorControl(skillBars.active.control, TOP, playerWindow, 0, y)
         y = y + skillBars.active.height + SKILL_PANEL_PADDING
+        if dockQuickslots then panelWidth = math.max(panelWidth, controlLayout[quickslots.control].width) end
         AnchorControl(skillPanel, TOP, playerWindow, 0, panelY)
         panelWidth = panelWidth + 2 * SKILL_PANEL_PADDING
         if controlLayout[skillPanel].width ~= panelWidth then SetLayoutWidth(skillPanel, panelWidth) end
@@ -2499,7 +2681,7 @@ end
 local function ApplySettings()
     ApplyTheme()
     if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
-    resources.background:SetHidden(not resources.alertStarted and activePalette ~= THEMES.dark)
+    resources.background:SetHidden(not resources.alertStarted and activePalette == THEMES.woodland)
     local scale = settings.scale / 100
     local opacity = settings.opacity / 100
     skillMotion.floats.lane:SetScale(scale * settings.skillExpiryAlertSize / 100)
@@ -2579,6 +2761,7 @@ local function CreateUI()
     flash.control:SetHidden(true)
     health.damageFlash = flash
     skillPanel = Backdrop(playerWindow, SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * SKILL_PANEL_PADDING, 1, 0, 0, COLORS.panel, COLORS.border)
+    matrix.Corners(skillPanel)
     skillPanel:SetMouseEnabled(false)
     skillPanel:SetHidden(true)
     skillBars = { back = CreateSkillRow(playerWindow, 32), active = CreateSkillRow(playerWindow, ACTIVE_SLOT_SIZE) }
@@ -2702,7 +2885,7 @@ local function RegisterSettings()
         Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
             "Scales the whole floating alert, including its icon, text and hotkey."),
         {
-            type = "button", name = "Preview duration bar", reference = SKILL_PREVIEW_BUTTON,
+            type = "button", name = "Preview duration bar", reference = skillMotion.previewButton,
             tooltip = "Watch a sample ability shrink as its timer drains, then expand when the effect ends.",
             func = ToggleSkillPreview,
         },
@@ -2750,7 +2933,7 @@ local function RegisterSettings()
         { type = "header", name = "Appearance and position" },
         {
             type = "dropdown", name = "HUD theme", default = DEFAULTS.hudTheme,
-            choices = {"Woodland", "Dark Woodland"}, choicesValues = {"woodland", "dark"},
+            choices = {"Matrix", "Woodland", "Dark Woodland"}, choicesValues = {"matrix", "woodland", "dark"},
             getFunc = function() return settings.hudTheme end,
             setFunc = function(value) SetOption("hudTheme", value) end,
         },
@@ -2768,8 +2951,12 @@ local function OnSlashCommand(arguments)
     if command == "on" or command == "off" then
         SetOption("enabled", command == "on")
         d(DISPLAY_NAME .. (settings.enabled and " enabled." or " disabled."))
+    elseif THEMES[command] then
+        SetOption("hudTheme", command)
+        local names = { matrix = "Matrix", woodland = "Woodland", dark = "Dark Woodland" }
+        d(DISPLAY_NAME .. " theme: " .. names[command])
     elseif not GeurtsSettingsMenu.Open(ADDON) then
-        d(DISPLAY_NAME .. " commands are /esobeast on and /esobeast off. LibAddonMenu is required for the settings panel.")
+        d(DISPLAY_NAME .. " commands: /esobeast on, off, matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
     end
 end
 
