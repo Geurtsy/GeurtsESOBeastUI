@@ -29,6 +29,7 @@ local SKILL_PREVIEW_UPDATE = ADDON .. "SkillDurationPreview"
 local SKILL_PREVIEW_BUTTON = ADDON .. "SkillDurationPreviewButton"
 local skillMotion = {
     activeScale = 0.8, peakScale = 1.5, shrinkSeconds = 0.16, previewSeconds = 5, states = {},
+    weaponFadeSeconds = 0.24, weaponFades = {},
     floats = {
         cards = {}, pending = {}, sources = {}, updateName = ADDON .. "SkillExpiryFloats",
         lifetime = 2.5, width = 294, height = 50, visibleLimit = 6,
@@ -83,7 +84,7 @@ local COLORS = {
     durationText = {0.83, 1, 0.58, 1}, cooldownText = {1, 0.89, 0.62, 1},
     bevel = {1, 1, 1, 1}, meterTrack = {1, 1, 1, 1},
     primaryWeapon = {0.055, 0.27, 0.125, 0.96}, primaryWeaponEdge = {0.43, 0.85, 0.48, 1},
-    backupWeapon = {0.34, 0.085, 0.085, 0.96}, backupWeaponEdge = {0.97, 0.39, 0.37, 1},
+    backupWeapon = {0.055, 0.145, 0.34, 0.96}, backupWeaponEdge = {0.38, 0.68, 1, 1},
     floatHotkey = {1, 1, 1, 1}, floatHotkeyBackground = {0.01, 0.012, 0.015, 1},
 }
 
@@ -1154,6 +1155,47 @@ function skillMotion.SetBackdropColors(backdrop, center, edge)
     backdrop:SetEdgeColor(unpack(ThemeColor(edge)))
 end
 
+function skillMotion.BlendColor(from, to, fraction)
+    local color = {}
+    for channel = 1, 4 do
+        color[channel] = from[channel] + (to[channel] - from[channel]) * fraction
+    end
+    return color
+end
+
+function skillMotion.SetWeaponBackdrop(backdrop, bevel, previous, category, defaultBorder, now)
+    local palette = skillMotion.weaponColors[category]
+    if palette and skillMotion.IsWeaponBar(previous) then
+        local current = themedBackdrops[backdrop]
+        skillMotion.weaponFades[backdrop] = {
+            fromBackground = current.center, fromEdge = current.edge,
+            target = palette, bevel = bevel, started = now,
+        }
+        return
+    end
+
+    skillMotion.weaponFades[backdrop] = nil
+    skillMotion.SetBackdropColors(backdrop, palette and palette.background or COLORS.panel,
+        palette and palette.edge or defaultBorder)
+    if bevel then SetThemedColor(bevel, palette and palette.edge or COLORS.bevel) end
+end
+
+function skillMotion.AdvanceWeaponFades(now)
+    for backdrop, fade in pairs(skillMotion.weaponFades) do
+        local progress = Clamp((now - fade.started) / skillMotion.weaponFadeSeconds, 0, 1)
+        local background, edge = fade.target.background, fade.target.edge
+        if progress < 1 then
+            local fraction = alertResize.Ease(progress)
+            background = skillMotion.BlendColor(fade.fromBackground, background, fraction)
+            edge = skillMotion.BlendColor(fade.fromEdge, edge, fraction)
+        else
+            skillMotion.weaponFades[backdrop] = nil
+        end
+        skillMotion.SetBackdropColors(backdrop, background, edge)
+        if fade.bevel then SetThemedColor(fade.bevel, edge) end
+    end
+end
+
 function skillMotion.CreateFloatLane()
     local floats = skillMotion.floats
     floats.lane = Control(root, CT_CONTROL, floats.width, 1, 0, 0)
@@ -1339,6 +1381,7 @@ function skillMotion.Reset()
     skillMotion.states = {}
     skillMotion.floats.sources = {}
     skillMotion.StopFloats()
+    skillMotion.AdvanceWeaponFades(math.huge)
     skillBars.active.animating, skillBars.back.animating = false, false
 end
 
@@ -1346,7 +1389,6 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
     row.control:SetHidden(false)
     local active = category == activeBar
     local iconOpacity = active and 1 or settings.backBarOpacity / 100
-    local palette = skillMotion.weaponColors[category]
     row.keyHeight = keyHeight
     for _, slot in ipairs(row.slots) do
         local actionSlot = slot.actionSlot
@@ -1363,9 +1405,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
         slot.key:SetAlpha(used and settings.showSkillHotkeys and iconOpacity or 0)
         slot.frame.tooltip = nil
         if slot.category ~= category then
-            skillMotion.SetBackdropColors(slot.backdrop, palette and palette.background or COLORS.panel,
-                palette and palette.edge or slot.baseBorder)
-            SetThemedColor(slot.bevel, palette and palette.edge or COLORS.bevel)
+            skillMotion.SetWeaponBackdrop(slot.backdrop, slot.bevel, slot.category, category, slot.baseBorder, now)
         end
         slot.category = category
         slot.effectRemaining, slot.cooldownRemaining = remaining, 0
@@ -2203,9 +2243,10 @@ local function UpdatePlayer(now, refreshDetails)
     end
     actionRow.control:SetHidden(not skillsVisible)
     if skillsVisible then
-        local palette = skillMotion.weaponColors[activeBar]
-        skillMotion.SetBackdropColors(skillPanel, palette and palette.background or COLORS.panel,
-            palette and palette.edge or COLORS.border)
+        if skillMotion.panelWeaponCategory ~= activeBar then
+            skillMotion.SetWeaponBackdrop(skillPanel, nil, skillMotion.panelWeaponCategory, activeBar, COLORS.border, now)
+            skillMotion.panelWeaponCategory = activeBar
+        end
         UpdateSkillRow(actionRow, activeBar, activeBar, keyHeight, now)
     else
         ClearSkillPresses()
@@ -2223,7 +2264,9 @@ local function UpdatePlayer(now, refreshDetails)
 end
 
 function alertResize.HasPending()
-    if resources.alertScaleStarted or skillBars.active.animating or skillBars.back.animating then return true end
+    if resources.alertScaleStarted or skillBars.active.animating or skillBars.back.animating or next(skillMotion.weaponFades) then
+        return true
+    end
     for index = 1, groupLayout.size do
         if groupRows[index].alertScaleStarted then return true end
     end
@@ -2238,6 +2281,7 @@ end
 
 function alertResize.Advance()
     local now = GetFrameTimeSeconds()
+    skillMotion.AdvanceWeaponFades(now)
     local playerResized = resources.alertScaleStarted ~= nil
     if playerResized then
         UpdatePlayerAttributeAlert(resources, resources.alertPower, now, resources.alertHeight)
@@ -2593,6 +2637,9 @@ local function OnLoaded(_, addonName)
         if IsInGamepadPreferredMode() then OnSkillPressed(actionSlot) end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECT_UPDATE, skillMotion.OnEffectUpdate)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED, function(_, changed)
+        if changed and ticking and settings.showSkills then Refresh() end
+    end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_ACTIVATED, function()
         activeCharacter = true
         ApplyDefaultGroupVisibility()
