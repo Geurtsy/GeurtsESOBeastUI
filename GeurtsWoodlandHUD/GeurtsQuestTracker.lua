@@ -4,6 +4,8 @@ local NAME = "GeurtsWoodlandHUDQuestTracker"
 local ABANDON_DIALOG = NAME .. "Abandon"
 local WIDTH, INSET = 340, 13
 local ROW_HEIGHT, PAGE_SIZE = 82, 3
+local FOOTER_BUTTON_HEIGHT, FOOTER_GAP, NAV_HEIGHT = 23, 4, 22
+local EMPTY_HEIGHT = 21
 local HIDE, SHOW = -1, 1
 
 local function FindQuest(id)
@@ -206,6 +208,16 @@ end
 
 function tracker:Render(quests, visible, global)
     local panel, style = self.panel, self.style
+    local trackedOnly = self.settings.questTrackerTrackedOnly
+    if trackedOnly then
+        -- The journal is sorted with the focused quest first, followed by tracked quests.
+        local quest = quests[1]
+        if quest and (quest.focused or quest.tracked) then
+            quests = {quest}
+        else
+            quests = {}
+        end
+    end
     local pages = math.max(1, math.ceil(#quests / PAGE_SIZE))
     self.page = math.min(self.page, pages)
     local first = (self.page - 1) * PAGE_SIZE
@@ -224,16 +236,21 @@ function tracker:Render(quests, visible, global)
             row.abandon:SetEnabled(CanAbandonJournalQuest(quest.index))
         end
     end
-    local footerY = INSET + count * ROW_HEIGHT
+    local showEmpty = trackedOnly and count == 0
+    self.noTrackedQuest:SetHidden(not showEmpty)
+    local footerY = INSET + (showEmpty and EMPTY_HEIGHT or count * ROW_HEIGHT)
     style.Anchor(self.footer, TOPLEFT, panel, INSET, footerY)
     self.footerLabel:SetText(global and "Show Unfinished Quests" or "Hide Unfinished Quests")
-    style.Anchor(self.navigation, TOPLEFT, panel, INSET, footerY + 27)
+    local navigationY = footerY + FOOTER_BUTTON_HEIGHT + FOOTER_GAP
+    style.Anchor(self.navigation, TOPLEFT, panel, INSET, navigationY)
     self.navigation:SetHidden(pages == 1)
     self.previous:SetEnabled(self.page > 1)
     self.next:SetEnabled(self.page < pages)
     self.pageLabel:SetText(string.format("%d / %d", self.page, pages))
-    local height = footerY + 23 + INSET + (pages > 1 and 26 or 0)
-    panel:SetHeight(height)
+    local trackedOnlyY = navigationY + (pages > 1 and NAV_HEIGHT + FOOTER_GAP or 0)
+    style.Anchor(self.trackedOnlyButton, TOPLEFT, panel, INSET, trackedOnlyY)
+    self.trackedOnlyLabel:SetText(trackedOnly and "Show All Quests" or "Show Tracked Quest Only")
+    panel:SetHeight(trackedOnlyY + FOOTER_BUTTON_HEIGHT + INSET)
     panel:SetScale(self.settings.questTrackerScale / 100)
     panel:SetAlpha(self.settings.opacity / 100)
     panel:SetMovable(self.settings.unlockQuestTracker)
@@ -371,12 +388,14 @@ function tracker:Initialize(parent, settings, style)
     self.rows = {}
     for index = 1, PAGE_SIZE do self.rows[index] = self:CreateRow(index) end
     local width = WIDTH - 2 * INSET
-    self.footer, self.footerLabel = style.Button(panel, width, 23, INSET, INSET, function()
+    self.noTrackedQuest = style.Label(panel, width, EMPTY_HEIGHT, INSET, INSET, 12, style.colors.muted, nil, false, true)
+    self.noTrackedQuest:SetText("No quest is tracked.")
+    self.footer, self.footerLabel = style.Button(panel, width, FOOTER_BUTTON_HEIGHT, INSET, INSET, function()
         settings.hideUnfinishedQuests = not settings.hideUnfinishedQuests
         self:Refresh()
     end, {rounded = true})
     BindTooltip(self.footer, "Filter unfinished quests and native quest offers. Focused quests, turn-ins and explicit Show choices stay visible.")
-    self.navigation = style.Control(panel, CT_CONTROL, width, 22, INSET, 0)
+    self.navigation = style.Control(panel, CT_CONTROL, width, NAV_HEIGHT, INSET, 0)
     local previous, previousLabel = style.Button(self.navigation, 48, 20, 0, 0, function()
         self.page = math.max(1, self.page - 1)
         self:Refresh()
@@ -389,6 +408,10 @@ function tracker:Initialize(parent, settings, style)
     previousLabel:SetText("Prev")
     nextLabel:SetText("Next")
     self.pageLabel = style.Label(self.navigation, width - 96, 20, 48, 0, 11, style.colors.muted, TEXT_ALIGN_CENTER, false, true)
+    self.trackedOnlyButton, self.trackedOnlyLabel = style.Button(panel, width, FOOTER_BUTTON_HEIGHT, INSET, 0, function()
+        settings.questTrackerTrackedOnly = not settings.questTrackerTrackedOnly
+        self:Refresh()
+    end, {rounded = true})
 
     ZO_Dialogs_RegisterCustomDialog(ABANDON_DIALOG, {
         gamepadInfo = {dialogType = GAMEPAD_DIALOGS.BASIC},
