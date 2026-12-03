@@ -4,7 +4,7 @@
 ## Version: 1.0.78
 ## AddOnVersion: 178
 ## SavedVariables: GeurtsWoodlandHUDSavedVariables
-## OptionalDependsOn: LibAddonMenu-2.0 LibFoodDrinkBuff
+## OptionalDependsOn: LibAddonMenu-2.0 LibFoodDrinkBuff CQuestTracker
 
 GeurtsSettingsMenu.lua
 GeurtsQuestTracker.lua

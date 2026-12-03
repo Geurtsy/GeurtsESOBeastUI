@@ -8,6 +8,15 @@ local FOOTER_BUTTON_HEIGHT, FOOTER_GAP, NAV_HEIGHT = 23, 4, 22
 local EMPTY_HEIGHT = 21
 local HIDE, SHOW = -1, 1
 
+local getCalamathTooltip
+if CQuestTracker and CQuestTracker.SetSharedEnvironment and getfenv and setfenv then
+    -- Calamath's shared environment is available to Lua chunks during loading.
+    local addonEnvironment = getfenv(1)
+    CQuestTracker:SetSharedEnvironment()
+    getCalamathTooltip = GetQuestTooltipManager
+    setfenv(1, addonEnvironment)
+end
+
 local function FindQuest(id)
     for index = 1, MAX_JOURNAL_QUESTS do
         if IsValidQuestIndex(index) and GetJournalQuestId(index) == id then return index end
@@ -180,15 +189,90 @@ local function BindTooltip(control, text)
     control:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
 end
 
+local function QuestTooltipAnchor(panel)
+    local x, y = panel:GetCenter()
+    local centerX, centerY = GuiRoot:GetCenter()
+    local alignBottom = y >= centerY
+    if x >= centerX then
+        return alignBottom and BOTTOMRIGHT or TOPRIGHT, -10, alignBottom and BOTTOMLEFT or TOPLEFT
+    end
+    return alignBottom and BOTTOMLEFT or TOPLEFT, 10, alignBottom and BOTTOMRIGHT or TOPRIGHT
+end
+
+local function ShowJournalTooltip(tooltip, index, ending)
+    local name, background, step, _, override, _, _, _, _, questType = GetJournalQuestInfo(index)
+    local zone = GetJournalQuestLocationInfo(index) or ""
+    local questTypeName = GetString("SI_QUESTTYPE", questType)
+    if questTypeName == "" then questTypeName = "Quest" end
+    tooltip:AddLine(name, "ZoFontWinH3")
+    tooltip:AddLine(zone ~= "" and questTypeName .. " · " .. zone or questTypeName, "ZoFontGameSmall")
+    if background and background ~= "" then
+        tooltip:AddVerticalPadding(6)
+        tooltip:AddLine("Background", "ZoFontWinH5")
+        tooltip:AddLine(background, "ZoFontGameMedium")
+    end
+
+    if step == "" then step = nil end
+    local action = ReadObjective({index = index, ending = ending, step = step, override = override})
+    if step or action ~= "" then
+        tooltip:AddVerticalPadding(6)
+        tooltip:AddLine("Objective", "ZoFontWinH5")
+        if step then tooltip:AddLine(step, "ZoFontGameMedium") end
+        if action ~= "" and action ~= step then tooltip:AddLine(action, "ZoFontGameMedium") end
+    end
+end
+
+function tracker:HideQuestTooltip()
+    local tooltip = self.questTooltip
+    if tooltip and tooltip:GetOwner() == self.panel then
+        if tooltip == InformationTooltip then
+            ClearTooltip(tooltip)
+        else
+            tooltip:HideQuestTooltip()
+        end
+    end
+    self.questTooltip, self.hoveredQuestRow = nil, nil
+end
+
+function tracker:ShowQuestTooltip(row)
+    local index = row.quest and FindQuest(row.quest.id)
+    if not index then
+        self:HideQuestTooltip()
+        return
+    end
+
+    local point, offsetX, relativePoint = QuestTooltipAnchor(self.panel)
+    local tooltip = getCalamathTooltip and getCalamathTooltip()
+    if tooltip and tooltip.ShowQuestTooltip and tooltip.GetOwner and tooltip.HideQuestTooltip then
+        tooltip:ShowQuestTooltip(index, self.panel, point, offsetX, 0, relativePoint)
+    elseif InformationTooltip then
+        tooltip = InformationTooltip
+        InitializeTooltip(tooltip, self.panel, point, offsetX, 0, relativePoint)
+        ShowJournalTooltip(tooltip, index, row.quest.ending)
+    else
+        return
+    end
+    self.questTooltip, self.hoveredQuestRow = tooltip, row
+end
+
 function tracker:CreateRow(index)
     local style = self.style
     local colors = style.colors
     local width = WIDTH - 2 * INSET
     local row = {control = style.Control(self.panel, CT_CONTROL, width, ROW_HEIGHT, INSET, INSET + (index - 1) * ROW_HEIGHT)}
-    row.title = style.Label(row.control, width, 19, 0, 0, 14, colors.text, nil, true, true)
-    row.objective = style.Label(row.control, width, 28, 0, 19, 12, colors.muted, nil, false, true)
+    local details = style.Control(row.control, CT_CONTROL, width, 47, 0, 0)
+    row.title = style.Label(details, width, 19, 0, 0, 14, colors.text, nil, true, true)
+    row.objective = style.Label(details, width, 28, 0, 19, 12, colors.muted, nil, false, true)
     row.objective:SetMaxLineCount(2)
     row.objective:SetVerticalAlignment(TEXT_ALIGN_TOP)
+    details:SetMouseEnabled(true)
+    details:SetHandler("OnMouseEnter", function()
+        self:HideQuestTooltip()
+        self:ShowQuestTooltip(row)
+    end)
+    details:SetHandler("OnMouseExit", function()
+        if self.hoveredQuestRow == row then self:HideQuestTooltip() end
+    end)
     local buttonWidth, gap = 99, 8
     row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, 48,
         function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true})
@@ -256,6 +340,14 @@ function tracker:Render(quests, visible, global)
     panel:SetMovable(self.settings.unlockQuestTracker)
     panel:SetMouseEnabled(self.settings.unlockQuestTracker)
     panel:SetHidden(not visible)
+    local hoveredRow = self.hoveredQuestRow
+    if hoveredRow then
+        if visible and hoveredRow.quest and self.questTooltip:GetOwner() == panel then
+            self:ShowQuestTooltip(hoveredRow)
+        else
+            self:HideQuestTooltip()
+        end
+    end
 end
 
 function tracker:Refresh()
@@ -364,6 +456,7 @@ function tracker:Initialize(parent, settings, style)
     self.panel = panel
     panel:SetHidden(true)
     panel:SetClampedToScreen(true)
+    panel:SetHandler("OnEffectivelyHidden", function() self:HideQuestTooltip() end)
     local background = style.Backdrop(panel, WIDTH, 72, 0, 0, style.colors.panel, style.colors.border)
     background:ClearAnchors()
     background:SetAnchorFill(panel)
