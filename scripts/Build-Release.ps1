@@ -21,7 +21,8 @@ try {
     $zip.CreateEntry('GeurtsWoodlandHUD/') | Out-Null
     foreach ($name in @(
         'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsSettingsMenu.lua',
-        'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt'
+        'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
+        'MatrixPanel.dds'
     )) {
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $source $name), "GeurtsWoodlandHUD/$name") | Out-Null
     }

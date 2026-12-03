@@ -160,6 +160,9 @@ local DEFAULTS = {
     showIndicators = true, unlockIndicators = false, repairWarningPercent = 20,
     scale = 100, playerWidth = 100, playerHeight = 100, groupWidth = 100, groupHeight = 100, opacity = 100,
     playerBottom = 160, groupLeft = 24, groupTop = 175,
+    playerSectionGap = 12,
+    buffsOffsetX = 0, buffsOffsetY = 0, attributesOffsetX = 0, attributesOffsetY = 0,
+    quickslotsOffsetX = 0, quickslotsOffsetY = 0, abilitiesOffsetX = 0, abilitiesOffsetY = 0,
 }
 
 local settings, root, playerWindow, groupWindow
@@ -176,7 +179,15 @@ local activePalette = THEMES.woodland
 local themedControls, themedBackdrops = {}, {}
 local hiddenDefaultGroup, restoreDefaultGroupHidden
 local controlLayout = {}
-local playerLayout = { widthRatio = 1, controls = {} }
+local playerLayout = {
+    widthRatio = 1, controls = {},
+    sections = {
+        buffs = { name = "Buffs and character name", x = "buffsOffsetX", y = "buffsOffsetY" },
+        attributes = { name = "Resources", x = "attributesOffsetX", y = "attributesOffsetY" },
+        quickslots = { name = "Quickslots", x = "quickslotsOffsetX", y = "quickslotsOffsetY" },
+        abilities = { name = "Abilities", x = "abilitiesOffsetX", y = "abilitiesOffsetY" },
+    },
+}
 local groupLayout = {
     widthRatio = 1, controls = {}, size = 0,
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
@@ -185,6 +196,9 @@ local squareContentsLayout = { widthRatio = 1, controls = {} }
 local matrix = {
     font = "GeurtsWoodlandHUD/IBMPlexMono-Medium.slug|%d|soft-shadow-thin",
     fonts = {}, captions = {}, decorations = {}, resourceTitles = {},
+    frames = {},
+    resourcePaddingX = 18, resourcePaddingY = 8,
+    skillPaddingX = 18, skillPaddingY = 12,
 }
 local sceneShowing, activeCharacter, ticking = false, false, false
 local nextDetailRefresh = 0
@@ -246,8 +260,7 @@ local function ApplyTheme()
         control:SetColor(unpack(ThemeColor(color)))
     end
     for backdrop, colors in pairs(themedBackdrops) do
-        backdrop:SetCenterColor(unpack(ThemeColor(colors.center)))
-        backdrop:SetEdgeColor(unpack(ThemeColor(colors.edge)))
+        matrix.PaintPanel(backdrop, ThemeColor(colors.center), ThemeColor(colors.edge))
     end
     matrix.Apply()
 end
@@ -355,14 +368,74 @@ function matrix.Decoration(control)
     return control
 end
 
-function matrix.Corners(panel)
+function matrix.Corners(panel, inset)
+    local strokes = inset and {
+        {2.5, 0, 6, 1.5}, {1, 1, 1.5, 1.5}, {0, 2.5, 1.5, 6},
+    } or {{0, 0, 7, 1}, {0, 0, 1, 7}}
+    inset = inset or 0
     for _, point in ipairs({TOPLEFT, TOPRIGHT, BOTTOMLEFT, BOTTOMRIGHT}) do
-        for _, dimensions in ipairs({{7, 1}, {1, 7}}) do
+        local horizontal = (point == TOPRIGHT or point == BOTTOMRIGHT) and -1 or 1
+        local vertical = (point == BOTTOMLEFT or point == BOTTOMRIGHT) and -1 or 1
+        for _, stroke in ipairs(strokes) do
+            local x, y, width, height = unpack(stroke)
             local accent = matrix.Decoration(matrix.Solid(panel, DL_CONTROLS, 0.44, 0.96, 0.60, 0.9))
-            accent:SetDimensions(unpack(dimensions))
-            accent:SetAnchor(point, panel, point, 0, 0)
+            accent:SetDimensions(width, height)
+            accent:SetAnchor(point, panel, point, horizontal * (inset + x), vertical * (inset + y))
         end
     end
+end
+
+function matrix.PaintPanel(panel, center, edge)
+    local frame = matrix.frames[panel]
+    if not frame or activePalette ~= THEMES.matrix then
+        panel:SetCenterColor(unpack(center))
+        panel:SetEdgeColor(unpack(edge))
+        return
+    end
+    panel:SetCenterColor(0, 0, 0, 0)
+    panel:SetEdgeColor(0, 0, 0, 0)
+    for _, tile in ipairs(frame.fill) do tile:SetColor(unpack(center)) end
+    for _, tile in ipairs(frame.edge) do tile:SetColor(edge[1], edge[2], edge[3], edge[4] * 0.76) end
+end
+
+function matrix.RoundPanel(panel)
+    -- The atlas has separate fill and outline masks. Eight-unit corner slices
+    -- keep their radius when the middle slices stretch with the panel.
+    local points = {
+        {TOPLEFT, TOPLEFT, TOPRIGHT, TOPRIGHT},
+        {TOPLEFT, TOPLEFT, TOPRIGHT, TOPRIGHT},
+        {BOTTOMLEFT, BOTTOMLEFT, BOTTOMRIGHT, BOTTOMRIGHT},
+        {BOTTOMLEFT, BOTTOMLEFT, BOTTOMRIGHT, BOTTOMRIGHT},
+    }
+    local offsets, pixels = {0, 8, -8, 0}, {8, 24, 40, 56}
+    local frame = { fill = {}, edge = {} }
+    matrix.frames[panel] = frame
+    for _, layer in ipairs({{tiles = frame.fill, shift = 0}, {tiles = frame.edge, shift = 64}}) do
+        for y = 1, 3 do
+            for x = 1, 3 do
+                if layer.shift == 0 or x ~= 2 or y ~= 2 then
+                    local tile = matrix.Decoration(WM:CreateControl(nil, panel, CT_TEXTURE))
+                    tile:SetTexture("/" .. ADDON .. "/MatrixPanel.dds")
+                    tile:SetTextureCoords((pixels[x] + layer.shift) / 128, (pixels[x + 1] + layer.shift) / 128,
+                        pixels[y] / 64, pixels[y + 1] / 64)
+                    tile:SetAnchor(TOPLEFT, panel, points[y][x], offsets[x], offsets[y])
+                    tile:SetAnchor(BOTTOMRIGHT, panel, points[y + 1][x + 1], offsets[x + 1], offsets[y + 1])
+                    tile:SetDrawLayer(DL_BACKGROUND)
+                    tile:SetDrawLevel(layer.shift == 0 and 0 or 1)
+                    tile:SetMouseEnabled(false)
+                    layer.tiles[#layer.tiles + 1] = tile
+                end
+            end
+        end
+    end
+    matrix.Corners(panel, 6)
+    local colors = themedBackdrops[panel]
+    matrix.PaintPanel(panel, ThemeColor(colors.center), ThemeColor(colors.edge))
+end
+
+function playerLayout:AttributePadding()
+    if activePalette == THEMES.matrix then return matrix.resourcePaddingX, matrix.resourcePaddingY end
+    return 6, 2
 end
 
 function matrix.Apply()
@@ -541,7 +614,13 @@ local function ResizeAttributeLayout(view)
         SetLayoutX(view.mount.control, staminaX)
         SetLayoutWidth(view.control, layoutWidth)
         SetLayoutWidth(view.card, layoutWidth)
-        SetLayoutWidth(view.background, layoutWidth + 12)
+    end
+    local paddingX, paddingY = playerLayout:AttributePadding()
+    local backgroundWidth = layoutWidth + 2 * paddingX
+    local backgroundBounds = controlLayout[view.background]
+    if backgroundBounds.width ~= backgroundWidth then SetLayoutWidth(view.background, backgroundWidth) end
+    if backgroundBounds.x ~= -paddingX or backgroundBounds.y ~= -paddingY then
+        AnchorControl(view.background, TOPLEFT, view.card, -paddingX, -paddingY)
     end
     return layoutWidth
 end
@@ -552,8 +631,10 @@ local function CreateAttributePanel(parent)
     local control = Control(parent, CT_CONTROL, width, RESOURCE_PANEL_HEIGHT, 0, 0)
     local card = Control(control, CT_CONTROL, width, RESOURCE_PANEL_HEIGHT, 0, 0)
     AnchorControl(card, TOP, control, 0, 0)
-    local background = Backdrop(card, width + 12, RESOURCE_PANEL_HEIGHT + 4, -6, -2, COLORS.panel, COLORS.border)
-    matrix.Corners(background)
+    local paddingX, paddingY = playerLayout:AttributePadding()
+    local background = Backdrop(card, width + 2 * paddingX, RESOURCE_PANEL_HEIGHT + 2 * paddingY,
+        -paddingX, -paddingY, COLORS.panel, COLORS.border)
+    matrix.RoundPanel(background)
     local healthX = RESOURCE_SIDE_WIDTH + RESOURCE_GAP
     local staminaX = healthX + healthWidth + RESOURCE_GAP
     local magicka = CreateResource(card, "Magicka", 0, 0, RESOURCE_SIDE_WIDTH, true, COLORS.magicka)
@@ -805,7 +886,9 @@ local function CreateIndicators()
     AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -inset, 5)
     indicators.foodTimer:SetHidden(true)
     local buttonWidth, buttonGap = 64, 7
-    local buttonLeft = (width - 3 * buttonWidth - 2 * buttonGap) / 2
+    local reloadWidth, reloadGap = 74, 14
+    local shortcutWidth = 3 * buttonWidth + 2 * buttonGap
+    local buttonLeft = (width - shortcutWidth - reloadGap - reloadWidth) / 2
     for index, shortcut in ipairs({
         { text = "Eat", filter = ITEM_TYPE_DISPLAY_CATEGORY_FOOD },
         { text = "Drink", filter = ITEM_TYPE_DISPLAY_CATEGORY_DRINK },
@@ -819,6 +902,15 @@ local function CreateIndicators()
         matrix.Caption(label, shortcut.text)
         indicators.positions[#indicators.positions + 1] = {button, {x, 65, buttonWidth}, {x, 55, buttonWidth}}
     end
+    local reloadX = buttonLeft + shortcutWidth + reloadGap
+    local reload, label = CreateHudButton(panel, reloadWidth, 19, reloadX, 65, function() ReloadUI() end)
+    matrix.Caption(label, "Reload UI")
+    SetThemedColor(label, COLORS.gold)
+    reload:SetHandler("OnMouseEnter", function(control)
+        ZO_Tooltips_ShowTextTooltip(control, BOTTOM, "Reload the ESO interface")
+    end)
+    reload:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
+    indicators.positions[#indicators.positions + 1] = {reload, {reloadX, 65, reloadWidth}, {reloadX, 55, reloadWidth}}
 end
 
 local function AddTooltipLine(tooltip, message, heading)
@@ -1376,8 +1468,7 @@ function skillMotion.SetBackdropColors(backdrop, center, edge)
     local colors = themedBackdrops[backdrop]
     if colors.center == center and colors.edge == edge then return end
     colors.center, colors.edge = center, edge
-    backdrop:SetCenterColor(unpack(ThemeColor(center)))
-    backdrop:SetEdgeColor(unpack(ThemeColor(edge)))
+    matrix.PaintPanel(backdrop, ThemeColor(center), ThemeColor(edge))
 end
 
 function skillMotion.BlendColor(from, to, fraction)
@@ -1995,11 +2086,25 @@ function groupLayout.CardHeight(action)
     return GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + ((settings.showGroupRoles or action and action.mode) and 16 or 0)
 end
 
+function groupLayout.FramePadding()
+    if activePalette == THEMES.matrix then return 7, 5 end
+    return 0, 0
+end
+
+function groupLayout.PadFrame(background, card)
+    local x, y = groupLayout.FramePadding()
+    local width = GROUP_CARD_WIDTH + 2 * x
+    local bounds = controlLayout[background]
+    if bounds.width ~= width then SetLayoutWidth(background, width) end
+    if bounds.x ~= -x or bounds.y ~= -y then AnchorControl(background, TOPLEFT, card, -x, -y) end
+end
+
 local function CreateGroupRow(parent)
     local height = groupLayout.CardHeight()
     local control = Control(parent, CT_CONTROL, GROUP_CARD_WIDTH, height, 0, 0)
     local card = Control(control, CT_CONTROL, GROUP_CARD_WIDTH, height, 0, 0)
     local background = Backdrop(card, GROUP_CARD_WIDTH, height, 0, 0, COLORS.panel, COLORS.border)
+    matrix.RoundPanel(background)
     local name = Label(card, 147, 17, 8, 4, 13, COLORS.text, nil, true)
     AttachHudTooltip({ frame = name, tooltipSetting = "showGroupRoles" })
     local percent = Label(card, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT)
@@ -2083,13 +2188,13 @@ function alertResize.UpdatePanel(view, active, now, growth, flashSpeed, color, i
         view.alertStarted = view.alertStarted or now
         local cycles = (now - view.alertStarted) * flashSpeed / (100 * HEALTH_ALERT_PERIOD)
         local pulse = (1 + math.cos(2 * math.pi * cycles)) / 2
-        view.background:SetEdgeColor(color.r, color.g, color.b, 0.45 + 0.55 * pulse)
         local tint = 0.10 + 0.19 * pulse
-        view.background:SetCenterColor(color.r * tint, color.g * tint, color.b * tint, ThemeColor(COLORS.panel)[4])
+        matrix.PaintPanel(view.background,
+            {color.r * tint, color.g * tint, color.b * tint, ThemeColor(COLORS.panel)[4]},
+            {color.r, color.g, color.b, 0.45 + 0.55 * pulse})
     elseif view.alertStarted then
         view.alertStarted = nil
-        view.background:SetEdgeColor(unpack(ThemeColor(COLORS.border)))
-        view.background:SetCenterColor(unpack(ThemeColor(COLORS.panel)))
+        matrix.PaintPanel(view.background, ThemeColor(COLORS.panel), ThemeColor(COLORS.border))
     end
     return scale
 end
@@ -2100,10 +2205,12 @@ local function UpdateGroupHealthAlert(row, lowHealth, now, instant)
         settings.groupHealthAlertGrowth, settings.groupHealthAlertFlashSpeed, settings.groupHealthAlertColor, instant)
     local height = groupLayout.CardHeight(row.action)
     local heightChanged = height ~= row.cardHeight
+    local _, paddingY = groupLayout.FramePadding()
+    groupLayout.PadFrame(row.background, row.card)
+    row.background:SetHeight(height + 2 * paddingY)
     if heightChanged then
         row.cardHeight = height
         row.card:SetHeight(height)
-        row.background:SetHeight(height)
         local detailsY = 57 + groupLayout.ShieldSpace()
         row.details:SetHeight(height - detailsY)
         AnchorControl(row.details, TOPLEFT, row.card, 8, detailsY)
@@ -2124,7 +2231,8 @@ local function UpdatePlayerAttributeAlert(view, power, now, height, instant)
     view.alertHeight = height
     view.background:SetHidden(not power and activePalette == THEMES.woodland)
     view.card:SetHeight(height)
-    view.background:SetHeight(height + 4)
+    local _, paddingY = playerLayout:AttributePadding()
+    view.background:SetHeight(height + 2 * paddingY)
     view.control:SetHeight(height * scale)
     return scale
 end
@@ -2246,11 +2354,13 @@ local function UpdateGroupPreview()
     SetMeter(row.health, ratio, HealthColor(ratio))
 
     local alertScale = UpdateGroupHealthAlert(row, lowHealth, now)
-    local cardWidth = GROUP_CARD_WIDTH * groupLayout.widthRatio
+    local paddingX, paddingY = groupLayout.FramePadding()
+    local cardWidth = (GROUP_CARD_WIDTH + 2 * paddingX) * groupLayout.widthRatio
     local alertWidth = cardWidth * (1 + settings.groupHealthAlertGrowth / 100)
     local groupScale = settings.scale * settings.groupHeight / 10000
     local previewScale = math.min(groupScale, math.max(1, preview.container:GetWidth() - 8) / alertWidth)
-    local height = row.cardHeight * alertScale
+    local height = (row.cardHeight + 2 * paddingY) * alertScale
+    AnchorControl(row.control, TOPLEFT, groupPreviewWindow, paddingX * alertScale, paddingY * alertScale)
     groupPreviewWindow:SetScale(previewScale)
     groupPreviewWindow:SetAlpha(settings.opacity / 100)
     groupPreviewWindow:SetDimensions(cardWidth * alertScale, height)
@@ -2298,14 +2408,15 @@ local function UpdatePlayerAlertPreview()
     local now = GetFrameTimeSeconds()
     local lowHealth = now - preview.started >= 1
     local ratio = lowHealth and math.floor(settings.playerHealthAlertThreshold * 0.75) / 100 or 1
-    local width = (ResizeAttributeLayout(preview.view) + 12) * playerLayout.widthRatio
+    local paddingX, paddingY = playerLayout:AttributePadding()
+    local width = (ResizeAttributeLayout(preview.view) + 2 * paddingX) * playerLayout.widthRatio
     local height = UpdateAttributes(preview.view, 50, now, ratio)
     local alertScale = UpdatePlayerAttributeAlert(preview.view, lowHealth and POWER_HEALTH or nil, now, height)
     local maxWidth = width * (1 + settings.playerHealthAlertGrowth / 100)
     local hudScale = settings.scale * settings.playerHeight / 10000
     local previewScale = math.min(hudScale, math.max(1, preview.container:GetWidth() - 8) / maxWidth)
-    local scaledHeight = (height + 4) * alertScale
-    AnchorControl(preview.view.control, TOP, playerAlertPreviewWindow, 0, 2 * alertScale)
+    local scaledHeight = (height + 2 * paddingY) * alertScale
+    AnchorControl(preview.view.control, TOP, playerAlertPreviewWindow, 0, paddingY * alertScale)
     playerAlertPreviewWindow:SetDimensions(width * alertScale, scaledHeight)
     playerAlertPreviewWindow:SetScale(previewScale)
     playerAlertPreviewWindow:SetAlpha(settings.opacity / 100)
@@ -2326,13 +2437,17 @@ local function TogglePlayerAlertPreview()
 end
 
 local function CreatePlayerAlertPreview(container)
-    local width = ResourceLayoutWidth(HealthSectionWidth()) + 12
-    playerAlertPreviewWindow = CreatePreviewWindow(container, width, RESOURCE_PANEL_HEIGHT + 4, StopPlayerAlertPreview)
+    local paddingX, paddingY = playerLayout:AttributePadding()
+    local width = ResourceLayoutWidth(HealthSectionWidth()) + 2 * paddingX
+    playerAlertPreviewWindow = CreatePreviewWindow(container, width, RESOURCE_PANEL_HEIGHT + 2 * paddingY, StopPlayerAlertPreview)
     playerAlertPreview = { container = container, view = CreateAttributePanel(playerAlertPreviewWindow) }
 end
 
 function matrix.PositionCompanion(row)
     local isMatrix = activePalette == THEMES.matrix
+    local _, paddingY = groupLayout.FramePadding()
+    groupLayout.PadFrame(row.background, row.control)
+    row.background:SetHeight(row.cardHeight + 2 * paddingY)
     AnchorControl(row.label, TOPLEFT, row.control, 8, isMatrix and 3 or 34)
     AnchorControl(row.name, TOPLEFT, row.control, 8, isMatrix and 17 or 4)
     AnchorControl(row.percent, TOPLEFT, row.control, 154, isMatrix and 17 or 4)
@@ -2344,11 +2459,11 @@ function groupLayout.CreateCompanionRow()
     local height = 52
     local control = Control(groupWindow, CT_CONTROL, GROUP_CARD_WIDTH, height, 0, 0)
     local background = Backdrop(control, GROUP_CARD_WIDTH, height, 0, 0, COLORS.panel, COLORS.border)
-    matrix.Corners(background)
+    matrix.RoundPanel(background)
     local label = Label(control, 114, 14, 8, 34, 11, COLORS.gold, TEXT_ALIGN_LEFT, true, true)
     matrix.Caption(label, "Companion")
     local row = {
-        control = control, cardHeight = height, alertScale = 1, label = label,
+        control = control, background = background, cardHeight = height, alertScale = 1, label = label,
         name = Label(control, 147, 17, 8, 4, 13, COLORS.text, nil, true),
         percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
         health = CreateMeter(control, 200, 7, 8, 24, 1),
@@ -2396,18 +2511,20 @@ function groupLayout:PositionFrames()
     local firstY = self.size > 0 and GROUP_HEADING_HEIGHT or 0
     local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
     local rowCount = self.size + (self.companionVisible and 1 or 0)
+    local paddingX, paddingY = self.FramePadding()
     for index = 1, rowCount do
         if (index - 1) % GROUP_ROWS_PER_COLUMN == 0 then
             columnX = columnX + columnWidth
             columnWidth, rowY = 0, firstY
         end
         local row = index <= self.size and groupRows[index] or self.companion
-        if row.x ~= columnX or row.y ~= rowY then
-            AnchorControl(row.control, TOPLEFT, groupWindow, columnX, rowY)
-            row.x, row.y = columnX, rowY
+        local rowX, cardY = columnX + paddingX * row.alertScale, rowY + paddingY * row.alertScale
+        if row.x ~= rowX or row.y ~= cardY then
+            AnchorControl(row.control, TOPLEFT, groupWindow, rowX, cardY)
+            row.x, row.y = rowX, cardY
         end
-        rowY = rowY + row.cardHeight * row.alertScale + GROUP_ROW_GAP
-        columnWidth = math.max(columnWidth, GROUP_CARD_WIDTH * row.alertScale + GROUP_COLUMN_GAP)
+        rowY = rowY + (row.cardHeight + 2 * paddingY) * row.alertScale + GROUP_ROW_GAP
+        columnWidth = math.max(columnWidth, (GROUP_CARD_WIDTH + 2 * paddingX) * row.alertScale + GROUP_COLUMN_GAP)
         totalHeight = math.max(totalHeight, rowY)
     end
     groupWindow:SetWidth(math.max(GROUP_WIDTH, columnX + columnWidth - GROUP_COLUMN_GAP) * self.widthRatio)
@@ -2472,41 +2589,72 @@ local function UpdateGroup(now, refreshBuffs)
     groupLayout:PositionFrames()
 end
 
+function playerLayout:SectionPosition(id, y)
+    local section = self.sections[id]
+    return settings[section.x], y + settings[section.y]
+end
+
 function playerLayout:PositionPanels()
     local scale = resources.alertScale
     local resourceWidth = controlLayout[resources.control].width
-    local windowWidth = math.max(resourceWidth + 2 * PLAYER_INSET, (resourceWidth + 12) * scale + 6)
+    local resourcePaddingX, resourcePaddingY = self:AttributePadding()
+    local windowWidth = math.max(resourceWidth + 2 * PLAYER_INSET, (resourceWidth + 2 * resourcePaddingX) * scale + 6)
     playerWindow:SetWidth(windowWidth * self.widthRatio)
 
-    local y = settings.showPlayerName and PLAYER_NAME_HEIGHT or 0
-    if settings.showBuffs then y = y + playerBuffs.height + 6 end
-    AnchorControl(resources.control, TOP, playerWindow, 0, y)
-    if settings.showAttributes then y = y + (resources.alertHeight + 4) * scale end
-    local quickY
-    if settings.showQuickslots then
-        quickY = y
-        AnchorControl(quickslots.control, TOP, playerWindow, 0, y)
-        y = y + quickslots.height + (settings.showSkills and QUICK_GAP or 0)
+    -- Size the default stack from its content, then offset each section independently.
+    local y, gap = 0, settings.playerSectionGap
+    local nameHeight = settings.showPlayerName and PLAYER_NAME_HEIGHT or 0
+    local buffHeight = settings.showBuffs and #playerBuffs.effects > 0 and playerBuffs.height or 0
+    local buffSectionHeight = nameHeight + buffHeight
+    if buffSectionHeight > 0 then
+        local x, top = self:SectionPosition("buffs", y)
+        AnchorControl(playerName, TOP, playerWindow, x, top)
+        AnchorControl(playerBuffs.control, TOP, playerWindow, x, top + nameHeight)
+        y = y + buffSectionHeight + gap
     end
+
+    if settings.showAttributes then
+        local x, top = self:SectionPosition("attributes", y)
+        AnchorControl(resources.control, TOP, playerWindow, x, top + resourcePaddingY * scale)
+        y = y + (resources.alertHeight + 2 * resourcePaddingY) * scale + gap
+    end
+
+    if settings.showQuickslots then
+        local x, top = self:SectionPosition("quickslots", y)
+        local isMatrix = activePalette == THEMES.matrix
+        local paddingX = isMatrix and matrix.skillPaddingX or SKILL_PANEL_PADDING
+        local paddingY = isMatrix and 9 or 5
+        local width = SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * paddingX
+        local height = quickslots.height + 2 * paddingY
+        if controlLayout[quickslots.background].width ~= width then SetLayoutWidth(quickslots.background, width) end
+        quickslots.background:SetHeight(height)
+        AnchorControl(quickslots.background, TOP, playerWindow, x, top)
+        AnchorControl(quickslots.control, TOP, playerWindow, x, top + paddingY)
+        y = y + height + gap
+    end
+
     if settings.showSkills then
-        local dockQuickslots = quickY ~= nil and activePalette == THEMES.matrix
-        local panelY = dockQuickslots and quickY - 4 or y
+        local x, top = self:SectionPosition("abilities", y)
+        local isMatrix = activePalette == THEMES.matrix
+        local paddingX = isMatrix and matrix.skillPaddingX or SKILL_PANEL_PADDING
+        local paddingY = isMatrix and matrix.skillPaddingY or SKILL_PANEL_PADDING
+        local panelHeight = paddingY
         local panelWidth = skillBars.active.width
-        y = y + SKILL_PANEL_PADDING
         if not skillBars.back.control:IsHidden() then
-            AnchorControl(skillBars.back.control, TOP, playerWindow, 0, y)
-            y = y + skillBars.back.height + 5
+            AnchorControl(skillBars.back.control, TOP, playerWindow, x, top + panelHeight)
+            panelHeight = panelHeight + skillBars.back.height + 5
             panelWidth = math.max(panelWidth, skillBars.back.width)
         end
-        AnchorControl(skillBars.active.control, TOP, playerWindow, 0, y)
-        y = y + skillBars.active.height + SKILL_PANEL_PADDING
-        if dockQuickslots then panelWidth = math.max(panelWidth, controlLayout[quickslots.control].width) end
-        AnchorControl(skillPanel, TOP, playerWindow, 0, panelY)
-        panelWidth = panelWidth + 2 * SKILL_PANEL_PADDING
+        AnchorControl(skillBars.active.control, TOP, playerWindow, x, top + panelHeight)
+        panelHeight = panelHeight + skillBars.active.height + paddingY
+        panelWidth = panelWidth + 2 * paddingX
         if controlLayout[skillPanel].width ~= panelWidth then SetLayoutWidth(skillPanel, panelWidth) end
-        skillPanel:SetHeight(y - panelY)
+        AnchorControl(skillPanel, TOP, playerWindow, x, top)
+        skillPanel:SetHeight(panelHeight)
+        y = y + panelHeight + gap
     end
-    playerWindow:SetHeight(y + 7)
+
+    playerWindow:SetHeight(math.max(0, y - gap) + 7)
 end
 
 local function UpdatePlayer(now, refreshDetails)
@@ -2515,10 +2663,9 @@ local function UpdatePlayer(now, refreshDetails)
     local skillsVisible = settings.showSkills
     local buffsVisible = settings.showBuffs
     local quickslotsVisible = settings.showQuickslots
-    playerWindow:SetHidden(not (attributesVisible or skillsVisible or buffsVisible or quickslotsVisible))
+    playerWindow:SetHidden(not (nameVisible or attributesVisible or skillsVisible or buffsVisible or quickslotsVisible))
     playerName:SetHidden(not nameVisible)
     if nameVisible then playerName:SetText(UnitName(PLAYER)) end
-    local nameHeight = nameVisible and PLAYER_NAME_HEIGHT or 0
     local level = GetUnitLevel(PLAYER)
     resources.control:SetHidden(not attributesVisible)
     local attributesHeight, healthRatio, magickaRatio, staminaRatio = 0, nil, nil, nil
@@ -2530,7 +2677,6 @@ local function UpdatePlayer(now, refreshDetails)
     local alertPower = SelectPlayerAlert(healthRatio, magickaRatio, staminaRatio)
     UpdatePlayerAttributeAlert(resources, alertPower, now, attributesHeight, not attributesVisible)
     if refreshDetails then
-        AnchorControl(playerBuffs.control, TOP, playerWindow, 0, nameHeight)
         UpdateBuffs(playerBuffs, PLAYER, now, buffsVisible, true)
     end
 
@@ -2543,6 +2689,7 @@ local function UpdatePlayer(now, refreshDetails)
     local actionRow = skillBars.active
     local keyHeight = skillsVisible and settings.showSkillHotkeys and SKILL_KEY_HEIGHT or 0
     quickslots.control:SetHidden(not quickslotsVisible)
+    quickslots.background:SetHidden(not quickslotsVisible)
     if quickslotsVisible then UpdateQuickslots(refreshDetails) end
     skillPanel:SetHidden(not skillsVisible)
     skillBars.back.control:SetHidden(not showBackup)
@@ -2743,9 +2890,11 @@ local function CreateUI()
     local healthWidth = HealthSectionWidth()
     local resourceWidth = ResourceLayoutWidth(healthWidth)
     local playerWidth = resourceWidth + 2 * PLAYER_INSET
+    local dockWidth = SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * SKILL_PANEL_PADDING
     playerWindow = Control(root, CT_CONTROL, playerWidth, 218, 0, 0)
     playerWindow:SetClampedToScreen(true)
     playerWindow:SetHidden(true)
+
     playerName = Label(playerWindow, playerWidth, PLAYER_NAME_HEIGHT, 0, 0, 17, COLORS.gold, TEXT_ALIGN_CENTER, true)
     AnchorControl(playerName, TOP, playerWindow, 0, 0)
     local buffWidth = 420
@@ -2760,12 +2909,16 @@ local function CreateUI()
     end
     flash.control:SetHidden(true)
     health.damageFlash = flash
-    skillPanel = Backdrop(playerWindow, SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * SKILL_PANEL_PADDING, 1, 0, 0, COLORS.panel, COLORS.border)
-    matrix.Corners(skillPanel)
+    skillPanel = Backdrop(playerWindow, dockWidth, 1, 0, 0, COLORS.panel, COLORS.border)
+    matrix.RoundPanel(skillPanel)
     skillPanel:SetMouseEnabled(false)
     skillPanel:SetHidden(true)
     skillBars = { back = CreateSkillRow(playerWindow, 32), active = CreateSkillRow(playerWindow, ACTIVE_SLOT_SIZE) }
     quickslots = CreateQuickslots(playerWindow)
+    quickslots.background = Backdrop(playerWindow, dockWidth, quickslots.height + 10, 0, 0, COLORS.panel, COLORS.border)
+    matrix.RoundPanel(quickslots.background)
+    quickslots.background:SetMouseEnabled(false)
+    quickslots.background:SetHidden(true)
 
     groupWindow = Control(root, CT_CONTROL, GROUP_WIDTH, groupLayout.minimumHeight, 0, 0)
     groupWindow:SetHidden(true)
@@ -2823,7 +2976,7 @@ local function RegisterSettings()
             end,
         }
     end
-    GeurtsSettingsMenu.Register(ADDON, {
+    local controls = {
         Checkbox("Enable Geurts ESO Beast UI", "enabled"),
         { type = "header", name = "Player and attributes" },
         Checkbox("Character name", "showPlayerName"), Checkbox("Attribute bars", "showAttributes"),
@@ -2943,7 +3096,28 @@ local function RegisterSettings()
         Slider("HUD opacity (%)", "opacity", 35, 100),
         Slider("Player distance from bottom", "playerBottom", 10, 380),
         Slider("Group distance from left", "groupLeft", 0, 550), Slider("Group distance from top", "groupTop", 35, 360),
-    })
+        { type = "header", name = "Player HUD section positions" },
+        Slider("Space between sections", "playerSectionGap", 6, 48),
+        {
+            type = "description",
+            text = "Adjust each section from its default position in the stack. Positive values move it right or down.",
+        },
+    }
+    for _, id in ipairs({"buffs", "attributes", "quickslots", "abilities"}) do
+        local section = playerLayout.sections[id]
+        controls[#controls + 1] = Slider(section.name .. " horizontal", section.x, -1400, 1400)
+        controls[#controls + 1] = Slider(section.name .. " vertical", section.y, -900, 900)
+    end
+    controls[#controls + 1] = {
+        type = "button", name = "Reset section positions",
+        func = function()
+            for _, section in pairs(playerLayout.sections) do
+                settings[section.x], settings[section.y] = 0, 0
+            end
+            ApplySettings()
+        end,
+    }
+    GeurtsSettingsMenu.Register(ADDON, controls)
 end
 
 local function OnSlashCommand(arguments)
