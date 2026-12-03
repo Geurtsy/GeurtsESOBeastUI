@@ -192,9 +192,11 @@ function tracker:CreateRow(index)
         function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true})
     row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + gap, 48,
         function() if row.quest then self:ToggleQuestPins(row.quest) end end, {rounded = true})
-    row.abandon = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + gap), 48,
+    local abandonLabel
+    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + gap), 48,
         function() if row.quest then self:ConfirmAbandon(row.quest) end end,
-        {rounded = true, border = colors.red, text = colors.red})
+        {rounded = true, border = colors.red})
+    abandonLabel:SetText("Abandon")
     BindTooltip(row.track, "Focus this quest or clear its native tracking. ESO focuses one quest at a time.")
     BindTooltip(row.pins, "Hide or restore this quest's native compass marker. Show also exempts it from the unfinished-quest filter.")
     BindTooltip(row.abandon, "Open a confirmation before abandoning this quest.")
@@ -232,6 +234,7 @@ function tracker:Render(quests, visible, global)
     self.pageLabel:SetText(string.format("%d / %d", self.page, pages))
     local height = footerY + 23 + INSET + (pages > 1 and 26 or 0)
     panel:SetHeight(height)
+    panel:SetScale(self.settings.questTrackerScale / 100)
     panel:SetAlpha(self.settings.opacity / 100)
     panel:SetMovable(self.settings.unlockQuestTracker)
     panel:SetMouseEnabled(self.settings.unlockQuestTracker)

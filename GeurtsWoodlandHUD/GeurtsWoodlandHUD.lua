@@ -161,7 +161,7 @@ local DEFAULTS = {
     healthSectionWidth = 100,
     showIndicators = true, unlockIndicators = false, repairWarningPercent = 20,
     showQuestTracker = true, hideStockQuestTracker = true, unlockQuestTracker = false,
-    hideUnfinishedQuests = false, questMarkerOverrides = {},
+    questTrackerScale = 100, hideUnfinishedQuests = false, questMarkerOverrides = {},
     showInventoryShortcuts = true, showReloadButton = true,
     showMatrixChat = true, showMatrixChatFont = true,
     chatSidePadding = 10, chatTopPadding = 12, chatBottomPadding = 10,
@@ -3753,6 +3753,8 @@ local function RegisterSettings()
         } },
         { name = "Quest tracker", controls = {
             { type = "header", name = "Quest panel" },
+            Slider("Quest tracker size (%)", "questTrackerScale", 75, 175,
+                "Resize the quest tracker and its text independently of the rest of the HUD.", 5),
             Checkbox("Replace the stock quest tracker", "hideStockQuestTracker",
                 "Hide ESO's tracker while the Geurts tracker is enabled and there are quests in the journal."),
             Checkbox("Unlock quest tracker", "unlockQuestTracker",
