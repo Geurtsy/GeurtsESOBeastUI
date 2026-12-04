@@ -13,7 +13,8 @@ local defaultPadding, minPadding, maxPadding = 14, 8, 32
 local size, padding = defaultSize, defaultPadding
 local layoutDragUpdate = addonName .. "LayoutDrag"
 local updateMs, dataMs = 70, 650
-local worldPinLimit, worldPinRange, worldLoadSettleMs = 6, 80, 250
+local worldLoadSettleMs = 250
+local worldQuestRanges = {0, 25, 50, 100, 250, 500, 1000, 2500, 5000}
 local sliderColumnWidth, defaultSliderStep, maxSliderStep = 34, 8, 16
 local minPinSizeStep = -10
 local maxZoomMultiplier = 2
@@ -57,7 +58,7 @@ local poiFrame = "GeurtsESOBeastMinimap/POIFrame.dds"
 local wm = WINDOW_MANAGER
 local root, viewport, locationLabel, zoneLabel, objectiveLabel, mapButton, player, waypointMarker
 local questWorldGuides = {}
-local updateWaypointWorldGuide, updateNativeMarkerVisibility
+local updateWaypointWorldGuide, updateNativeMarkerVisibility, readWorldCamera
 local worldResumeAt, jumpPending = 0, false
 local panelWidth, contentInset, headerTextWidth
 local headerHeight, footerHeight = 44, 49
@@ -264,8 +265,9 @@ end
 local function CreateOptions(mapControl)
     local panelWidth, rowHeight, inset = 180, 24, 6
     local paddingRowY = inset + #filterOptions * rowHeight + 6
+    local rangeRowY = paddingRowY + rowHeight
     local section = wm:CreateControl(nil, root, CT_CONTROL)
-    section:SetDimensions(panelWidth, paddingRowY + rowHeight + inset)
+    section:SetDimensions(panelWidth, rangeRowY + rowHeight + inset)
     section:SetClampedToScreen(true)
     frame.CreatePanel(section, 8, colors.panel, colors.border)
     section:SetHidden(true)
@@ -329,8 +331,29 @@ local function CreateOptions(mapControl)
     AddPaddingButton("+", 2, -inset)
     UpdatePaddingText()
 
+    local rangeText = Label(section, 12, colors.text, 16)
+    rangeText:SetAnchor(LEFT, section, TOPLEFT, 12, rangeRowY + rowHeight / 2)
+    local function UpdateRangeText()
+        local distance = worldQuestRanges[settings.worldQuestRangeIndex]
+        rangeText:SetText("WORLD  " .. (distance == 0 and "ALWAYS" or (distance .. " m")))
+    end
+    local function AddRangeButton(text, delta, offset)
+        local button = HudButton(section, 26, rowHeight, text, function()
+            return "World quest marker range", "Choose Always or a maximum distance for in-world quest markers."
+        end)
+        button:SetAnchor(TOPRIGHT, section, TOPRIGHT, offset, rangeRowY)
+        button:SetHandler("OnClicked", function()
+            settings.worldQuestRangeIndex = ClampInteger(
+                settings.worldQuestRangeIndex + delta, 1, #worldQuestRanges, 1)
+            UpdateRangeText()
+        end)
+    end
+    AddRangeButton("−", -1, -36)
+    AddRangeButton("+", 1, -inset)
+    UpdateRangeText()
+
     local toggle, label = HudButton(root, filterButtonWidth, 21, "OPTIONS +", function()
-        return "Minimap options", "Adjust padding and choose which pins to show."
+        return "Minimap options", "Adjust padding, world marker range, and visible pins."
     end)
     toggle:SetAnchor(RIGHT, mapControl, LEFT, -buttonGap, 0)
     toggle:SetClickSound("")
@@ -636,7 +659,10 @@ local function CreateUI()
     PositionPanel(settings.position)
     questWorldGuides[1] = worldGuide.Create(root,
         "GeurtsESOBeastQuestWorldGuide", questMarkersStyle.Icon("quest"))
-    if questWorldGuides[1] then updateNativeMarkerVisibility = worldGuide.CreateNativeVisibility() end
+    if questWorldGuides[1] then
+        readWorldCamera = worldGuide.CreateCameraReader(root, addonName .. "WorldCamera")
+        updateNativeMarkerVisibility = worldGuide.CreateNativeVisibility()
+    end
     updateWaypointWorldGuide = worldGuide.Create(root,
         "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue)
 
@@ -711,8 +737,9 @@ local function ReadWaypoint()
 end
 
 local function HasQuestPosition(condition)
-    return condition and condition.insideCurrentMapWorld and condition.xLoc and condition.yLoc
-        and ZO_WorldMap_IsNormalizedPointInsideMapBounds(condition.xLoc, condition.yLoc)
+    return condition and condition.insideCurrentMapWorld
+        and type(condition.xLoc) == "number" and condition.xLoc > -math.huge and condition.xLoc < math.huge
+        and type(condition.yLoc) == "number" and condition.yLoc > -math.huge and condition.yLoc < math.huge
 end
 
 local function ReadQuestLocation(questIndex, previous, ping)
@@ -735,12 +762,15 @@ local function ReadQuestLocation(questIndex, previous, ping)
 
     local best, bestPriority, bestStep, bestCondition
     for stepIndex, conditions in pairs(steps or {}) do
-        local priority = stepIndex == selectedStep and 0 or 1
+        local stepPriority = stepIndex == selectedStep and 0 or 1
         for conditionIndex, condition in pairs(conditions) do
-            if HasQuestPosition(condition) and (not best or priority < bestPriority
-                or (priority == bestPriority and (stepIndex < bestStep
-                or (stepIndex == bestStep and conditionIndex < bestCondition)))) then
-                best, bestPriority, bestStep, bestCondition = condition, priority, stepIndex, conditionIndex
+            if HasQuestPosition(condition) then
+                local inBounds = ZO_WorldMap_IsNormalizedPointInsideMapBounds(condition.xLoc, condition.yLoc)
+                local priority = stepPriority + (inBounds and 0 or 2)
+                if not best or priority < bestPriority or (priority == bestPriority and (stepIndex < bestStep
+                    or (stepIndex == bestStep and conditionIndex < bestCondition))) then
+                    best, bestPriority, bestStep, bestCondition = condition, priority, stepIndex, conditionIndex
+                end
             end
         end
     end
@@ -1111,15 +1141,18 @@ local function HideExtraWorldGuides(first)
     for index = first, #questWorldGuides do questWorldGuides[index]() end
 end
 
-local function RenderWorldQuestGuides(project, focusedPoint, replaceNative)
-    if not project or not questWorldGuides[1] then
+local function RenderWorldQuestGuides(project, focusedPoint, replaceNative, camera)
+    if not project or not camera or not questWorldGuides[1] then
         HideExtraWorldGuides(1)
         return
     end
+    local range = worldQuestRanges[settings.worldQuestRangeIndex]
+    local maxDistance = range > 0 and range or nil
     local count = 0
     if not replaceNative then
-        questWorldGuides[1](focusedPoint)
-        if focusedPoint then count = 1 end
+        local showFocused = focusedPoint and (not maxDistance or focusedPoint.distance <= maxDistance)
+        questWorldGuides[1](showFocused and focusedPoint, nil, camera)
+        if showFocused then count = 1 end
     end
 
     local candidates = {}
@@ -1130,7 +1163,7 @@ local function RenderWorldQuestGuides(project, focusedPoint, replaceNative)
         local isOffer = quest.category == "questAvailable"
         local show = isOffer and settings.pinFilters.questAvailable or (not isOffer and replaceNative)
         if show and quest.exact and not symbolic then
-            local point = project(quest, worldPinRange)
+            local point = project(quest, maxDistance)
             if point then candidates[#candidates + 1] = {quest = quest, point = point} end
         end
     end
@@ -1152,8 +1185,7 @@ local function RenderWorldQuestGuides(project, focusedPoint, replaceNative)
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, questMarkersStyle.Icon("quest"))
             questWorldGuides[count](candidate.point, questMarkersStyle.WorldIcon(quest.category,
-                quest.position and quest.position.isBreadcrumb))
-            if count == worldPinLimit then break end
+                quest.position and quest.position.isBreadcrumb), camera)
         end
     end
     HideExtraWorldGuides(count + 1)
@@ -1164,11 +1196,12 @@ local function Update()
     local replaceNative = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
     if updateNativeMarkerVisibility then updateNativeMarkerVisibility(replaceNative, worldReady) end
     local questPoint, project = UpdateMinimap(worldReady)
-    RenderWorldQuestGuides(project, questPoint, replaceNative)
+    local camera = project and readWorldCamera and readWorldCamera()
+    RenderWorldQuestGuides(project, questPoint, replaceNative, camera)
     if updateWaypointWorldGuide then
         -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
         local localWaypoint = project and settings.pinFilters.waypoint and waypoint and waypoint.mapId == map.id and waypoint
-        updateWaypointWorldGuide(localWaypoint and project(localWaypoint))
+        updateWaypointWorldGuide(localWaypoint and project(localWaypoint), nil, camera)
     end
 end
 
@@ -1197,9 +1230,11 @@ local function OnLoad(_, name)
         pinSizeStep = defaultSliderStep,
         mapSize = defaultSize,
         padding = defaultPadding,
+        worldQuestRangeIndex = 1,
         pinFilters = {},
     })
     settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)
+    settings.worldQuestRangeIndex = ClampInteger(settings.worldQuestRangeIndex, 1, #worldQuestRanges, 1)
     settings.mapSize = ClampInteger(settings.mapSize, minSize, maxSize, defaultSize)
     if type(settings.pinFilters) ~= "table" then settings.pinFilters = {} end
     for _, option in ipairs(filterOptions) do

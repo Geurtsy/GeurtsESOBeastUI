@@ -1,7 +1,8 @@
 local sampleDistance = 1000 -- World coordinates are in centimeters.
 local guideHeight = 200
 local allowedPlayerOffset = 800
-local maxRenderDistance = 80 -- Render-space coordinates are in meters.
+local renderDepth = 80 -- GUI render distance, independent of the distance to an objective.
+local maxWorldCoordinate = 2147483647 -- The position conversion takes signed world-coordinate integers.
 local canProject = GetUnitRawWorldPosition and GetNormalizedWorldPosition and WorldPositionToGuiRender3DPosition
 
 GeurtsESOBeastWorldGuide = {}
@@ -46,33 +47,56 @@ function worldGuide.CreateProjector(playerX, playerY)
     return function(target, maxDistance)
         if not target or not IsFinite(target.x) or not IsFinite(target.y) then return end
         local offsetX, offsetZ = WorldOffset(target.x, target.y)
-        local distance = math.sqrt(offsetX^2 + offsetZ^2) / 100
-        if not IsFinite(distance) or (maxDistance and distance > maxDistance) then return end
-
         -- Map pins provide a horizontal position without altitude.
-        local x, y, z = WorldPositionToGuiRender3DPosition(
-            Round(worldX + offsetX), Round(worldY + guideHeight), Round(worldZ + offsetZ))
+        local targetX, targetY, targetZ = worldX + offsetX, worldY + guideHeight, worldZ + offsetZ
+        if not IsFinite(targetX) or not IsFinite(targetZ) or math.abs(targetX) > maxWorldCoordinate
+            or math.abs(targetY) > maxWorldCoordinate or math.abs(targetZ) > maxWorldCoordinate then return end
+
+        targetX, targetY, targetZ = Round(targetX), Round(targetY), Round(targetZ)
+        local distance = math.sqrt((targetX - worldX)^2 + (targetZ - worldZ)^2) / 100
+        if maxDistance and distance > maxDistance then return end
+        local x, y, z = WorldPositionToGuiRender3DPosition(targetX, targetY, targetZ)
         if IsFinite(x) and IsFinite(y) and IsFinite(z) then
             return {x = x, y = y, z = z, distance = distance}
         end
     end
 end
 
-local function LimitRenderDistance(guide, guideName, x, y, z, playerDistance)
-    if not Set3DRenderSpaceToCurrentCamera then return x, y, z, playerDistance end
-    Set3DRenderSpaceToCurrentCamera(guideName)
-    local cameraX, cameraY, cameraZ = guide:Get3DRenderSpaceOrigin()
-    if not IsFinite(cameraX) or not IsFinite(cameraY) or not IsFinite(cameraZ) then
-        return x, y, z, playerDistance
+function worldGuide.CreateCameraReader(parent, name)
+    if not canProject or not GUI_RENDER_3D_SPACE_SYSTEM_WORLD then return end
+
+    local measurement
+    if Set3DRenderSpaceToCurrentCamera then
+        measurement = WINDOW_MANAGER:CreateControl(name, parent, CT_CONTROL)
+        measurement:SetHidden(true)
+        measurement:Create3DRenderSpace()
+        measurement:Set3DRenderSpaceSystem(GUI_RENDER_3D_SPACE_SYSTEM_WORLD)
     end
 
-    local dx, dy, dz = x - cameraX, y - cameraY, z - cameraZ
-    local distance = math.sqrt(dx^2 + dy^2 + dz^2)
-    if distance <= maxRenderDistance then return x, y, z, distance end
+    return function()
+        local heading = GetPlayerCameraHeading()
+        if not IsFinite(heading) then return end
 
-    -- Bringing the guide closer along the camera ray preserves its screen bearing.
-    local fraction = maxRenderDistance / distance
-    return cameraX + dx * fraction, cameraY + dy * fraction, cameraZ + dz * fraction, maxRenderDistance
+        local camera = {heading = heading}
+        if measurement then
+            Set3DRenderSpaceToCurrentCamera(name)
+            local x, y, z = measurement:Get3DRenderSpaceOrigin()
+            if IsFinite(x) and IsFinite(y) and IsFinite(z) then camera.x, camera.y, camera.z = x, y, z end
+        end
+        return camera
+    end
+end
+
+local function GetRenderPosition(point, camera)
+    if not camera.x then return point.x, point.y, point.z, point.distance end
+
+    local dx, dy, dz = point.x - camera.x, point.y - camera.y, point.z - camera.z
+    local distance = math.sqrt(dx^2 + dy^2 + dz^2)
+    if distance <= renderDepth then return point.x, point.y, point.z, distance end
+
+    -- Put a distant icon on the same camera ray, inside the GUI's renderable range.
+    local fraction = renderDepth / distance
+    return camera.x + dx * fraction, camera.y + dy * fraction, camera.z + dz * fraction, renderDepth
 end
 
 function worldGuide.Create(parent, guideName, icon, color)
@@ -88,9 +112,9 @@ function worldGuide.Create(parent, guideName, icon, color)
     guide:Set3DRenderSpaceUsesDepthBuffer(false)
 
     local visible, currentIcon = false, icon
-    return function(point, markerIcon)
-        local heading = point and GetPlayerCameraHeading()
-        if not IsFinite(heading) then
+    local lastX, lastY, lastZ, lastSize, lastHeading
+    return function(point, markerIcon, camera)
+        if not point or not camera then
             if visible then guide:SetHidden(true) end
             visible = false
             return
@@ -101,11 +125,20 @@ function worldGuide.Create(parent, guideName, icon, color)
             guide:SetTexture(markerIcon)
             currentIcon = markerIcon
         end
-        local x, y, z, distance = LimitRenderDistance(guide, guideName, point.x, point.y, point.z, point.distance)
-        local size = math.max(0.35, math.min(maxRenderDistance, distance) * 0.032)
-        guide:Set3DLocalDimensions(size, size)
-        guide:Set3DRenderSpaceOrigin(x, y, z)
-        guide:Set3DRenderSpaceOrientation(0, heading, 0)
+        local x, y, z, distance = GetRenderPosition(point, camera)
+        local size = math.max(0.35, math.min(renderDepth, distance) * 0.032)
+        if x ~= lastX or y ~= lastY or z ~= lastZ then
+            guide:Set3DRenderSpaceOrigin(x, y, z)
+            lastX, lastY, lastZ = x, y, z
+        end
+        if size ~= lastSize then
+            guide:Set3DLocalDimensions(size, size)
+            lastSize = size
+        end
+        if camera.heading ~= lastHeading then
+            guide:Set3DRenderSpaceOrientation(0, camera.heading, 0)
+            lastHeading = camera.heading
+        end
         if not visible then guide:SetHidden(false) end
         visible = true
     end
