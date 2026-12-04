@@ -27,10 +27,13 @@ function questOffers.Read(mapId)
 
     local questMapSettings = QuestMap and QuestMap.settings
     local hidden = questMapSettings and questMapSettings.hiddenQuests
+    -- Quest Map also tracks completion and active aliases that a single native ID can miss.
+    local completed, started = library.completed_quests, library.started_quests
     local available, positions = {}, {}
     for _, row in ipairs(cachedRows) do
         local id = row[index.quest_id]
         if type(id) == "number" and id > 0 and not (hidden and hidden[id])
+            and not (completed and completed[id]) and not (started and started[id])
             and not HasQuest(id) and not HasCompletedQuest(id) then
             local name = GetQuestName(id)
             local x, y = row[index.local_x], row[index.local_y]
