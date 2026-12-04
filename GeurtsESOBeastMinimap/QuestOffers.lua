@@ -1,0 +1,54 @@
+GeurtsESOBeastQuestOffers = {}
+local questOffers = GeurtsESOBeastQuestOffers
+local cachedMap, cachedRows
+
+local function IsMapCoordinate(value)
+    return type(value) == "number" and value >= 0 and value <= 1
+end
+
+function questOffers.Invalidate()
+    cachedMap, cachedRows = nil, nil
+end
+
+function questOffers.Read(mapId)
+    local library = LibQuestData
+    local index = library and library.quest_map_pin_index
+    if not index or not library.get_quest_list then return {} end
+
+    if not cachedRows or cachedMap ~= mapId then
+        -- Quest Map keys its quest-giver data by the first tile's path relative to /maps/.
+        local tile = GetMapTileTextureForMapId(mapId, 1)
+        if not tile or tile == "" then return {} end
+        local texture = tile:lower():gsub("^.*/maps/", ""):gsub("%.dds$", "")
+        local success, rows = pcall(library.get_quest_list, library, texture)
+        if not success or type(rows) ~= "table" then return {} end
+        cachedMap, cachedRows = mapId, rows
+    end
+
+    local questMapSettings = QuestMap and QuestMap.settings
+    local hidden = questMapSettings and questMapSettings.hiddenQuests
+    local available, positions = {}, {}
+    for _, row in ipairs(cachedRows) do
+        local id = row[index.quest_id]
+        if type(id) == "number" and id > 0 and not (hidden and hidden[id])
+            and not HasQuest(id) and not HasCompletedQuest(id) then
+            local name = GetQuestName(id)
+            local x, y = row[index.local_x], row[index.local_y]
+            local globalX, globalY = row[index.global_x], row[index.global_y]
+            if IsMapCoordinate(globalX) and IsMapCoordinate(globalY) and LibGPS3 and LibGPS3.GlobalToLocal then
+                local mapX, mapY = LibGPS3:GlobalToLocal(globalX, globalY)
+                if mapX ~= nil and mapY ~= nil then x, y = mapX, mapY end
+            end
+            if name and name ~= "" and IsMapCoordinate(x) and IsMapCoordinate(y) then
+                local key = string.format("%d:%.5f:%.5f", id, x, y)
+                if not positions[key] then
+                    positions[key] = true
+                    available[#available + 1] = {
+                        id = id, name = name, x = x, y = y, category = "questAvailable", exact = true,
+                    }
+                end
+            end
+        end
+    end
+    return available
+end

@@ -1,5 +1,6 @@
 local addonName = "GeurtsESOBeastMinimap"
 local questMarkersStyle = GeurtsESOBeastQuestMarkers
+local questOffers = GeurtsESOBeastQuestOffers
 local worldGuide = GeurtsESOBeastWorldGuide
 local frame = GeurtsESOBeastMinimapFrame
 local clickSound = SOUNDS.GAMEPAD_MENU_FORWARD or SOUNDS.DEFAULT_CLICK or "Click"
@@ -35,6 +36,7 @@ local filterOptions = {
     {"quest", "Tracked quests"},
     {"questTurnIn", "Untracked turn-ins", false},
     {"questInProgress", "Untracked objectives", false},
+    {"questAvailable", "Available quests"},
     {"waypoint", "Player waypoint"},
     {"wayshrine", "Wayshrines"},
     {"dungeon", "Dungeons & delves"},
@@ -448,6 +450,7 @@ end
 local function MakeQuestMarker()
     local marker = MapPin(questPinSize, questPinSize, {1, 1, 1, 1}, 14)
     BindTooltip(marker, function(control)
+        if control.questOfferName then return control.questOfferName, "Available quest" end
         if not control.questIndex or not IsValidQuestIndex(control.questIndex) then return end
         local name, _, step, _, override = GetJournalQuestInfo(control.questIndex)
         return name, override and override ~= "" and override or step
@@ -769,7 +772,9 @@ end
 
 local function ReadData()
     local previousByIndex = {}
-    for _, quest in ipairs(questData or {}) do previousByIndex[quest.index] = quest end
+    for _, quest in ipairs(questData or {}) do
+        if quest.index then previousByIndex[quest.index] = quest end
+    end
     local ping = ZO_WorldMap_GetQuestPingData and ZO_WorldMap_GetQuestPingData()
     questData, poiData, focus = {}, {}, nil
     local includeWorldQuests = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
@@ -800,6 +805,11 @@ local function ReadData()
                     end
                 end
             end
+        end
+    end
+    if settings.pinFilters.questAvailable then
+        for _, offer in ipairs(questOffers.Read(map.id)) do
+            questData[#questData + 1] = offer
         end
     end
     if map.zone and map.zone > 0 then
@@ -986,7 +996,7 @@ local function RenderNavigation(px, py, project)
 
     local count = 0
     for _, quest in ipairs(questData or {}) do
-        if quest.index == focus then target = quest end
+        if quest.index and quest.index == focus then target = quest end
         local x, y
         if quest.x and quest.y then x, y = Project(quest.x, quest.y, px, py) end
         local withinView = not IsAtEdge(x, y)
@@ -994,8 +1004,8 @@ local function RenderNavigation(px, py, project)
             count = count + 1
             local marker = questMarkers[count] or MakeQuestMarker()
             questMarkers[count] = marker
-            if marker.questIndex ~= quest.index then ClearOwnedTooltip(marker) end
-            marker.questIndex = quest.index
+            if marker.questIndex ~= quest.index or marker.questId ~= quest.id then ClearOwnedTooltip(marker) end
+            marker.questIndex, marker.questId, marker.questOfferName = quest.index, quest.id, quest.name
             local icon = questMarkersStyle.Icon(quest.category)
             if marker.icon ~= icon then
                 marker.icon = icon
@@ -1106,10 +1116,10 @@ local function RenderWorldQuestGuides(project, focusedPoint, replaceNative)
         HideExtraWorldGuides(1)
         return
     end
+    local count = 0
     if not replaceNative then
         questWorldGuides[1](focusedPoint)
-        HideExtraWorldGuides(2)
-        return
+        if focusedPoint then count = 1 end
     end
 
     local candidates = {}
@@ -1117,19 +1127,22 @@ local function RenderWorldQuestGuides(project, focusedPoint, replaceNative)
         local position = quest.position
         local symbolic = position and QUEST_PIN_STATE_IS_SYMBOLIC_POSITION
             and position.symbolicState == QUEST_PIN_STATE_IS_SYMBOLIC_POSITION
-        if quest.exact and not symbolic then
+        local isOffer = quest.category == "questAvailable"
+        local show = isOffer and settings.pinFilters.questAvailable or (not isOffer and replaceNative)
+        if show and quest.exact and not symbolic then
             local point = project(quest, worldPinRange)
             if point then candidates[#candidates + 1] = {quest = quest, point = point} end
         end
     end
     table.sort(candidates, function(a, b)
-        local aFocused, bFocused = a.quest.index == focus, b.quest.index == focus
+        local aFocused = focus ~= nil and a.quest.index == focus
+        local bFocused = focus ~= nil and b.quest.index == focus
         if aFocused ~= bFocused then return aFocused end
         if a.point.distance ~= b.point.distance then return a.point.distance < b.point.distance end
-        return a.quest.index < b.quest.index
+        return a.quest.id < b.quest.id
     end)
 
-    local count, locations = 0, {}
+    local locations = {}
     for _, candidate in ipairs(candidates) do
         local quest = candidate.quest
         local location = string.format("%.4f:%.4f", quest.x, quest.y)
@@ -1199,7 +1212,14 @@ local function OnLoad(_, name)
     CreateUI()
     playerActive = IsPlayerActivated()
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_MAP_PING, OnMapPing)
+    local function RefreshQuestOffers()
+        questOffers.Invalidate()
+        dataAt = 0
+    end
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADDED, RefreshQuestOffers)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, RefreshQuestOffers)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
+        questOffers.Invalidate()
         playerActive, jumpPending = true, false
         ResetWorldGuides()
     end)

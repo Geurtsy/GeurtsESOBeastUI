@@ -18,6 +18,8 @@ for _, style in pairs(styles) do
     style.worldIcon = assetRoot .. "QuestWorld" .. style.texture .. ".dds"
     style.routeIcon = assetRoot .. "QuestDoor" .. style.texture .. ".dds"
 end
+styles.questAvailable = {icon = assetRoot .. "QuestAvailable.dds"}
+
 local endingPinTypes = {}
 local compassDrawLevels = {}
 local scheduled = false
@@ -35,7 +37,7 @@ end
 
 function markers.WorldIcon(category, isBreadcrumb)
     local style = styles[category]
-    return isBreadcrumb and style.routeIcon or style.worldIcon
+    return (isBreadcrumb and style.routeIcon or style.worldIcon) or style.icon
 end
 
 function markers.Color(category)
