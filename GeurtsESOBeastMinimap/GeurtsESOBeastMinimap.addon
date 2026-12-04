@@ -1,0 +1,13 @@
+## Title: ! Geurts ESOBeast Minimap
+## Description: Standalone minimap with pin filters, tooltips, adjustable zoom and pin size, and quest and waypoint indicators.
+## Author: Geurts
+## APIVersion: 101051 101052
+## Version: 1.5.14
+## AddOnVersion: 164
+## OptionalDependsOn: GeurtsWoodlandHUD
+## SavedVariables: GeurtsESOBeastMinimapSavedVariables
+
+QuestMarkers.lua
+QuestWorldGuide.lua
+MinimapFrame.lua
+GeurtsESOBeastMinimap.lua

@@ -2,7 +2,8 @@ GeurtsWoodlandQuestTracker = {}
 local tracker = GeurtsWoodlandQuestTracker
 local NAME = "GeurtsWoodlandHUDQuestTracker"
 local ABANDON_DIALOG = NAME .. "Abandon"
-local DEFAULT_WIDTH, MIN_WIDTH, INSET = 340, 280, 13
+local DEFAULT_WIDTH, MIN_WIDTH, INSET = 340, 280, 20
+local CORNER_RADIUS, CORNER_INSET = 12, 9
 local ROW_HEIGHT, DEFAULT_PAGE_SIZE, ROW_BUTTON_GAP = 82, 3, 8
 local FOOTER_BUTTON_HEIGHT, FOOTER_GAP, NAV_HEIGHT = 23, 4, 22
 local FOOTER_HEIGHT = 2 * FOOTER_BUTTON_HEIGHT + FOOTER_GAP
@@ -68,26 +69,34 @@ local function ReadObjective(quest)
     return quest.step or ""
 end
 
+local function KeepOnCompass(quest)
+    return quest.focused or quest.tracked
+end
+
 local function HideByDefault(quest, global)
-    return global and not quest.ending and not quest.focused
+    return global and not quest.ending and not KeepOnCompass(quest)
 end
 
 function tracker:ShouldHide(quest, global)
+    if KeepOnCompass(quest) then return false end
     local choice = self.overrides[tostring(quest.id)]
     if choice then return choice == HIDE end
     return HideByDefault(quest, global)
 end
 
 function tracker:ToggleQuestPins(quest)
-    if not FindQuest(quest.id) then return end
+    local index = FindQuest(quest.id)
+    if not index then return end
+    local level = GetTrackingLevel(TRACK_TYPE_QUEST, index)
+    if level == TRACKING_LEVEL_TRACKED or level == TRACKING_LEVEL_ASSISTED then return end
     local global = self.settings.hideUnfinishedQuests
     local hide = not self:ShouldHide(quest, global)
     self.overrides[tostring(quest.id)] = hide and HIDE or (HideByDefault(quest, global) and SHOW or nil)
     self:Refresh()
 end
 
-function tracker:SyncAcceptedPins(quests, enabled, global)
-    local applied = {}
+function tracker:SyncAcceptedPins(quests, enabled, global, rebuildVisible)
+    local applied, restored = {}, false
     for _, quest in ipairs(quests) do
         local previouslyHidden = self.hiddenQuests[quest.id]
         if enabled and self:ShouldHide(quest, global) then
@@ -97,13 +106,37 @@ function tracker:SyncAcceptedPins(quests, enabled, global)
                 if COMPASS and COMPASS.RemoveAreaPinsByQuest then COMPASS:RemoveAreaPinsByQuest(quest.index) end
             end
             applied[quest.id] = quest.index
-        elseif previouslyHidden then
+        elseif previouslyHidden or rebuildVisible then
             RemoveMapQuestPins(quest.index)
             AddMapQuestPins(quest.index, GetTrackingLevel(TRACK_TYPE_QUEST, quest.index))
+            restored = true
         end
     end
     self.hiddenQuests = applied
     self.rebuiltAll, self.rebuiltQuest = false, {}
+    if restored and COMPASS and COMPASS.PerformFullAreaQuestUpdate then
+        local refreshing = COMPASS.refreshingJournalIndex
+        COMPASS.refreshingJournalIndex = true
+        COMPASS:PerformFullAreaQuestUpdate()
+        COMPASS.refreshingJournalIndex = refreshing
+    end
+end
+
+function tracker:SyncCompassQuestMode(manage)
+    local mode = tonumber(GetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS))
+    local preferred = self.settings.originalCompassQuestMode
+    if manage and mode ~= COMPASS_ACTIVE_QUESTS_CHOICE_ON then
+        if preferred == nil then self.settings.originalCompassQuestMode = mode end
+        SetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS, tostring(COMPASS_ACTIVE_QUESTS_CHOICE_ON))
+        return true
+    elseif not manage and preferred ~= nil then
+        self.settings.originalCompassQuestMode = nil
+        if mode == COMPASS_ACTIVE_QUESTS_CHOICE_ON then
+            SetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS, tostring(preferred))
+            return true
+        end
+    end
+    return false
 end
 
 function tracker:SyncCompassOffers(hide)
@@ -309,13 +342,6 @@ function tracker:CreateResizeGrip(point, horizontal, vertical)
     style.Anchor(grip, point, self.panel, 0, 0)
     grip:SetMouseEnabled(true)
     grip:SetHidden(true)
-    local color = style.colors.gold
-    for _, stroke in ipairs({style.Backdrop(grip, 9, 2, 0, 0, color, color),
-            style.Backdrop(grip, 2, 9, 0, 0, color, color)}) do
-        style.Anchor(stroke, point, grip, -2 * horizontal, -2 * vertical)
-        stroke:SetDrawLayer(DL_OVERLAY)
-        stroke:SetMouseEnabled(false)
-    end
     local cursor = horizontal == vertical and MOUSE_CURSOR_RESIZE_NWSE or MOUSE_CURSOR_RESIZE_NESW
     grip:SetHandler("OnMouseEnter", function() WINDOW_MANAGER:SetMouseCursor(cursor) end)
     grip:SetHandler("OnMouseExit", function() WINDOW_MANAGER:SetMouseCursor(MOUSE_CURSOR_DO_NOT_CARE) end)
@@ -465,7 +491,7 @@ function tracker:CreateRow(index)
         {rounded = true, stretch = true, border = colors.red})
     abandonLabel:SetText("Abandon")
     BindTooltip(row.track, "Focus this quest or clear its native tracking. ESO focuses one quest at a time.")
-    BindTooltip(row.pins, "Hide or restore this quest's native compass marker. Show also exempts it from the unfinished-quest filter.")
+    BindTooltip(row.pins, "Hide or restore an untracked quest's compass marker. Tracked objectives stay visible.")
     BindTooltip(row.detailsButton, "Open this quest in the journal.")
     BindTooltip(row.abandon, "Open a confirmation before abandoning this quest.")
     row.divider = style.Backdrop(row.control, width, 1, 0, ROW_HEIGHT - 6, colors.border, colors.border)
@@ -525,7 +551,9 @@ function tracker:Render(quests, visible, global)
             row.title:SetText(quest.name)
             row.objective:SetText(ReadObjective(quest))
             row.trackLabel:SetText(quest.tracked and "Untrack" or "Track")
-            row.pinsLabel:SetText(self:ShouldHide(quest, global) and "Show" or "Hide")
+            local keepOnCompass = KeepOnCompass(quest)
+            row.pinsLabel:SetText(keepOnCompass and "Shown" or (self:ShouldHide(quest, global) and "Show" or "Hide"))
+            row.pins:SetEnabled(not keepOnCompass)
             row.track:SetEnabled(quest.tracked or CanTrack(TRACK_TYPE_QUEST, quest.index))
             row.abandon:SetEnabled(CanAbandonJournalQuest(quest.index))
         end
@@ -569,6 +597,8 @@ function tracker:Refresh()
     self.filterWorldMap = self.hasCharacter and global
     self.mapHiddenQuests = {}
     local colorMarkers = self.hasCharacter and self.settings.enabled
+    local modeChanged = self.hasCharacter and self:SyncCompassQuestMode(colorMarkers)
+    local rebuildVisible = colorMarkers and (modeChanged or not self.markerQuests)
     if self.markerQuests and not colorMarkers and self.hasCharacter and SetPinTint then
         C_MAP_HANDLERS:RefreshAllQuestPins()
         self.rebuiltAll = true
@@ -578,7 +608,7 @@ function tracker:Refresh()
         local byCharacter = self.settings.questMarkerOverrides
         byCharacter[self.character] = byCharacter[self.character] or {}
         self.overrides = byCharacter[self.character]
-        self:SyncAcceptedPins(quests, enabled, global)
+        self:SyncAcceptedPins(quests, enabled, global, rebuildVisible)
         self:SyncCompassOffers(global)
         for _, quest in ipairs(quests) do
             if self.markerQuests then self.markerQuests[quest.index] = quest end
@@ -628,6 +658,13 @@ function tracker:RegisterEvents()
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_QUEST_REMOVED, function(_, _, _, _, _, _, id)
         if id then self.overrides[tostring(id)] = nil end
         self:QueueRefresh()
+    end)
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INTERFACE_SETTING_CHANGED, function(_, settingType, settingId)
+        if self.hasCharacter and self.settings.enabled and settingType == SETTING_TYPE_UI
+            and settingId == UI_SETTING_COMPASS_ACTIVE_QUESTS
+            and tonumber(GetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS)) ~= COMPASS_ACTIVE_QUESTS_CHOICE_ON then
+            self:QueueRefresh()
+        end
     end)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerAssistStateChanged", function() self:QueueRefresh() end)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerTrackingStateChanged", function() self:QueueRefresh() end)
@@ -687,7 +724,7 @@ function tracker:Initialize(parent, settings, style)
     local background = style.Backdrop(panel, DEFAULT_WIDTH, 72, 0, 0, style.colors.panel, style.colors.border)
     background:ClearAnchors()
     background:SetAnchorFill(panel)
-    style.RoundPanel(background)
+    style.RoundPanel(background, CORNER_RADIUS, CORNER_INSET)
 
     panel:SetHandler("OnMouseDown", function(control, button)
         if self.settings.unlockQuestTracker and not self.resizeDrag and button == MOUSE_BUTTON_INDEX_LEFT then

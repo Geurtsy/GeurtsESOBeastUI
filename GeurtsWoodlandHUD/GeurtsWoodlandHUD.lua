@@ -1,5 +1,6 @@
 local ADDON = "GeurtsWoodlandHUD"
 local DISPLAY_NAME = "Geurts ESO Beast UI"
+local HUD_CLICK_SOUND = SOUNDS.GAMEPAD_MENU_FORWARD or SOUNDS.DEFAULT_CLICK or "Click"
 local questTracker = GeurtsWoodlandQuestTracker
 local ATTRIBUTE_TEXTURE = "/GeurtsWoodlandHUD/AttributeBars.dds"
 local PLAYER = "player"
@@ -768,6 +769,7 @@ end
 local function CreateHudButton(parent, width, height, x, y, onClick, style)
     local button = Control(parent, CT_BUTTON, width, height, x, y)
     button:SetMouseEnabled(true)
+    button:SetClickSound(HUD_CLICK_SOUND)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
     local backdrop = Backdrop(button, width, height, 0, 0, COLORS.panel, style and style.border or COLORS.border)
     if style and style.rounded then
@@ -2534,28 +2536,57 @@ function groupActions.Activate(action)
     })
 end
 
+function groupActions.TravelTarget(tag, ownTag)
+    if not tag or tag == "" or not ownTag or ownTag == "" or tag == ownTag
+        or not IsUnitOnline(tag) or not CanJumpToGroupMember(tag) then return end
+    local account = GetUnitDisplayName(tag)
+    if account and account ~= "" then return account end
+    local name = GetUnitName(tag)
+    if name and name ~= "" then return name end
+end
+
 function groupActions.Create(details)
     local action = {}
     action.button, action.label = CreateHudButton(details, 84, 18, 116, 14, function()
         groupActions.Activate(action)
     end)
     action.button:SetHidden(true)
+
+    local travelLabel
+    action.travelButton, travelLabel = CreateHudButton(details, 58, 18, 142, 14, function()
+        local target = groupActions.TravelTarget(action.tag, GetLocalPlayerGroupUnitTag())
+        if target and target == action.travelTarget then JumpToGroupMember(target) end
+    end)
+    travelLabel:SetText("Travel")
+    action.travelButton.tooltip = "Travel to Player"
+    AttachHudTooltip({ frame = action.travelButton, tooltipSetting = "showGroup" })
+    action.travelButton:SetHidden(true)
     return action
 end
 
-function groupActions.Update(row, tag, mode)
+function groupActions.Update(row, tag, mode, ownTag)
     local action = row.action
     if mode and mode ~= "Leave Group" then
         action.character = GetRawUnitName(tag) or ""
         action.account = GetUnitDisplayName(tag) or ""
         if action.character == "" and action.account == "" then mode = nil end
     end
+    local travelTarget = groupActions.TravelTarget(tag, ownTag)
     action.tag = tag
-    if action.mode == mode then return end
+    if action.mode == mode and action.travelTarget == travelTarget then return end
     action.mode = mode
+    action.travelTarget = travelTarget
     action.button:SetHidden(not mode)
     action.label:SetText(mode or "")
-    SetLayoutWidth(row.roleName, mode and 112 or 200)
+    action.travelButton:SetHidden(not travelTarget)
+
+    local roleWidth = mode and 112 or 200
+    if travelTarget then
+        local travelX = mode and 54 or 142
+        AnchorControl(action.travelButton, TOPLEFT, row.details, travelX, 14)
+        roleWidth = travelX - 4
+    end
+    SetLayoutWidth(row.roleName, roleWidth)
 end
 
 function groupLayout.ShieldSpace()
@@ -2563,7 +2594,8 @@ function groupLayout.ShieldSpace()
 end
 
 function groupLayout.CardHeight(action)
-    return GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + ((settings.showGroupRoles or action and action.mode) and 16 or 0)
+    local showRoleRow = settings.showGroupRoles or action and (action.mode or action.travelTarget)
+    return GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + (showRoleRow and 16 or 0)
 end
 
 function groupLayout.FramePadding()
@@ -3037,7 +3069,7 @@ local function UpdateGroup(now, refreshBuffs)
         end
         local tag = GetGroupUnitTagByIndex(index)
         row.control:SetHidden(not tag)
-        groupActions.Update(row, tag, tag and (tag == ownTag and "Leave Group" or removalMode))
+        groupActions.Update(row, tag, tag and (tag == ownTag and "Leave Group" or removalMode), ownTag)
         local lowHealth = false
         if tag then
             local unit = tag == ownTag and PLAYER or tag
@@ -3573,6 +3605,9 @@ function playerLayout:RegisterSettingsWindow(menu, categories)
                 control = CreateHeading(panel.scroll, option.name, panel:GetWidth() - 60, false)
             else
                 control = LAMCreateControl[option.type](panel, option)
+                if option.type == "button" and control.button then
+                    control.button:SetClickSound(HUD_CLICK_SOUND)
+                end
             end
             if previous then
                 control:SetAnchor(TOPLEFT, previous, BOTTOMLEFT, 0, 12)
@@ -3632,6 +3667,7 @@ function playerLayout:RegisterSettingsWindow(menu, categories)
         for index, category in ipairs(categories) do
             local button = Control(window, CT_BUTTON, sidebarWidth, 32, inset, contentY + (index - 1) * 38)
             button:SetMouseEnabled(true)
+            button:SetClickSound(HUD_CLICK_SOUND)
             button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
             category.highlight = matrix.Solid(button, DL_BACKGROUND, 0.08, 0.24, 0.15, 0.98)
             category.highlight:SetAnchorFill(button)

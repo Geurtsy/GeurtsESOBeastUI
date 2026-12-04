@@ -1,0 +1,1145 @@
+local addonName = "GeurtsESOBeastMinimap"
+local questMarkersStyle = GeurtsESOBeastQuestMarkers
+local worldGuide = GeurtsESOBeastWorldGuide
+local frame = GeurtsESOBeastMinimapFrame
+local clickSound = SOUNDS.GAMEPAD_MENU_FORWARD or SOUNDS.DEFAULT_CLICK or "Click"
+local closeSound = SOUNDS.GAMEPAD_MENU_BACK or SOUNDS.DEFAULT_CLICK or "Click"
+local sliderUpSound = SOUNDS.CHAMPION_SPINNER_UP or clickSound
+local sliderDownSound = SOUNDS.CHAMPION_SPINNER_DOWN or clickSound
+local sliderSoundInterval = 80
+local defaultSize, minSize, maxSize = 288, 216, 640
+local defaultPadding, minPadding, maxPadding = 14, 8, 32
+local size, padding = defaultSize, defaultPadding
+local layoutDragUpdate = addonName .. "LayoutDrag"
+local updateMs, dataMs = 70, 650
+local sliderColumnWidth, defaultSliderStep, maxSliderStep = 34, 8, 16
+local minPinSizeStep = -10
+local maxZoomMultiplier = 2
+local sliderRailWidth = 2 * sliderColumnWidth
+local cornerInset, panelRadius, mapRadius = 8, 10, 10
+local mapButtonWidth, filterButtonWidth, buttonGap = 51, 88, 5
+local questPinSize = 27
+local waypointPinSize = 29
+local playerPinSize = 28
+local edgeScaleOptions = {1, 0.75, 0.55}
+local colors = {
+    panel = {0.025, 0.052, 0.039, 0.97}, border = {0.17, 0.40, 0.28, 1},
+    mint = {0.29, 1, 0.61, 1}, corner = {0.44, 0.96, 0.60, 0.90}, text = {0.87, 1, 0.92, 1},
+    muted = {0.58, 0.77, 0.65, 1}, cyan = {0.18, 0.93, 0.98, 1},
+    blue = {0.34, 0.65, 1, 1}, tile = {0.61, 0.70, 0.61, 1},
+    background = {0.047, 0.084, 0.070, 1},
+}
+local filterOptions = {
+    {"player", "Player arrow"},
+    {"quest", "Tracked quests"},
+    {"questTurnIn", "Untracked turn-ins", false},
+    {"questInProgress", "Untracked objectives", false},
+    {"waypoint", "Player waypoint"},
+    {"wayshrine", "Wayshrines"},
+    {"dungeon", "Dungeons & delves"},
+    {"house", "Homes"},
+    {"landmark", "Other landmarks"},
+}
+local poiFilters = {
+    [POI_TYPE_WAYSHRINE] = "wayshrine",
+    [POI_TYPE_GROUP_DUNGEON] = "dungeon",
+    [POI_TYPE_PUBLIC_DUNGEON] = "dungeon",
+    [POI_TYPE_HOUSE] = "house",
+}
+local waypointIcon = "GeurtsESOBeastMinimap/WaypointSquare.dds"
+local playerIcon = "GeurtsESOBeastMinimap/PlayerChevron.dds"
+local poiFrame = "GeurtsESOBeastMinimap/POIFrame.dds"
+local wm = WINDOW_MANAGER
+local root, viewport, locationLabel, zoneLabel, objectiveLabel, mapButton, player, waypointMarker
+local updateQuestWorldGuide, updateWaypointWorldGuide
+local panelWidth, contentInset, headerTextWidth
+local headerHeight, footerHeight = 44, 49
+local mapTitle, mapZone = "", ""
+local sliderControls = {}
+local layoutDrag, anchorOptions, applyLayout
+local tiles, pois, questMarkers, dots = {}, {}, {}, {}
+local map, focus, waypoint, questData, poiData
+local settings
+local pinScale, edge
+local dataAt, syncAt, pauseUntil = 0, 0, 0
+local markerCount, dotCount = 0, 0
+local playerActive = false
+
+local function Texture(parent, width, height, color, level, path)
+    local control = wm:CreateControl(nil, parent, CT_TEXTURE)
+    control:SetDimensions(width, height)
+    if path then control:SetTexture(path) end
+    control:SetColor(unpack(color))
+    control:SetDrawLayer(DL_CONTROLS)
+    control:SetDrawLevel(level)
+    control:SetMouseEnabled(false)
+    return control
+end
+
+local function ResizePin(pin, scale)
+    scale = scale or pinScale
+    if pin.renderedScale == scale then return end
+    pin.renderedScale = scale
+    pin:SetDimensions(pin.baseWidth * scale, pin.baseHeight * scale)
+    if pin.glyph then pin.glyph:SetDimensions(15 * scale, 15 * scale) end
+end
+
+local function MapPin(width, height, color, level, path)
+    local pin = Texture(viewport, width * pinScale, height * pinScale, color, level, path)
+    pin:SetPixelRoundingEnabled(false)
+    pin.baseWidth, pin.baseHeight = width, height
+    pin.renderedScale = pinScale
+    return pin
+end
+
+local function Solid(parent, width, height, color, level)
+    local control = wm:CreateControl(nil, parent, CT_BACKDROP)
+    control:SetDimensions(width, height)
+    control:SetCenterColor(unpack(color))
+    control:SetEdgeColor(0, 0, 0, 0)
+    control:SetDrawLayer(DL_CONTROLS)
+    control:SetDrawLevel(level)
+    control:SetMouseEnabled(false)
+    return control
+end
+
+local function Position(control, point, parent, relativePoint, x, y)
+    control:ClearAnchors()
+    control:SetAnchor(point, parent, relativePoint, x, y)
+end
+
+local function Label(parent, fontSize, color, level, wrapWidth)
+    local control = wm:CreateControl(nil, parent, CT_LABEL)
+    control:SetFont(string.format("GeurtsESOBeastMinimap/IBMPlexMono-Medium.slug|%d|soft-shadow-thin", fontSize))
+    control:SetColor(unpack(color))
+    control:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+    if wrapWidth then
+        control:SetDimensionConstraints(0, 0, wrapWidth, 0)
+    else
+        control:SetMaxLineCount(1)
+    end
+    control:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    control:SetDrawLayer(DL_CONTROLS)
+    control:SetDrawLevel(level)
+    return control
+end
+
+local function SetHeaderText(title, zone)
+    if title == "" then title = zone end
+    if zone == title then zone = "" end
+    locationLabel:SetText(string.upper(title))
+    zoneLabel:SetText(string.upper(zone))
+    zoneLabel:SetHidden(zone == "")
+
+    local titleWidth, titleHeight = locationLabel:GetTextDimensions()
+    local zoneWidth, zoneHeight = zoneLabel:GetTextDimensions()
+    local separateRows = zone ~= "" and (
+        titleWidth + zoneWidth + 16 > headerTextWidth
+        or locationLabel:GetNumLines() > 1 or zoneLabel:GetNumLines() > 1
+    )
+
+    if separateRows then
+        Position(locationLabel, TOPLEFT, root, TOPLEFT, contentInset, padding)
+        zoneLabel:SetHorizontalAlignment(TEXT_ALIGN_LEFT)
+        Position(zoneLabel, TOPLEFT, root, TOPLEFT, contentInset, padding + 4 + math.ceil(titleHeight))
+        headerHeight = 2 * padding + 4 + math.ceil(titleHeight) + math.ceil(zoneHeight)
+    else
+        local rowHeight = math.max(17, math.ceil(titleHeight), math.ceil(zoneHeight))
+        Position(locationLabel, TOPLEFT, root, TOPLEFT, contentInset, padding + math.floor((rowHeight - titleHeight) / 2))
+        zoneLabel:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
+        Position(zoneLabel, TOPRIGHT, root, TOPRIGHT, -contentInset, padding + math.floor((rowHeight - zoneHeight) / 2))
+        headerHeight = rowHeight + 2 * padding
+    end
+
+    Position(viewport, TOPLEFT, root, TOPLEFT, padding, headerHeight)
+    root:SetHeight(size + headerHeight + footerHeight)
+end
+
+local function FrameCorners(panel)
+    -- Match the three-stroke corner brackets on the Matrix attributes bar.
+    local strokes = {{2.5, 0, 6, 1.5}, {1, 1, 1.5, 1.5}, {0, 2.5, 1.5, 6}}
+    for _, point in ipairs({TOPLEFT, TOPRIGHT, BOTTOMLEFT, BOTTOMRIGHT}) do
+        local horizontal = (point == TOPRIGHT or point == BOTTOMRIGHT) and -1 or 1
+        local vertical = (point == BOTTOMLEFT or point == BOTTOMRIGHT) and -1 or 1
+        for _, stroke in ipairs(strokes) do
+            local x, y, width, height = unpack(stroke)
+            Solid(panel, width, height, colors.corner, 14):SetAnchor(point, panel, point,
+                horizontal * (cornerInset + x), vertical * (cornerInset + y))
+        end
+    end
+end
+
+local function LayoutFooter()
+    local textHeight = math.ceil(objectiveLabel:GetTextHeight())
+    local rowHeight = math.max(21, textHeight)
+    footerHeight = rowHeight + 2 * padding
+    Position(objectiveLabel, BOTTOMLEFT, root, BOTTOMLEFT, contentInset,
+        -padding - math.floor((rowHeight - textHeight) / 2))
+    Position(mapButton, BOTTOMRIGHT, root, BOTTOMRIGHT, -contentInset,
+        -padding - math.floor((rowHeight - 21) / 2))
+    root:SetHeight(size + headerHeight + footerHeight)
+end
+
+local function SetObjectiveText(text)
+    if objectiveLabel:GetText() == text then return end
+    objectiveLabel:SetText(text)
+    LayoutFooter()
+end
+
+local function ClampInteger(value, minimum, maximum, fallback)
+    value = tonumber(value)
+    if not value or value ~= value then return fallback end
+    return math.max(minimum, math.min(maximum, math.floor(value + 0.5)))
+end
+
+local function PositionPanel(savedPosition)
+    if type(savedPosition) ~= "table" then
+        Position(root, TOPRIGHT, GuiRoot, TOPRIGHT, -5, 13)
+    else
+        local left = ClampInteger(savedPosition.x, 0, math.max(0, GuiRoot:GetWidth() - root:GetWidth()), 0)
+        local top = ClampInteger(savedPosition.y, 0, math.max(0, GuiRoot:GetHeight() - root:GetHeight()), 0)
+        Position(root, TOPLEFT, GuiRoot, TOPLEFT, left, top)
+    end
+    if anchorOptions then anchorOptions() end
+end
+
+local function ClearOwnedTooltip(control)
+    if InformationTooltip:GetOwner() == control then ClearTooltip(InformationTooltip) end
+end
+
+local function ShowTooltip(control, title, detail)
+    if not title or title == "" then return end
+    InitializeTooltip(InformationTooltip, control, RIGHT, -8, 0, LEFT)
+    local text = detail and detail ~= "" and (title .. "\n" .. detail) or title
+    SetTooltipText(InformationTooltip, text)
+end
+
+local function BindTooltip(control, getText)
+    control:SetMouseEnabled(true)
+    control:SetHandler("OnMouseEnter", function(owner) ShowTooltip(owner, getText(owner)) end)
+    control:SetHandler("OnMouseExit", ClearOwnedTooltip)
+    control:SetHandler("OnEffectivelyHidden", ClearOwnedTooltip)
+end
+
+local function HudButton(parent, width, height, text, getTooltip, labelAlign)
+    local button = wm:CreateControl(nil, parent, CT_BUTTON)
+    button:SetDimensions(width, height)
+    button:SetMouseEnabled(true)
+    button:SetClickSound(clickSound)
+    button:SetDrawLayer(DL_CONTROLS)
+    button:SetDrawLevel(14)
+    local face = Solid(button, width, height, colors.background, 15)
+    face:SetAnchorFill(button)
+    local label = Label(button, 12, colors.mint, 16)
+    if labelAlign == TEXT_ALIGN_LEFT then
+        label:SetDimensions(width - 28, height)
+        label:SetAnchor(LEFT, button, LEFT, 28, 0)
+    else
+        label:SetAnchorFill(button)
+    end
+    label:SetHorizontalAlignment(labelAlign or TEXT_ALIGN_CENTER)
+    label:SetText(text)
+    button:SetHandler("OnMouseEnter", function()
+        face:SetCenterColor(unpack(colors.border))
+        if getTooltip then ShowTooltip(button, getTooltip()) end
+    end)
+    button:SetHandler("OnMouseExit", function()
+        face:SetCenterColor(unpack(colors.background))
+        ClearOwnedTooltip(button)
+    end)
+    button:SetHandler("OnEffectivelyHidden", function()
+        face:SetCenterColor(unpack(colors.background))
+        ClearOwnedTooltip(button)
+    end)
+    return button, label
+end
+
+local function CreateOptions(mapControl)
+    local panelWidth, rowHeight, inset = 180, 24, 6
+    local paddingRowY = inset + #filterOptions * rowHeight + 6
+    local section = wm:CreateControl(nil, root, CT_CONTROL)
+    section:SetDimensions(panelWidth, paddingRowY + rowHeight + inset)
+    section:SetClampedToScreen(true)
+    frame.CreatePanel(section, 8, colors.panel, colors.border)
+    section:SetHidden(true)
+
+    anchorOptions = function()
+        if section:IsHidden() then return end
+        local roomOnLeft = root:GetLeft() - GuiRoot:GetLeft()
+        if roomOnLeft >= panelWidth + buttonGap then
+            Position(section, BOTTOMRIGHT, root, BOTTOMLEFT, -buttonGap, 0)
+        else
+            Position(section, BOTTOMLEFT, root, BOTTOMRIGHT, buttonGap, 0)
+        end
+    end
+
+    for index, option in ipairs(filterOptions) do
+        local key, title = unpack(option)
+        local row, label = HudButton(section, panelWidth - 2 * inset, rowHeight, title, nil, TEXT_ALIGN_LEFT)
+        row:SetAnchor(TOPLEFT, section, TOPLEFT, inset, inset + (index - 1) * rowHeight)
+
+        local box = wm:CreateControl(nil, row, CT_BACKDROP)
+        box:SetDimensions(13, 13)
+        box:SetAnchor(LEFT, row, LEFT, 8, 0)
+        box:SetCenterColor(unpack(colors.panel))
+        box:SetEdgeColor(unpack(colors.muted))
+        box:SetEdgeTexture("", 8, 2, 2, 0)
+        box:SetDrawLayer(DL_CONTROLS)
+        box:SetDrawLevel(16)
+        local check = Solid(box, 7, 7, colors.mint, 17)
+        check:SetAnchor(CENTER, box, CENTER, 0, 0)
+
+        local function UpdateRow()
+            local enabled = settings.pinFilters[key]
+            check:SetHidden(not enabled)
+            label:SetColor(unpack(enabled and colors.text or colors.muted))
+        end
+        row:SetHandler("OnClicked", function()
+            settings.pinFilters[key] = not settings.pinFilters[key]
+            UpdateRow()
+        end)
+        UpdateRow()
+    end
+
+    local paddingText = Label(section, 12, colors.text, 16)
+    paddingText:SetAnchor(LEFT, section, TOPLEFT, 12, paddingRowY + rowHeight / 2)
+    local function UpdatePaddingText()
+        paddingText:SetText("PADDING  " .. settings.padding)
+    end
+    local function AddPaddingButton(text, delta, offset)
+        local button = HudButton(section, 26, rowHeight, text)
+        button:SetAnchor(TOPRIGHT, section, TOPRIGHT, offset, paddingRowY)
+        button:SetHandler("OnClicked", function()
+            settings.padding = ClampInteger(settings.padding + delta, minPadding, maxPadding, defaultPadding)
+            applyLayout(settings.mapSize)
+            PositionPanel(settings.position)
+            UpdatePaddingText()
+        end)
+    end
+    AddPaddingButton("−", -2, -36)
+    AddPaddingButton("+", 2, -inset)
+    UpdatePaddingText()
+
+    local toggle, label = HudButton(root, filterButtonWidth, 21, "OPTIONS +", function()
+        return "Minimap options", "Adjust padding and choose which pins to show."
+    end)
+    toggle:SetAnchor(RIGHT, mapControl, LEFT, -buttonGap, 0)
+    toggle:SetClickSound("")
+    toggle:SetHandler("OnClicked", function()
+        local opening = section:IsHidden()
+        PlaySound(opening and clickSound or closeSound)
+        section:SetHidden(not opening)
+        anchorOptions()
+        label:SetText(opening and "OPTIONS −" or "OPTIONS +")
+    end)
+    return function()
+        section:SetHidden(true)
+        label:SetText("OPTIONS +")
+    end
+end
+
+local function SliderStep(step, minimum)
+    return math.max(minimum, math.min(maxSliderStep, math.floor(step + 0.5)))
+end
+
+local function SliderMultiplier(step, maximum)
+    return maximum ^ ((defaultSliderStep - step) / defaultSliderStep)
+end
+
+local function FullZoomPinScale()
+    return SliderMultiplier(settings.pinSizeStep, 1.5)
+end
+
+local function RefreshPinScale()
+    pinScale = FullZoomPinScale() * SliderMultiplier(settings.zoomStep, maxZoomMultiplier) / maxZoomMultiplier
+    edge = size / 2 - math.max(10, math.ceil(waypointPinSize * pinScale / 2) + 4)
+    if player then ResizePin(player) end
+    if waypointMarker then ResizePin(waypointMarker) end
+    for _, pin in ipairs(questMarkers) do ResizePin(pin) end
+    for _, pin in ipairs(pois) do ResizePin(pin) end
+end
+
+local function SetZoomStep(step)
+    settings.zoomStep = SliderStep(step, 0)
+    if map then map.tileSize = map.baseTileSize * SliderMultiplier(settings.zoomStep, maxZoomMultiplier) end
+    RefreshPinScale()
+end
+
+local function SetPinSizeStep(step)
+    settings.pinSizeStep = SliderStep(step, minPinSizeStep)
+    RefreshPinScale()
+end
+
+local function CreateSlider(column, caption, setting, minimum, setStep, getTooltip)
+    local width, height = 20, 144
+    local track = Solid(root, 2, height, colors.border, 14)
+    track:SetAnchor(LEFT, viewport, RIGHT, (column - 0.5) * sliderColumnWidth - 1, 0)
+
+    local slider = wm:CreateControl(nil, root, CT_SLIDER)
+    slider:SetDimensions(width, height)
+    slider:SetAnchor(CENTER, track, CENTER, 0, 0)
+    slider:SetOrientation(ORIENTATION_VERTICAL)
+    slider:SetMinMax(minimum, maxSliderStep)
+    slider:SetValueStep(1)
+    slider:SetThumbFlushWithExtents(true)
+    local thumbPath = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
+    slider:SetThumbTexture(thumbPath, thumbPath, thumbPath, 14, 21, 0, 0, 1, 1)
+    slider:GetThumbTextureControl():SetColor(unpack(colors.mint))
+    slider:SetDrawLayer(DL_CONTROLS)
+    slider:SetDrawLevel(15)
+    sliderControls[#sliderControls + 1] = {track = track, slider = slider}
+    slider:SetValue(settings[setting])
+    local nextSoundAt = 0
+    slider:SetHandler("OnValueChanged", function(control, value)
+        local previousStep = settings[setting]
+        setStep(value)
+        if settings[setting] ~= previousStep then
+            local now = GetFrameTimeMilliseconds()
+            if now >= nextSoundAt then
+                PlaySound(settings[setting] < previousStep and sliderUpSound or sliderDownSound)
+                nextSoundAt = now + sliderSoundInterval
+            end
+        end
+        if InformationTooltip:GetOwner() == control then ShowTooltip(control, getTooltip()) end
+    end)
+    slider:SetHandler("OnMouseWheel", function(control, delta)
+        control:SetValue(SliderStep(settings[setting] - delta, minimum))
+    end)
+    BindTooltip(slider, getTooltip)
+
+    local plus = Label(root, 15, colors.mint, 14)
+    plus:SetDimensions(width, 17)
+    plus:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    plus:SetAnchor(BOTTOM, track, TOP, 0, -2)
+    plus:SetText("+")
+
+    local title = Label(root, 11, colors.text, 14)
+    title:SetDimensions(sliderColumnWidth, 15)
+    title:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    title:SetAnchor(BOTTOM, plus, TOP, 0, -1)
+    title:SetText(caption)
+
+    local minus = Label(root, 15, colors.muted, 14)
+    minus:SetDimensions(width, 17)
+    minus:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    minus:SetAnchor(TOP, track, BOTTOM, 0, 2)
+    minus:SetText("−")
+end
+
+local function OpenMap(questIndex)
+    pauseUntil = GetFrameTimeMilliseconds() + 900
+    if questIndex and IsValidQuestIndex(questIndex) then
+        ZO_WorldMap_ShowQuestOnMap(questIndex)
+        zo_callLater(function()
+            if not ZO_WorldMap_IsWorldMapShowing() then ZO_WorldMap_ShowWorldMap() end
+        end, 300)
+    else
+        ZO_WorldMap_ShowWorldMap()
+    end
+end
+
+local function MakeQuestMarker()
+    local marker = MapPin(questPinSize, questPinSize, {1, 1, 1, 1}, 14)
+    BindTooltip(marker, function(control)
+        if not control.questIndex or not IsValidQuestIndex(control.questIndex) then return end
+        local name, _, step, _, override = GetJournalQuestInfo(control.questIndex)
+        return name, override and override ~= "" and override or step
+    end)
+    marker:SetHandler("OnMouseUp", function(control, button, upInside)
+        if button == MOUSE_BUTTON_INDEX_LEFT and upInside then
+            PlaySound(clickSound)
+            OpenMap(control.questIndex)
+        end
+    end)
+    return marker
+end
+
+applyLayout = function(requestedSize)
+    padding = settings.padding
+    local limit = math.max(1, math.min(maxSize, GuiRoot:GetWidth() - sliderRailWidth - 2 * padding - 10,
+        GuiRoot:GetHeight() - 4 * padding - 64))
+    size = ClampInteger(requestedSize, math.min(minSize, limit), limit, math.min(defaultSize, limit))
+    panelWidth = size + 2 * padding + sliderRailWidth
+    contentInset = padding + 10
+    headerTextWidth = panelWidth - 2 * contentInset
+    local footerTextWidth = headerTextWidth - mapButtonWidth - filterButtonWidth - buttonGap - 8
+
+    root:SetWidth(panelWidth)
+    viewport:SetDimensions(size, size)
+    locationLabel:SetDimensionConstraints(0, 0, math.max(1, headerTextWidth), 0)
+    zoneLabel:SetDimensionConstraints(0, 0, math.max(1, headerTextWidth), 0)
+    objectiveLabel:SetDimensionConstraints(0, 0, math.max(1, footerTextWidth), 0)
+    SetHeaderText(mapTitle, mapZone)
+    LayoutFooter()
+
+    local trackHeight = math.floor(size / 2)
+    for _, controls in ipairs(sliderControls) do
+        controls.track:SetHeight(trackHeight)
+        controls.slider:SetHeight(trackHeight)
+    end
+    if map then
+        map.baseTileSize = size * map.zoom / math.min(map.cols, map.rows)
+    end
+    SetZoomStep(settings.zoomStep)
+end
+
+local function UpdateLayoutDrag()
+    local drag = layoutDrag
+    local mouseX, mouseY = GetUIMousePosition()
+    local dx, dy = (mouseX - drag.mouseX) / drag.scaleX, (mouseY - drag.mouseY) / drag.scaleY
+    if not drag.changed and math.abs(dx) < 2 and math.abs(dy) < 2 then return end
+    drag.changed = true
+    if drag.move then
+        PositionPanel({x = drag.left + dx, y = drag.top + dy})
+        return
+    end
+
+    local resize = math.abs(dx) > math.abs(dy) and dx * drag.horizontal or dy * drag.vertical
+    local availableWidth = drag.horizontal < 0 and drag.right or GuiRoot:GetWidth() - drag.left
+    local availableHeight = drag.vertical < 0 and drag.bottom or GuiRoot:GetHeight() - drag.top
+    local limit = math.max(drag.size, math.min(availableWidth - sliderRailWidth - 2 * padding,
+        availableHeight - headerHeight - footerHeight))
+    applyLayout(math.min(drag.size + resize, limit))
+    PositionPanel({
+        x = drag.horizontal < 0 and drag.right - root:GetWidth() or drag.left,
+        y = drag.vertical < 0 and drag.bottom - root:GetHeight() or drag.top,
+    })
+end
+
+local function FinishLayoutDrag(save)
+    local drag = layoutDrag
+    if not drag then return end
+    if save then UpdateLayoutDrag() end
+    layoutDrag = nil
+    EVENT_MANAGER:UnregisterForUpdate(layoutDragUpdate)
+    EVENT_MANAGER:UnregisterForEvent(layoutDragUpdate, EVENT_GLOBAL_MOUSE_UP)
+    wm:SetMouseCursor(MOUSE_CURSOR_DO_NOT_CARE)
+    if not drag.changed then return end
+    if save then
+        if not drag.move then settings.mapSize = size end
+        settings.position = {x = root:GetLeft() - GuiRoot:GetLeft(), y = root:GetTop() - GuiRoot:GetTop()}
+    else
+        applyLayout(settings.mapSize)
+        PositionPanel(settings.position)
+    end
+end
+
+local function StartLayoutDrag(horizontal, vertical)
+    if layoutDrag then return end
+    local left, top = root:GetLeft() - GuiRoot:GetLeft(), root:GetTop() - GuiRoot:GetTop()
+    local screenLeft, screenTop, screenRight, screenBottom = root:GetScreenRect()
+    local width, height = root:GetWidth(), root:GetHeight()
+    local scaleX, scaleY = (screenRight - screenLeft) / width, (screenBottom - screenTop) / height
+    if scaleX <= 0 or scaleY <= 0 then return end
+    local mouseX, mouseY = GetUIMousePosition()
+    layoutDrag = {
+        move = IsShiftKeyDown(), horizontal = horizontal, vertical = vertical,
+        left = left, top = top, right = left + width, bottom = top + height,
+        scaleX = scaleX, scaleY = scaleY, mouseX = mouseX, mouseY = mouseY, size = size,
+    }
+    EVENT_MANAGER:RegisterForUpdate(layoutDragUpdate, 16, UpdateLayoutDrag)
+    EVENT_MANAGER:RegisterForEvent(layoutDragUpdate, EVENT_GLOBAL_MOUSE_UP, function(_, button)
+        if button == MOUSE_BUTTON_INDEX_LEFT then FinishLayoutDrag(true) end
+    end)
+end
+
+local function CreateLayoutGrips()
+    for _, corner in ipairs({
+        {TOPLEFT, -1, -1}, {TOPRIGHT, 1, -1}, {BOTTOMLEFT, -1, 1}, {BOTTOMRIGHT, 1, 1},
+    }) do
+        local point, horizontal, vertical = unpack(corner)
+        local grip = wm:CreateControl(nil, root, CT_CONTROL)
+        grip:SetDimensions(cornerInset + 10, cornerInset + 10)
+        grip:SetAnchor(point, root, point, 0, 0)
+        grip:SetDrawLayer(DL_OVERLAY)
+        grip:SetMouseEnabled(true)
+        grip:SetHandler("OnMouseEnter", function()
+            if layoutDrag then return end
+            wm:SetMouseCursor(horizontal == vertical and MOUSE_CURSOR_RESIZE_NWSE or MOUSE_CURSOR_RESIZE_NESW)
+            ShowTooltip(grip, "Minimap layout", "Drag to resize. Hold Shift and drag to move.")
+        end)
+        grip:SetHandler("OnMouseExit", function()
+            if not layoutDrag then wm:SetMouseCursor(MOUSE_CURSOR_DO_NOT_CARE) end
+            ClearOwnedTooltip(grip)
+        end)
+        grip:SetHandler("OnEffectivelyHidden", ClearOwnedTooltip)
+        grip:SetHandler("OnMouseDown", function(_, button)
+            if button == MOUSE_BUTTON_INDEX_LEFT then
+                ClearOwnedTooltip(grip)
+                StartLayoutDrag(horizontal, vertical)
+            end
+        end)
+    end
+end
+
+local function CreateUI()
+    root = wm:CreateTopLevelWindow(addonName .. "Window")
+    root:SetDrawLayer(DL_CONTROLS)
+    root:SetMouseEnabled(false)
+    root:SetClampedToScreen(true)
+
+    frame.CreatePanel(root, panelRadius, colors.panel, colors.border)
+    FrameCorners(root)
+
+    viewport = wm:CreateControl(nil, root, CT_CONTROL)
+    viewport:SetDimensions(size, size)
+    Solid(viewport, size, size, colors.background, 0):SetAnchorFill(viewport)
+    frame.RoundMap(viewport, mapRadius, colors.panel, colors.border)
+
+    locationLabel = Label(root, 14, colors.text, 14, 1)
+    locationLabel:SetVerticalAlignment(TEXT_ALIGN_TOP)
+    zoneLabel = Label(root, 12, colors.muted, 14, 1)
+    zoneLabel:SetVerticalAlignment(TEXT_ALIGN_TOP)
+    zoneLabel:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
+
+    local north = Label(viewport, 14, colors.mint, 13)
+    north:SetDimensions(20, 16)
+    north:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    north:SetAnchor(TOP, viewport, TOP, 0, 0)
+    north:SetText("N")
+
+    player = MapPin(playerPinSize, playerPinSize, colors.mint, 12, playerIcon)
+    player:SetAnchor(CENTER, viewport, CENTER, 0, 0)
+    BindTooltip(player, function() return GetUnitName("player"), "Your position" end)
+    waypointMarker = MapPin(waypointPinSize, waypointPinSize, colors.blue, 13, waypointIcon)
+    waypointMarker:SetHidden(true)
+    BindTooltip(waypointMarker, function(control)
+        return "Player waypoint", control.isAtEdge and "At the edge of the minimap" or nil
+    end)
+    CreateSlider(1, "ZOOM", "zoomStep", 0, SetZoomStep, function()
+        return string.format("Minimap zoom  %.1f×", SliderMultiplier(settings.zoomStep, maxZoomMultiplier)),
+            "Drag up to zoom in or down to zoom out."
+    end)
+    CreateSlider(2, "PINS", "pinSizeStep", minPinSizeStep, SetPinSizeStep, function()
+        local percent = math.floor(FullZoomPinScale() * 100 + 0.5)
+        return string.format("Pin size at full zoom  %d%%", percent), "Pins get smaller as you zoom out."
+    end)
+
+    objectiveLabel = Label(root, 12, colors.cyan, 14, 1)
+    mapButton = HudButton(root, mapButtonWidth, 21, "MAP", function()
+        return focus and "Open the world map at the tracked quest" or "Open the world map"
+    end)
+    mapButton:SetHandler("OnClicked", function() OpenMap(focus) end)
+    local closeOptions = CreateOptions(mapButton)
+    CreateLayoutGrips()
+    applyLayout(settings.mapSize)
+    PositionPanel(settings.position)
+    updateQuestWorldGuide = worldGuide.Create(root,
+        "GeurtsESOBeastQuestWorldGuide", questMarkersStyle.Icon("quest"))
+    updateWaypointWorldGuide = worldGuide.Create(root,
+        "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue)
+
+    root:SetHandler("OnEffectivelyHidden", function()
+        closeOptions()
+        FinishLayoutDrag(false)
+    end)
+    root:SetHidden(true)
+    local fragment = ZO_SimpleSceneFragment:New(root)
+    HUD_SCENE:AddFragment(fragment)
+    HUD_UI_SCENE:AddFragment(fragment)
+end
+
+local function SetMap(mapId)
+    local cols, rows = GetMapNumTiles()
+    if cols < 1 or rows < 1 then return end
+    local zoom = GetMapType() == MAPTYPE_SUBZONE and 1.7 or 3.8
+    if GetMapContentType() == MAP_CONTENT_DUNGEON then zoom = 1.35 end
+    local zoneIndex = GetCurrentMapZoneIndex()
+    mapTitle = GetMapName() or ""
+    mapZone = GetZoneNameByIndex(zoneIndex) or ""
+    SetHeaderText(mapTitle, mapZone)
+    local baseTileSize = size * zoom / math.min(cols, rows)
+    map = {
+        id = mapId, cols = cols, rows = rows, zone = zoneIndex, zoom = zoom,
+        baseTileSize = baseTileSize, tileSize = baseTileSize * SliderMultiplier(settings.zoomStep, maxZoomMultiplier),
+    }
+    for index = 1, cols * rows do
+        local tile = tiles[index] or Texture(viewport, 1, 1, colors.tile, 1)
+        tiles[index] = tile
+        tile:SetPixelRoundingEnabled(false)
+        tile:SetTexture(GetMapTileTexture(index))
+        tile:SetDesaturation(0.82)
+    end
+    for index = cols * rows + 1, #tiles do tiles[index]:SetHidden(true) end
+    questData, dataAt = nil, 0
+end
+
+local function RenderTiles(px, py)
+    local side = map.tileSize
+    local left, top = size / 2 - px * map.cols * side, size / 2 - py * map.rows * side
+    for index = 1, map.cols * map.rows do
+        local tile = tiles[index]
+        local x = left + (index - 1) % map.cols * side
+        local y = top + math.floor((index - 1) / map.cols) * side
+        local x1, y1 = math.max(0, x), math.max(0, y)
+        local x2, y2 = math.min(size, x + side), math.min(size, y + side)
+        local shown = x2 > x1 and y2 > y1
+        tile:SetHidden(not shown)
+        if shown then
+            Position(tile, TOPLEFT, viewport, TOPLEFT, x1, y1)
+            tile:SetDimensions(x2 - x1, y2 - y1)
+            tile:SetTextureCoords((x1 - x) / side, (x2 - x) / side, (y1 - y) / side, (y2 - y) / side)
+        end
+    end
+end
+
+local function ConvertPoint(x, y, sourceId, targetId)
+    if sourceId == targetId then return x, y end
+    if not sourceId or sourceId <= 0 then return end
+    local sx, sy, sw, sh = GetUniversallyNormalizedMapInfo(sourceId)
+    local tx, ty, tw, th = GetUniversallyNormalizedMapInfo(targetId)
+    if not sw or not tw or sw <= 0 or sh <= 0 or tw <= 0 or th <= 0 then return end
+    return (sx + x * sw - tx) / tw, (sy + y * sh - ty) / th
+end
+
+local function ReadWaypoint()
+    local x, y = GetMapPlayerWaypoint()
+    if x and y and (x ~= 0 or y ~= 0) then
+        waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
+    end
+end
+
+local function HasQuestPosition(condition)
+    return condition and condition.insideCurrentMapWorld and condition.xLoc and condition.yLoc
+        and ZO_WorldMap_IsNormalizedPointInsideMapBounds(condition.xLoc, condition.yLoc)
+end
+
+local function ReadQuestLocation(questIndex, previous, ping)
+    local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
+    if breadcrumbs and breadcrumbs.DoesQuestHavePendingTasks and breadcrumbs:DoesQuestHavePendingTasks(questIndex) then
+        if previous then
+            return previous.x, previous.y, previous.exact, previous.pinType, previous.stepIndex, previous.conditionIndex
+        end
+        return
+    end
+
+    local steps = breadcrumbs and breadcrumbs:GetSteps(questIndex)
+    local selectedStep = ping and ping.questIndex == questIndex and ping.stepIndex
+    local selected = steps and steps[selectedStep]
+    local pinned = selected and selected[ping.conditionIndex]
+    if HasQuestPosition(pinned) then
+        return pinned.xLoc, pinned.yLoc, true, pinned.pinType, selectedStep, ping.conditionIndex
+    end
+
+    local best, bestPriority, bestStep, bestCondition
+    for stepIndex, conditions in pairs(steps or {}) do
+        local priority = stepIndex == selectedStep and 0 or 1
+        for conditionIndex, condition in pairs(conditions) do
+            if HasQuestPosition(condition) and (not best or priority < bestPriority
+                or (priority == bestPriority and (stepIndex < bestStep
+                or (stepIndex == bestStep and conditionIndex < bestCondition)))) then
+                best, bestPriority, bestStep, bestCondition = condition, priority, stepIndex, conditionIndex
+            end
+        end
+    end
+    if best then return best.xLoc, best.yLoc, true, best.pinType, bestStep, bestCondition end
+    local _, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
+    if zoneIndex and zoneIndex > 0 then
+        if poiIndex and poiIndex > 0 then
+            local x, y, _, _, shown = GetPOIMapInfo(zoneIndex, poiIndex)
+            if shown then return x, y, false end
+        end
+        local zoneId = GetZoneId(zoneIndex)
+        local zoneMapId = zoneId and GetMapIdByZoneId(zoneId)
+        if zoneMapId and zoneMapId ~= map.id and zoneIndex ~= map.zone then
+            local x, y = ConvertPoint(0.5, 0.5, zoneMapId, map.id)
+            return x, y, false
+        end
+    end
+end
+
+local function POIFilter(zone, index)
+    local category = poiFilters[GetPOIType(zone, index)]
+    if category then return category end
+    local completionType = GetPOIZoneCompletionType(zone, index)
+    if completionType == ZONE_COMPLETION_TYPE_DELVES or completionType == ZONE_COMPLETION_TYPE_GROUP_DELVES then
+        return "dungeon"
+    end
+    return "landmark"
+end
+
+local function ReadData()
+    local previousByIndex = {}
+    for _, quest in ipairs(questData or {}) do previousByIndex[quest.index] = quest end
+    local ping = ZO_WorldMap_GetQuestPingData and ZO_WorldMap_GetQuestPingData()
+    questData, poiData, focus = {}, {}, nil
+    local includeUntracked = settings.pinFilters.questTurnIn or settings.pinFilters.questInProgress
+    for index = 1, MAX_JOURNAL_QUESTS do
+        if IsValidQuestIndex(index) then
+            local level = GetTrackingLevel(TRACK_TYPE_QUEST, index, 0)
+            local _, _, _, stepType, _, complete = GetJournalQuestInfo(index)
+            local ending = complete or stepType == QUEST_STEP_TYPE_END
+                or IsJournalQuestStepEnding(index, QUEST_MAIN_STEP_INDEX)
+            if level == TRACKING_LEVEL_ASSISTED or level == TRACKING_LEVEL_TRACKED or includeUntracked then
+                local id = GetJournalQuestId(index)
+                local previous = previousByIndex[index]
+                if previous and previous.id ~= id then previous = nil end
+                local x, y, exact, pinType, stepIndex, conditionIndex = ReadQuestLocation(index, previous, ping)
+                local category = questMarkersStyle.Category(level, ending, pinType)
+                if category == "quest" or settings.pinFilters[category] then
+                    local quest = {
+                        index = index, id = id, x = x, y = y, exact = exact, category = category,
+                        pinType = pinType, level = level, stepIndex = stepIndex, conditionIndex = conditionIndex,
+                    }
+                    if level == TRACKING_LEVEL_ASSISTED then
+                        table.insert(questData, 1, quest)
+                        focus = index
+                    else
+                        questData[#questData + 1] = quest
+                        if not focus and category == "quest" then focus = index end
+                    end
+                end
+            end
+        end
+    end
+    if map.zone and map.zone > 0 then
+        for index = 1, GetNumPOIs(map.zone) do
+            local x, y, _, icon, shown, _, discovered, nearby = GetPOIMapInfo(map.zone, index)
+            if shown and (discovered or nearby) and icon and icon ~= "" then
+                poiData[#poiData + 1] = {
+                    x = x, y = y, icon = icon, zone = map.zone, index = index, discovered = discovered,
+                    filter = POIFilter(map.zone, index),
+                }
+            end
+        end
+    end
+end
+
+local function Project(x, y, px, py)
+    return (x - px) * map.cols * map.tileSize, (y - py) * map.rows * map.tileSize
+end
+
+local function PerimeterPoint(position, extent)
+    local side = 2 * extent
+    position = position % (4 * side)
+    if position < side then return position - extent, -extent end
+    if position < 2 * side then return extent, position - side - extent end
+    if position < 3 * side then return extent - (position - 2 * side), extent end
+    return -extent, extent - (position - 3 * side)
+end
+
+local function IsAtEdge(x, y, forceEdge, limit)
+    return forceEdge or not x or not y or math.max(math.abs(x), math.abs(y)) >= (limit or size / 2)
+end
+
+local function EdgeScale(count)
+    if count <= 1 then return pinScale end
+    local playerWidth = settings.pinFilters.player and playerPinSize * pinScale or 0
+    local pinArea = math.max(waypointPinSize, questPinSize)^2
+    local usableArea = (4 * edge * edge - playerWidth * playerWidth) * 0.88
+    return math.min(pinScale, math.sqrt(usableArea / (pinArea * count)))
+end
+
+local function FindEdgePosition(x, y, marker, occupied, edgeScale)
+    local side = 2 * edge
+    local position
+    if y == -edge then
+        position = x + edge
+    elseif x == edge then
+        position = side + y + edge
+    elseif y == edge then
+        position = 2 * side + edge - x
+    else
+        position = 3 * side + edge - y
+    end
+    local showPlayer = settings.pinFilters.player
+    local playerClearance = playerPinSize * pinScale / 2
+    for _, scaleFactor in ipairs(edgeScaleOptions) do
+        local scale = edgeScale * scaleFactor
+        local halfWidth, halfHeight = marker.baseWidth * scale / 2, marker.baseHeight * scale / 2
+        local stride = math.max(6, questPinSize * scale)
+        local probe = stride / 2
+        for extent = edge, math.max(32, playerClearance), -stride do
+            local origin = position * extent / edge
+            for attempt = 0, math.ceil(8 * extent / probe) do
+                local direction = attempt % 2 == 0 and -1 or 1
+                local ex, ey = PerimeterPoint(origin + direction * math.ceil(attempt / 2) * probe, extent)
+                local open = not showPlayer
+                    or math.abs(ex) >= playerClearance + halfWidth
+                    or math.abs(ey) >= playerClearance + halfHeight
+                if open then
+                    for _, point in ipairs(occupied) do
+                        if math.abs(point[1] - ex) < point[3] + halfWidth
+                            and math.abs(point[2] - ey) < point[4] + halfHeight then
+                            open = false
+                            break
+                        end
+                    end
+                end
+                if open then return ex, ey, scale end
+            end
+        end
+    end
+    return x, y, edgeScale * edgeScaleOptions[#edgeScaleOptions]
+end
+
+local function PlaceNavigationTexture(marker, x, y, scale)
+    local width, height = marker.baseWidth * scale, marker.baseHeight * scale
+    local left, top = x - width / 2, y - height / 2
+    local right, bottom = left + width, top + height
+    local boundary = size / 2
+    local x1, y1 = math.max(-boundary, left), math.max(-boundary, top)
+    local x2, y2 = math.min(boundary, right), math.min(boundary, bottom)
+    if x1 > left or y1 > top or x2 < right or y2 < bottom then
+        marker:SetDimensions(x2 - x1, y2 - y1)
+        marker:SetTextureCoords((x1 - left) / width, (x2 - left) / width, (y1 - top) / height, (y2 - top) / height)
+        marker.renderedScale = nil
+        marker.clipped = true
+        Position(marker, CENTER, viewport, CENTER, (x1 + x2) / 2, (y1 + y2) / 2)
+    else
+        if marker.clipped then marker:SetTextureCoords(0, 1, 0, 1) end
+        marker.clipped = false
+        ResizePin(marker, scale)
+        Position(marker, CENTER, viewport, CENTER, x, y)
+    end
+end
+
+local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale)
+    marker.isAtEdge = IsAtEdge(x, y, forceEdge)
+    if not x or not y then x, y = edge, edge end
+    local far = math.max(math.abs(x), math.abs(y))
+    local scale = pinScale
+    if marker.isAtEdge then
+        if far < 0.001 then x, y, far = 0, edge, edge end
+        x, y = x * edge / far, y * edge / far
+        if math.abs(x) >= math.abs(y) then
+            x = x > 0 and edge or -edge
+        else
+            y = y > 0 and edge or -edge
+        end
+        x, y, scale = FindEdgePosition(x, y, marker, occupied, edgeScale)
+        occupied[#occupied + 1] = {x, y, marker.baseWidth * scale / 2, marker.baseHeight * scale / 2}
+    end
+    PlaceNavigationTexture(marker, x, y, scale)
+    marker:SetHidden(false)
+    return x, y
+end
+
+local function MakePOIMarker()
+    local marker = MapPin(19, 25, colors.muted, 4, poiFrame)
+    marker.glyph = Texture(marker, 15 * pinScale, 15 * pinScale, colors.text, 5)
+    marker.glyph:SetAnchor(CENTER, marker, CENTER, 0, 0)
+    BindTooltip(marker, function(control)
+        local poi = control.poi
+        if not poi then return end
+        local name, _, description = GetPOIInfo(poi.zone, poi.index)
+        return name, poi.discovered and description or nil
+    end)
+    return marker
+end
+
+local function RenderPOIs(px, py)
+    local count = 0
+    for _, poi in ipairs(poiData or {}) do
+        local x, y = Project(poi.x, poi.y, px, py)
+        if settings.pinFilters[poi.filter] and math.abs(x) < edge and math.abs(y) < edge then
+            count = count + 1
+            local control = pois[count] or MakePOIMarker()
+            pois[count] = control
+            local oldPOI = control.poi
+            if oldPOI and (oldPOI.zone ~= poi.zone or oldPOI.index ~= poi.index) then ClearOwnedTooltip(control) end
+            control.poi = poi
+            if control.icon ~= poi.icon then
+                control.icon = poi.icon
+                control.glyph:SetTexture(poi.icon)
+            end
+            Position(control, CENTER, viewport, CENTER, x, y)
+            control:SetHidden(false)
+        end
+    end
+    for index = count + 1, #pois do pois[index]:SetHidden(true) end
+end
+
+local function RenderNavigation(px, py)
+    local occupied, targetX, targetY = {}, nil, nil
+    local target
+    local showWaypoint = waypoint and settings.pinFilters.waypoint
+    waypointMarker:SetHidden(not showWaypoint)
+    local edgeCount = 0
+    local wx, wy, waypointAtEdge
+    if showWaypoint then
+        wx, wy = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
+        if wx and wy then wx, wy = Project(wx, wy, px, py) end
+        waypointAtEdge = IsAtEdge(wx, wy, false, edge)
+        if waypointAtEdge then edgeCount = 1 end
+    end
+    if settings.pinFilters.quest then
+        for _, quest in ipairs(questData or {}) do
+            if quest.category == "quest" then
+                local x, y
+                if quest.x and quest.y then x, y = Project(quest.x, quest.y, px, py) end
+                if IsAtEdge(x, y, not quest.exact) then edgeCount = edgeCount + 1 end
+            end
+        end
+    end
+    local edgeScale = EdgeScale(edgeCount)
+
+    local count = 0
+    for _, quest in ipairs(questData or {}) do
+        if quest.index == focus then target = quest end
+        local x, y
+        if quest.x and quest.y then x, y = Project(quest.x, quest.y, px, py) end
+        local withinView = not IsAtEdge(x, y)
+        if settings.pinFilters[quest.category] and (quest.category == "quest" or (quest.exact and withinView)) then
+            count = count + 1
+            local marker = questMarkers[count] or MakeQuestMarker()
+            questMarkers[count] = marker
+            if marker.questIndex ~= quest.index then ClearOwnedTooltip(marker) end
+            marker.questIndex = quest.index
+            local icon = questMarkersStyle.Icon(quest.category)
+            if marker.icon ~= icon then
+                marker.icon = icon
+                marker:SetTexture(icon)
+            end
+            x, y = PlaceMarker(marker, x, y, not quest.exact, occupied, edgeScale)
+            if quest == target and quest.exact then targetX, targetY = x, y end
+        end
+    end
+    if showWaypoint then PlaceMarker(waypointMarker, wx, wy, waypointAtEdge, occupied, edgeScale) end
+    for index = count + 1, markerCount do questMarkers[index]:SetHidden(true) end
+    markerCount = count
+
+    local countDots = 0
+    local red, green, blue, alpha = questMarkersStyle.Color("quest")
+    if targetX and targetY then
+        local length = math.sqrt(targetX^2 + targetY^2)
+        for distance = 16, length - 13, 8 do
+            countDots = countDots + 1
+            local dot = dots[countDots] or Solid(viewport, 2.5, 2.5, colors.cyan, 7)
+            dots[countDots] = dot
+            dot:SetCenterColor(red, green, blue, alpha)
+            Position(dot, CENTER, viewport, CENTER, targetX * distance / length, targetY * distance / length)
+            dot:SetHidden(false)
+        end
+    end
+    for index = countDots + 1, dotCount do dots[index]:SetHidden(true) end
+    dotCount = countDots
+    local point, objective
+    if target then
+        objective = "TRACKED OBJECTIVE"
+        point = worldGuide.Project(target.exact and target, px, py)
+        local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
+        local meters = compassMeters or (point and point.distance)
+        if meters then
+            local roundedMeters = math.floor(meters + 0.5)
+            local distanceText = roundedMeters >= 1000 and string.format("%.1f km", meters / 1000)
+                or string.format("%d m", roundedMeters)
+            objective = objective .. "  " .. (compassMeters and "" or "~") .. distanceText
+        end
+        objectiveLabel:SetColor(red, green, blue, alpha)
+    else
+        objective = showWaypoint and "PLAYER WAYPOINT" or ""
+        objectiveLabel:SetColor(unpack(colors.blue))
+    end
+    SetObjectiveText(objective)
+    return point
+end
+
+local function UpdateMinimap()
+    if not playerActive or not IsPlayerActivated() then return end
+    if ZO_WorldMap_IsWorldMapShowing() then
+        ReadWaypoint()
+        return
+    end
+    if root:IsControlHidden() then return end
+    local now = GetFrameTimeMilliseconds()
+    if now < pauseUntil then return end
+
+    if now >= syncAt then
+        syncAt = now + 350
+        if not DoesCurrentMapMatchMapForPlayerLocation() and WORLD_MAP_MANAGER:IsMapChangingAllowed() then
+            local result = SetMapToPlayerLocation()
+            if result == SET_MAP_RESULT_MAP_CHANGED then
+                CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
+                dataAt = 0
+            end
+        end
+        ReadWaypoint()
+    end
+    if not DoesCurrentMapMatchMapForPlayerLocation() then
+        viewport:SetHidden(true)
+        return
+    end
+    local px, py, heading, shown = GetMapPlayerPosition("player")
+    local mapId = GetCurrentMapId()
+    if not shown or mapId == 0 then
+        viewport:SetHidden(true)
+        return
+    end
+    if not map or map.id ~= mapId then SetMap(mapId) end
+    if not map or map.id ~= mapId then return end
+    viewport:SetHidden(false)
+    if now >= dataAt then
+        dataAt = now + dataMs
+        ReadData()
+    end
+    RenderTiles(px, py)
+    RenderPOIs(px, py)
+    player:SetHidden(not settings.pinFilters.player)
+    if settings.pinFilters.player then player:SetTextureRotation(GetPlayerCameraHeading() or heading or 0) end
+    return RenderNavigation(px, py), px, py
+end
+
+local function Update()
+    local questPoint, px, py = UpdateMinimap()
+    if updateQuestWorldGuide then
+        updateQuestWorldGuide(questPoint)
+    end
+    if updateWaypointWorldGuide then
+        -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
+        local localWaypoint = px and waypoint and waypoint.mapId == map.id and waypoint
+        updateWaypointWorldGuide(worldGuide.Project(localWaypoint, px, py))
+    end
+end
+
+local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
+    if pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner then return end
+    if eventType == PING_EVENT_REMOVED then
+        waypoint = nil
+    elseif eventType == PING_EVENT_ADDED then
+        waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
+    end
+end
+
+local function OnLoad(_, name)
+    if name ~= addonName then return end
+    EVENT_MANAGER:UnregisterForEvent(addonName, EVENT_ADD_ON_LOADED)
+    settings = ZO_SavedVars:NewAccountWide("GeurtsESOBeastMinimapSavedVariables", 1, nil, {
+        zoomStep = defaultSliderStep,
+        pinSizeStep = defaultSliderStep,
+        mapSize = defaultSize,
+        padding = defaultPadding,
+        pinFilters = {},
+    })
+    settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)
+    settings.mapSize = ClampInteger(settings.mapSize, minSize, maxSize, defaultSize)
+    if type(settings.pinFilters) ~= "table" then settings.pinFilters = {} end
+    for _, option in ipairs(filterOptions) do
+        local key = option[1]
+        if type(settings.pinFilters[key]) ~= "boolean" then settings.pinFilters[key] = option[3] ~= false end
+    end
+    settings.zoomStep = SliderStep(tonumber(settings.zoomStep) or defaultSliderStep, 0)
+    SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultSliderStep)
+    questMarkersStyle.Initialize()
+    CreateUI()
+    playerActive = IsPlayerActivated()
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_MAP_PING, OnMapPing)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
+        playerActive = true
+        map, dataAt, syncAt = nil, 0, 0
+    end)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_DEACTIVATED, function()
+        playerActive = false
+        FinishLayoutDrag(false)
+        Update()
+    end)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_SCREEN_RESIZED, function()
+        FinishLayoutDrag(false)
+        applyLayout(settings.mapSize)
+        PositionPanel(settings.position)
+    end)
+    EVENT_MANAGER:RegisterForUpdate(addonName, updateMs, Update)
+    SLASH_COMMANDS["/beastmap"] = function() OpenMap(focus) end
+end
+
+EVENT_MANAGER:RegisterForEvent(addonName, EVENT_ADD_ON_LOADED, OnLoad)
