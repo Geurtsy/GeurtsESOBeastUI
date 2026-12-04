@@ -16,6 +16,18 @@ local function Round(value)
     return math.floor(value + 0.5)
 end
 
+local function ReadDirection(getDirection, control)
+    local x, y, z = getDirection(control)
+    if IsFinite(x) and IsFinite(y) and IsFinite(z) then return {x, y, z} end
+end
+
+function worldGuide.FormatDistance(meters)
+    if not IsFinite(meters) or meters < 0 then return end
+    local rounded = Round(meters)
+    if rounded >= 1000 then return string.format("%.1f km", meters / 1000) end
+    return string.format("%d m", rounded)
+end
+
 function worldGuide.CreateProjector(playerX, playerY)
     if not canProject or not IsFinite(playerX) or not IsFinite(playerY) then return end
 
@@ -77,21 +89,97 @@ function worldGuide.CreateCameraReader(parent, name)
     if Set3DRenderSpaceToCurrentCamera then
         measurement = WINDOW_MANAGER:CreateControl(name, parent, CT_CONTROL)
         measurement:SetHidden(true)
-        measurement:Create3DRenderSpace()
-        measurement:Set3DRenderSpaceSystem(GUI_RENDER_3D_SPACE_SYSTEM_WORLD)
     end
 
-    return function()
+    local measuring = false
+    return function(release)
+        if release then
+            if measuring then measurement:Destroy3DRenderSpace() end
+            measuring = false
+            return
+        end
         local heading = GetPlayerCameraHeading()
         if not IsFinite(heading) then return end
 
         local camera = {heading = heading}
         if measurement then
+            if not measuring then
+                measurement:Create3DRenderSpace()
+                measurement:Set3DRenderSpaceSystem(GUI_RENDER_3D_SPACE_SYSTEM_WORLD)
+                measuring = true
+            end
             Set3DRenderSpaceToCurrentCamera(name)
             local x, y, z = measurement:Get3DRenderSpaceOrigin()
             if IsFinite(x) and IsFinite(y) and IsFinite(z) then camera.x, camera.y, camera.z = x, y, z end
+            if IsGameCameraUIModeActive() then
+                camera.forward = ReadDirection(measurement.Get3DRenderSpaceForward, measurement)
+                camera.right = ReadDirection(measurement.Get3DRenderSpaceRight, measurement)
+                camera.up = ReadDirection(measurement.Get3DRenderSpaceUp, measurement)
+            end
         end
         return camera
+    end
+end
+
+function worldGuide.CreateHoverPicker(camera)
+    if not camera or not camera.x or not camera.forward or not camera.right or not camera.up
+        or not GetWorldDimensionsOfViewFrustumAtDepth then return end
+
+    local frustumWidth, frustumHeight = GetWorldDimensionsOfViewFrustumAtDepth(1)
+    if not IsFinite(frustumWidth) or not IsFinite(frustumHeight) or frustumWidth <= 0 or frustumHeight <= 0 then return end
+
+    local left, top, right, bottom = GuiRoot:GetScreenRect()
+    if right <= left or bottom <= top then return end
+    local width, height = GuiRoot:GetDimensions()
+    local mouseX, mouseY = GetUIMousePosition()
+    mouseX = (mouseX - left) * width / (right - left)
+    mouseY = (mouseY - top) * height / (bottom - top)
+    if mouseX < 0 or mouseX > width or mouseY < 0 or mouseY > height then return end
+
+    local selected, selectedDistance, selectedDepth
+    local function Consider(title, x, y, z, size)
+        local dx, dy, dz = x - camera.x, y - camera.y, z - camera.z
+        local forward, rightAxis, up = camera.forward, camera.right, camera.up
+        local depth = dx * forward[1] + dy * forward[2] + dz * forward[3]
+        if depth <= 0 then return end
+
+        -- Project the rendered position, which can be closer to the camera than the objective.
+        local scaleX, scaleY = width / (depth * frustumWidth), height / (depth * frustumHeight)
+        local screenX = width * 0.5 + (dx * rightAxis[1] + dy * rightAxis[2] + dz * rightAxis[3]) * scaleX
+        local screenY = height * 0.5 - (dx * up[1] + dy * up[2] + dz * up[3]) * scaleY
+        local halfWidth, halfHeight = size * scaleX * 0.5, size * scaleY * 0.5
+        local offsetX, offsetY = mouseX - screenX, mouseY - screenY
+        if math.abs(offsetX) > halfWidth or math.abs(offsetY) > halfHeight then return end
+
+        local distance = offsetX^2 + offsetY^2
+        if not selected or distance < selectedDistance or (distance == selectedDistance and depth < selectedDepth) then
+            selected = {title = title, x = screenX, y = screenY - halfHeight - 4}
+            selectedDistance, selectedDepth = distance, depth
+        end
+    end
+
+    return Consider, function() return selected end
+end
+
+function worldGuide.CreateHoverLabel(parent, name, color)
+    local label = WINDOW_MANAGER:CreateControl(name, parent, CT_LABEL)
+    label:SetHidden(true)
+    label:SetMouseEnabled(false)
+    label:SetDrawLayer(DL_OVERLAY)
+    label:SetClampedToScreen(true)
+    label:SetFont("$(BOLD_FONT)|18|soft-shadow-thick")
+    label:SetColor(unpack(color))
+    label:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    label:SetDimensionConstraints(0, 0, 360, 0)
+    return function(selection)
+        if not selection then
+            label:SetHidden(true)
+            return
+        end
+        if label:GetText() ~= selection.title then label:SetText(selection.title) end
+        label:ClearAnchors()
+        label:SetAnchor(BOTTOM, GuiRoot, TOPLEFT, selection.x, selection.y)
+        label:SetHidden(false)
     end
 end
 
@@ -107,6 +195,20 @@ local function GetRenderPosition(point, camera)
     return camera.x + dx * fraction, camera.y + dy * fraction, camera.z + dz * fraction, renderDepth
 end
 
+local function CreateWorldLabel(parent, name, fontSize, anchor, originY)
+    if not SPACE_WORLD then return end
+    local label = WINDOW_MANAGER:CreateControl(name, parent, CT_LABEL)
+    label:SetHidden(true)
+    label:SetMouseEnabled(false)
+    label:SetFont(string.format("$(BOLD_FONT)|%d|soft-shadow-thick", fontSize))
+    label:SetColor(0.95, 0.98, 1, 1)
+    label:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    label:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+    label:SetAnchor(anchor, GuiRoot, CENTER)
+    label:SetTransformNormalizedOriginPoint(0.5, originY)
+    return label
+end
+
 function worldGuide.Create(parent, guideName, icon, color)
     if not canProject or not GUI_RENDER_3D_SPACE_SYSTEM_WORLD then return end
 
@@ -115,38 +217,95 @@ function worldGuide.Create(parent, guideName, icon, color)
     guide:SetMouseEnabled(false)
     guide:SetTexture(icon)
     if color then guide:SetColor(unpack(color)) end
-    guide:Create3DRenderSpace()
-    guide:Set3DRenderSpaceSystem(GUI_RENDER_3D_SPACE_SYSTEM_WORLD)
-    guide:Set3DRenderSpaceUsesDepthBuffer(false)
-
-    local visible, currentIcon = false, icon
-    local lastX, lastY, lastZ, lastSize, lastHeading
-    return function(point, markerIcon, camera)
+    local label = CreateWorldLabel(parent, guideName .. "Distance", 16, CENTER, 0.5)
+    if label then label:SetDimensions(120, 20) end
+    local titleLabel, titleVisible
+    local hasRenderSpace, visible, currentIcon = false, false, icon
+    local lastX, lastY, lastZ, lastSize, lastHeading, lastText
+    return function(point, markerIcon, camera, release, considerHover, title, alwaysShowText)
         if not point or not camera then
-            if visible then guide:SetHidden(true) end
+            if visible then
+                guide:SetHidden(true)
+                if label then label:SetHidden(true) end
+            end
+            if titleVisible then
+                titleLabel:SetHidden(true)
+                titleVisible = false
+            end
             visible = false
+            if release and hasRenderSpace then
+                if label then label:SetSpace(SPACE_INTERFACE) end
+                if titleLabel then titleLabel:SetSpace(SPACE_INTERFACE) end
+                guide:Destroy3DRenderSpace()
+                hasRenderSpace = false
+                lastX, lastY, lastZ, lastSize, lastHeading = nil, nil, nil, nil, nil
+            end
             return
         end
 
+        if not hasRenderSpace then
+            guide:Create3DRenderSpace()
+            guide:Set3DRenderSpaceSystem(GUI_RENDER_3D_SPACE_SYSTEM_WORLD)
+            guide:Set3DRenderSpaceUsesDepthBuffer(false)
+            if label then label:SetSpace(SPACE_WORLD) end
+            hasRenderSpace = true
+        end
         markerIcon = markerIcon or icon
         if markerIcon ~= currentIcon then
             guide:SetTexture(markerIcon)
             currentIcon = markerIcon
         end
-        local x, y, z, distance = GetRenderPosition(point, camera)
-        local size = math.max(0.35, math.min(renderDepth, distance) * 0.032)
-        if x ~= lastX or y ~= lastY or z ~= lastZ then
+        local x, y, z, renderDistance = GetRenderPosition(point, camera)
+        local size = math.max(0.35, math.min(renderDepth, renderDistance) * 0.032)
+        local moved = x ~= lastX or y ~= lastY or z ~= lastZ
+        local resized = size ~= lastSize
+        if moved then
             guide:Set3DRenderSpaceOrigin(x, y, z)
             lastX, lastY, lastZ = x, y, z
         end
-        if size ~= lastSize then
+        if resized then
             guide:Set3DLocalDimensions(size, size)
             lastSize = size
         end
+        if label then
+            if moved or resized then label:SetTransformOffset(x, y - size * 0.78, z) end
+            if resized then label:SetTransformScale(size * 0.023) end
+            -- The marker can be drawn closer to the camera than its actual position.
+            local text = worldGuide.FormatDistance(point.distance)
+            if not visible or text ~= lastText then
+                label:SetText(text or "")
+                label:SetHidden(text == nil)
+                lastText = text
+            end
+        end
         if camera.heading ~= lastHeading then
             guide:Set3DRenderSpaceOrientation(0, camera.heading, 0)
-            lastHeading = camera.heading
+            if label then label:SetTransformRotation(0, camera.heading, 0) end
         end
+        if alwaysShowText and title and title ~= "" and SPACE_WORLD then
+            if not titleLabel then
+                titleLabel = CreateWorldLabel(parent, guideName .. "Objective", 18, BOTTOM, 1)
+                titleLabel:SetDimensionConstraints(0, 0, 360, 0)
+            end
+            if not titleVisible then titleLabel:SetSpace(SPACE_WORLD) end
+            if not titleVisible or moved or resized then titleLabel:SetTransformOffset(x, y + size * 0.65, z) end
+            if not titleVisible or resized then titleLabel:SetTransformScale(size * 0.032) end
+            if not titleVisible or camera.heading ~= lastHeading then
+                titleLabel:SetTransformRotation(0, camera.heading, 0)
+            end
+            if titleLabel:GetText() ~= title then titleLabel:SetText(title) end
+            if not titleVisible then
+                titleLabel:SetHidden(false)
+                titleVisible = true
+            end
+        else
+            if titleVisible then
+                titleLabel:SetHidden(true)
+                titleVisible = false
+            end
+            if considerHover and title and title ~= "" then considerHover(title, x, y, z, size) end
+        end
+        lastHeading = camera.heading
         if not visible then guide:SetHidden(false) end
         visible = true
     end

@@ -1,28 +1,23 @@
 GeurtsESOBeastQuestMarkers = {}
 local markers = GeurtsESOBeastQuestMarkers
-local updateName = "GeurtsESOBeastQuestCompassStyles"
 local assetRoot = "/GeurtsESOBeastMinimap/"
-local floatingMarkerRoot = "/esoui/art/floatingmarkers/"
 local compassMarkerSize = 32
 local questFamilies = {
     {name = "QUEST_", texturePrefix = "quest", assistedDrawLevel = 9, trackedDrawLevel = 15},
-    {name = "QUEST_REPEATABLE_", texturePrefix = "repeatablequest", assistedDrawLevel = 12, trackedDrawLevel = 18},
-    {name = "QUEST_ZONE_STORY_", texturePrefix = "zonestoryquest", assistedDrawLevel = 13, trackedDrawLevel = 18},
+    {name = "QUEST_REPEATABLE_", texturePrefix = "repeatableQuest", assistedDrawLevel = 12, trackedDrawLevel = 18},
+    {name = "QUEST_ZONE_STORY_", texturePrefix = "zoneStoryQuest", assistedDrawLevel = 13, trackedDrawLevel = 18},
 }
-local styles = {
-    quest = {setting = "trackedQuestMarkerColor", color = {0.25, 1, 0.42, 1}, texture = "Green"},
-    questTurnIn = {setting = "untrackedQuestMarkerColor", color = {1, 0.84, 0.20, 1}, texture = "Yellow"},
-    questInProgress = {setting = "unfinishedQuestMarkerColor", color = {1, 0.27, 0.24, 1}, texture = "Red"},
-}
-for _, style in pairs(styles) do
-    style.icon = assetRoot .. "QuestReticle" .. style.texture .. ".dds"
-end
-styles.questAvailable = {icon = assetRoot .. "QuestAvailable.dds"}
+local focusedStyle = {icon = assetRoot .. "QuestReticleGreen.dds", color = {0.25, 1, 0.42, 1}}
+local otherStyle = {icon = assetRoot .. "QuestReticleRed.dds", color = {1, 0.27, 0.24, 1}}
+local availableStyle = {icon = assetRoot .. "QuestAvailable.dds", color = {1, 0.84, 0.20, 1}}
 
 local endingPinTypes = {}
+local pinStyles = {}
+local offerPinTypes = {}
 local compassDrawLevels = {}
-local scheduled = false
+local texturesStyled = false
 local compassStyled = false
+local floatingMarkersStyled = false
 
 function markers.Category(level, ending, pinType)
     if level == TRACKING_LEVEL_ASSISTED or level == TRACKING_LEVEL_TRACKED then return "quest" end
@@ -30,16 +25,17 @@ function markers.Category(level, ending, pinType)
     return ending and "questTurnIn" or "questInProgress"
 end
 
-function markers.Icon(category)
-    return styles[category].icon
+local function Style(level, category)
+    if category == "questAvailable" then return availableStyle end
+    return level == TRACKING_LEVEL_ASSISTED and focusedStyle or otherStyle
 end
 
-function markers.Color(category)
-    local style = styles[category]
-    local tracker = GeurtsWoodlandQuestTracker
-    local color = tracker and tracker.settings and tracker.settings[style.setting]
-    if color then return color.r, color.g, color.b, 1 end
-    return unpack(style.color)
+function markers.Icon(level, category)
+    return Style(level, category).icon
+end
+
+function markers.Color(level, category)
+    return unpack(Style(level, category).color)
 end
 
 function markers.GetFocusedCompassDistance(quest)
@@ -83,6 +79,7 @@ local function RegisterQuestPinStyles()
                 if pinType then
                     local ending = stage == "ENDING"
                     endingPinTypes[pinType] = ending
+                    pinStyles[pinType] = prefix == "ASSISTED_" and focusedStyle or otherStyle
                     if prefix ~= "" then
                         compassDrawLevels[pinType] = prefix == "ASSISTED_"
                             and family.assistedDrawLevel or family.trackedDrawLevel
@@ -90,6 +87,43 @@ local function RegisterQuestPinStyles()
                 end
             end
         end
+    end
+    for _, pinType in pairs({MAP_PIN_TYPE_QUEST_OFFER, MAP_PIN_TYPE_QUEST_OFFER_REPEATABLE,
+            MAP_PIN_TYPE_QUEST_OFFER_ZONE_STORY, MAP_PIN_TYPE_TRACKED_QUEST_OFFER_ZONE_STORY}) do
+        pinStyles[pinType] = availableStyle
+        offerPinTypes[pinType] = true
+    end
+end
+
+local function RedirectQuestTextures()
+    if not RedirectTexture then return end
+    -- ESO uses compass textures on the world map too. Floating markers have their own textures.
+    local compassFolder = "esoui/art/compass/"
+    for _, folder in ipairs({compassFolder, "esoui/art/floatingmarkers/"}) do
+        for _, family in ipairs(questFamilies) do
+            local stem = folder .. family.texturePrefix
+            for _, suffix in ipairs({"_icon_assisted", "_icon_door_assisted"}) do
+                RedirectTexture(stem .. suffix .. ".dds", focusedStyle.icon)
+            end
+            for _, suffix in ipairs({"_icon", "_icon_door"}) do
+                RedirectTexture(stem .. suffix .. ".dds", otherStyle.icon)
+            end
+            RedirectTexture(stem .. "_available_icon.dds", availableStyle.icon)
+            if folder == compassFolder then
+                RedirectTexture(stem .. "_assistedAreaPin.dds", focusedStyle.icon)
+                RedirectTexture(stem .. "_areaPin.dds", otherStyle.icon)
+            end
+        end
+        RedirectTexture(folder .. "zoneStoryQuest_available_icon_door.dds", availableStyle.icon)
+    end
+    RedirectTexture(compassFolder .. "zoneStoryQuest_available_icon_areaPin.dds", availableStyle.icon)
+end
+
+local function ApplyWorldMapStyles()
+    local pinData = ZO_MapPin and ZO_MapPin.PIN_DATA
+    if not pinData then return end
+    for pinType, style in pairs(pinStyles) do
+        if pinData[pinType] then pinData[pinType].texture = style.icon end
     end
 end
 
@@ -108,7 +142,12 @@ local function ApplyCompassStyles()
     if not compass or not compass.SetPinInfo then return end
 
     for pinType, drawLevel in pairs(compassDrawLevels) do
-        SetCompassPinStyle(compass, pinType, styles.quest.icon, DL_TEXT, drawLevel)
+        SetCompassPinStyle(compass, pinType, pinStyles[pinType].icon, DL_TEXT, drawLevel)
+    end
+    for pinType in pairs(offerPinTypes) do
+        local zoneSuggestion = pinType == MAP_PIN_TYPE_TRACKED_QUEST_OFFER_ZONE_STORY
+        SetCompassPinStyle(compass, pinType, availableStyle.icon, zoneSuggestion and DL_TEXT or DL_OVERLAY,
+            zoneSuggestion and 8 or 4)
     end
     if MAP_PIN_TYPE_PLAYER_WAYPOINT then
         SetCompassPinStyle(compass, MAP_PIN_TYPE_PLAYER_WAYPOINT,
@@ -117,34 +156,35 @@ local function ApplyCompassStyles()
     compassStyled = true
 end
 
-local function QueueCompassStyles()
-    if scheduled or compassStyled then return end
-    scheduled = true
-    zo_callLater(function()
-        scheduled = false
-        if IsPlayerActivated() then ApplyCompassStyles() end
-    end, 75)
+local function ApplyFloatingMarkerStyles()
+    if floatingMarkersStyled or not SetFloatingMarkerInfo then return end
+    -- Register once after activation. Re-registering during zone loads can disturb live markers.
+    floatingMarkersStyled = true
+    for pinType, style in pairs(pinStyles) do
+        SetFloatingMarkerInfo(pinType, compassMarkerSize, style.icon, style.icon, false, false)
+    end
+end
+
+function markers.ApplyNativeStyles()
+    -- These native registrations are session-wide. Wait for the first settled world.
+    if not texturesStyled then
+        RedirectQuestTextures()
+        ApplyWorldMapStyles()
+        if SecurePostHook and COMPASS and COMPASS.OnAreaAnimationStarted then
+            SecurePostHook(COMPASS, "OnAreaAnimationStarted", function(_, timeline)
+                local style = pinStyles[timeline.pinType]
+                if IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown and style and timeline.pin then
+                    timeline.pin:SetTexture(style.icon)
+                end
+            end)
+        end
+        texturesStyled = true
+    end
+    ApplyCompassStyles()
+    ApplyFloatingMarkerStyles()
 end
 
 function markers.Initialize()
     RegisterQuestPinStyles()
-    if RedirectTexture then
-        -- Redirect the art once at add-on load. ESO registers and positions the native markers.
-        for _, family in ipairs(questFamilies) do
-            for _, suffix in ipairs({"_icon", "_icon_assisted", "_icon_door", "_icon_door_assisted"}) do
-                RedirectTexture(floatingMarkerRoot .. family.texturePrefix .. suffix .. ".dds", styles.quest.icon)
-            end
-        end
-    end
-    if SecurePostHook then
-        if COMPASS and COMPASS.OnAreaAnimationStarted then
-            SecurePostHook(COMPASS, "OnAreaAnimationStarted", function(_, timeline)
-                if compassDrawLevels[timeline.pinType] and timeline.pin then
-                    timeline.pin:SetTexture(styles.quest.icon)
-                end
-            end)
-        end
-    end
-    EVENT_MANAGER:RegisterForEvent(updateName, EVENT_PLAYER_ACTIVATED, QueueCompassStyles)
-    QueueCompassStyles()
+    markers.usesFixedReticles = true
 end
