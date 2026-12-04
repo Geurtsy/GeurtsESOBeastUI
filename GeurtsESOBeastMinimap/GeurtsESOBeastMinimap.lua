@@ -761,51 +761,49 @@ local function ReadQuestConditionPoint(condition)
     if inMapWorld and not symbolic then return x, y, false, 2 end
 end
 
-local function ReadQuestLocation(questIndex, previous, ping)
+local function ReadQuestLocations(questIndex, previous, ping)
     local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
     local steps = breadcrumbs and breadcrumbs:GetSteps(questIndex)
     local selectedStep = ping and ping.questIndex == questIndex and ping.stepIndex
-    local selected = steps and steps[selectedStep]
-    local pinned = selected and selected[ping.conditionIndex]
-    local pinnedX, pinnedY, pinnedSymbolic = ReadQuestConditionPoint(pinned)
-    if pinnedX then
-        return pinnedX, pinnedY, true, pinned.pinType, selectedStep, ping.conditionIndex, pinned, pinnedSymbolic
-    end
-
-    local best, bestPriority, bestStep, bestCondition, bestX, bestY, bestSymbolic
+    local selectedCondition = selectedStep and ping.conditionIndex
+    local objectives = {}
     for stepIndex, conditions in pairs(steps or {}) do
         local stepPriority = stepIndex == (selectedStep or QUEST_MAIN_STEP_INDEX) and 0 or 1
         for conditionIndex, condition in pairs(conditions) do
             local x, y, symbolic, pointPriority = ReadQuestConditionPoint(condition)
             if x then
-                local priority = stepPriority + 2 * pointPriority
-                if not best or priority < bestPriority or (priority == bestPriority and (stepIndex < bestStep
-                    or (stepIndex == bestStep and conditionIndex < bestCondition))) then
-                    best, bestPriority, bestStep, bestCondition = condition, priority, stepIndex, conditionIndex
-                    bestX, bestY, bestSymbolic = x, y, symbolic
-                end
+                local pinned = stepIndex == selectedStep and conditionIndex == selectedCondition
+                objectives[#objectives + 1] = {
+                    x = x, y = y, exact = true, pinType = condition.pinType, position = condition,
+                    symbolic = symbolic, stepIndex = stepIndex, conditionIndex = conditionIndex,
+                    searchArea = not symbolic and (condition.areaRadius or 0) > 0,
+                    priority = pinned and -1 or stepPriority + 2 * pointPriority,
+                }
             end
         end
     end
-    if best then return bestX, bestY, true, best.pinType, bestStep, bestCondition, best, bestSymbolic end
+    if #objectives > 0 then
+        table.sort(objectives, function(a, b)
+            if a.priority ~= b.priority then return a.priority < b.priority end
+            if a.stepIndex ~= b.stepIndex then return a.stepIndex < b.stepIndex end
+            return a.conditionIndex < b.conditionIndex
+        end)
+        return objectives
+    end
     if breadcrumbs and breadcrumbs.DoesQuestHavePendingTasks and breadcrumbs:DoesQuestHavePendingTasks(questIndex) then
-        if previous then
-            return previous.x, previous.y, previous.exact, previous.pinType, previous.stepIndex,
-                previous.conditionIndex, previous.position, previous.symbolic
-        end
-        return
+        return previous and previous.objectives
     end
     local _, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
     if zoneIndex and zoneIndex > 0 then
         if poiIndex and poiIndex > 0 then
             local x, y, _, _, shown = GetPOIMapInfo(zoneIndex, poiIndex)
-            if shown then return x, y, false end
+            if shown then return {{x = x, y = y, exact = false}} end
         end
         local zoneId = GetZoneId(zoneIndex)
         local zoneMapId = zoneId and GetMapIdByZoneId(zoneId)
         if zoneMapId and zoneMapId ~= map.id and zoneIndex ~= map.zone then
             local x, y = ConvertPoint(0.5, 0.5, zoneMapId, map.id)
-            return x, y, false
+            return {{x = x, y = y, exact = false}}
         end
     end
 end
@@ -839,12 +837,16 @@ local function ReadData()
                 local id = GetJournalQuestId(index)
                 local previous = previousByIndex[index]
                 if previous and previous.id ~= id then previous = nil end
-                local x, y, exact, pinType, stepIndex, conditionIndex, position, symbolic = ReadQuestLocation(index, previous, ping)
-                local category = questMarkersStyle.Category(level, ending, pinType)
+                local objectives = ReadQuestLocations(index, previous, ping)
+                local primary = objectives and objectives[1]
+                local category = questMarkersStyle.Category(level, ending, primary and primary.pinType)
                 if includeWorldQuests or category == "quest" or settings.pinFilters[category] then
+                    primary = primary or {}
                     local quest = {
-                        index = index, id = id, x = x, y = y, exact = exact, category = category, position = position,
-                        pinType = pinType, level = level, stepIndex = stepIndex, conditionIndex = conditionIndex, symbolic = symbolic,
+                        index = index, id = id, category = category, level = level, objectives = objectives,
+                        x = primary.x, y = primary.y, exact = primary.exact, pinType = primary.pinType,
+                        stepIndex = primary.stepIndex, conditionIndex = primary.conditionIndex,
+                        position = primary.position, symbolic = primary.symbolic, searchArea = primary.searchArea,
                     }
                     if level == TRACKING_LEVEL_ASSISTED then
                         table.insert(questData, 1, quest)
@@ -1087,7 +1089,7 @@ local function RenderNavigation(px, py, project)
     local point, objective
     if target then
         objective = (target.symbolic or (target.position and target.position.isBreadcrumb)) and "QUEST ROUTE"
-            or "TRACKED OBJECTIVE"
+            or (target.searchArea and "SEARCH AREA" or "TRACKED OBJECTIVE")
         if project and target.exact then point = project(target) end
         local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
         local meters = compassMeters or (point and point.distance)
@@ -1176,13 +1178,15 @@ local function RenderWorldQuestGuides(project, replaceNative, camera)
         local isFocused = focus ~= nil and quest.index == focus
         local show = isOffer and settings.pinFilters.questAvailable or (not isOffer and (replaceNative or isFocused))
         if show and quest.exact then
-            local point = project(quest, queryDistance)
-            if point then
-                if not quest.symbolic and (not nearestDistance or point.distance < nearestDistance) then
-                    nearestDistance = point.distance
-                end
-                if not maxDistance or point.distance <= maxDistance then
-                    candidates[#candidates + 1] = {quest = quest, point = point}
+            for _, target in ipairs(quest.objectives or {quest}) do
+                local point = project(target, queryDistance)
+                if point then
+                    if not target.symbolic and (not nearestDistance or point.distance < nearestDistance) then
+                        nearestDistance = point.distance
+                    end
+                    if not maxDistance or point.distance <= maxDistance then
+                        candidates[#candidates + 1] = {quest = quest, target = target, point = point}
+                    end
                 end
             end
         end
@@ -1192,20 +1196,27 @@ local function RenderWorldQuestGuides(project, replaceNative, camera)
         local bFocused = focus ~= nil and b.quest.index == focus
         if aFocused ~= bFocused then return aFocused end
         if a.point.distance ~= b.point.distance then return a.point.distance < b.point.distance end
-        return a.quest.id < b.quest.id
+        if a.quest.id ~= b.quest.id then return a.quest.id < b.quest.id end
+        local aStep, bStep = a.target.stepIndex or 0, b.target.stepIndex or 0
+        if aStep ~= bStep then return aStep < bStep end
+        return (a.target.conditionIndex or 0) < (b.target.conditionIndex or 0)
     end)
 
     local count, locations = 0, {}
     for _, candidate in ipairs(candidates) do
-        local quest = candidate.quest
-        local location = string.format("%.4f:%.4f", quest.x, quest.y)
-        if not locations[location] then
-            locations[location] = true
+        local quest, target = candidate.quest, candidate.target
+        local column = locations[target.x]
+        if not column then
+            column = {}
+            locations[target.x] = column
+        end
+        if not column[target.y] then
+            column[target.y] = true
             count = count + 1
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, questMarkersStyle.Icon("quest"))
             questWorldGuides[count](candidate.point, questMarkersStyle.WorldIcon(quest.category,
-                quest.symbolic or (quest.position and quest.position.isBreadcrumb)), camera)
+                target.symbolic or (target.position and target.position.isBreadcrumb), target.searchArea), camera)
         end
     end
     HideExtraWorldGuides(count + 1)
@@ -1288,7 +1299,7 @@ local function OnLoad(_, name)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADDED, RefreshQuestOffers)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_COMPLETE, RefreshQuestOffers)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, RefreshQuestOffers)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADVANCED, function(_, questIndex)
+    local function InvalidateQuestObjectives(questIndex)
         for index, quest in ipairs(questData or {}) do
             if quest.index == questIndex then
                 table.remove(questData, index)
@@ -1296,6 +1307,13 @@ local function OnLoad(_, name)
             end
         end
         dataAt = 0
+    end
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADVANCED, function(_, questIndex)
+        InvalidateQuestObjectives(questIndex)
+    end)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_CONDITION_COUNTER_CHANGED, function(_, questIndex, ...)
+        local completionChanged, siblingChanged = select(13, ...)
+        if completionChanged or siblingChanged then InvalidateQuestObjectives(questIndex) end
     end)
     if WORLD_MAP_QUEST_BREADCRUMBS then
         WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)

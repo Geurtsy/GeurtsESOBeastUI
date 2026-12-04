@@ -35,8 +35,9 @@ function markers.Icon(category)
     return styles[category].icon
 end
 
-function markers.WorldIcon(category, isBreadcrumb)
+function markers.WorldIcon(category, isBreadcrumb, isSearchArea)
     local style = styles[category]
+    if isSearchArea and not isBreadcrumb then return style.icon end
     return (isBreadcrumb and style.routeIcon or style.worldIcon) or style.icon
 end
 
