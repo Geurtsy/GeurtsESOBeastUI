@@ -1,8 +1,7 @@
 GeurtsESOBeastQuestMarkers = {}
 local markers = GeurtsESOBeastQuestMarkers
-local updateName = "GeurtsESOBeastQuestFloatingMarkers"
+local updateName = "GeurtsESOBeastQuestCompassStyles"
 local assetRoot = "/GeurtsESOBeastMinimap/"
-local floatingMarkerSize = 44
 local compassMarkerSize = 32
 local questFamilies = {
     {name = "QUEST_", assistedDrawLevel = 9, trackedDrawLevel = 15},
@@ -17,7 +16,6 @@ local styles = {
 for _, style in pairs(styles) do
     style.icon = assetRoot .. "QuestReticle" .. style.texture .. ".dds"
 end
-local floatingStyles, pending = {}, {}
 local endingPinTypes = {}
 local compassDrawLevels = {}
 local scheduled = false
@@ -81,8 +79,6 @@ local function RegisterQuestPinStyles()
                 local pinType = _G["MAP_PIN_TYPE_" .. prefix .. family.name .. stage]
                 if pinType then
                     local ending = stage == "ENDING"
-                    local level = prefix ~= "" and TRACKING_LEVEL_TRACKED or TRACKING_LEVEL_UNTRACKED
-                    floatingStyles[pinType] = styles[markers.Category(level, ending)]
                     endingPinTypes[pinType] = ending
                     if prefix ~= "" then
                         compassDrawLevels[pinType] = prefix == "ASSISTED_"
@@ -118,28 +114,16 @@ local function ApplyCompassStyles()
     compassStyled = true
 end
 
-local function QueuePinStyles(pinType)
-    if pinType then
-        pending[pinType] = true
-    else
-        for key in pairs(floatingStyles) do pending[key] = true end
-    end
-    if scheduled then return end
+local function QueueCompassStyles()
+    if scheduled or compassStyled then return end
     scheduled = true
     zo_callLater(function()
         scheduled = false
-        if not IsPlayerActivated() then return end
-        ApplyCompassStyles()
-        local changes = pending
-        pending = {}
-        if not SetFloatingMarkerInfo then return end
-        for key in pairs(changes) do
-            local style = floatingStyles[key]
-            SetFloatingMarkerInfo(key, floatingMarkerSize, style.icon, style.icon, false, false)
-        end
+        if IsPlayerActivated() then ApplyCompassStyles() end
     end, 75)
 end
 
+-- ESO owns floating-marker textures. Re-registering them during an area load can crash the client.
 function markers.Initialize()
     RegisterQuestPinStyles()
     if SecurePostHook then
@@ -150,15 +134,7 @@ function markers.Initialize()
                 end
             end)
         end
-        if SetFloatingMarkerInfo then
-            SecurePostHook("SetFloatingMarkerInfo", function(pinType, size, objective, door)
-                local style = floatingStyles[pinType]
-                if style and (size ~= floatingMarkerSize or objective ~= style.icon or door ~= style.icon) then
-                    QueuePinStyles(pinType)
-                end
-            end)
-        end
     end
-    EVENT_MANAGER:RegisterForEvent(updateName, EVENT_PLAYER_ACTIVATED, function() QueuePinStyles() end)
-    QueuePinStyles()
+    EVENT_MANAGER:RegisterForEvent(updateName, EVENT_PLAYER_ACTIVATED, QueueCompassStyles)
+    QueueCompassStyles()
 end
