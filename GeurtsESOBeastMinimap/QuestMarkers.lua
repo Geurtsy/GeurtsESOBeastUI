@@ -15,8 +15,6 @@ local styles = {
 }
 for _, style in pairs(styles) do
     style.icon = assetRoot .. "QuestReticle" .. style.texture .. ".dds"
-    style.worldIcon = assetRoot .. "QuestWorld" .. style.texture .. ".dds"
-    style.routeIcon = assetRoot .. "QuestDoor" .. style.texture .. ".dds"
 end
 styles.questAvailable = {icon = assetRoot .. "QuestAvailable.dds"}
 
@@ -33,12 +31,6 @@ end
 
 function markers.Icon(category)
     return styles[category].icon
-end
-
-function markers.WorldIcon(category, isBreadcrumb, isSearchArea)
-    local style = styles[category]
-    if isSearchArea and not isBreadcrumb then return style.icon end
-    return (isBreadcrumb and style.routeIcon or style.worldIcon) or style.icon
 end
 
 function markers.Color(category)

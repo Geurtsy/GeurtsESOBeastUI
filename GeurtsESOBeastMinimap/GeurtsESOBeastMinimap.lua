@@ -14,7 +14,6 @@ local size, padding = defaultSize, defaultPadding
 local layoutDragUpdate = addonName .. "LayoutDrag"
 local updateMs, dataMs = 70, 650
 local worldLoadSettleMs = 250
-local nativeMarkerShowRange, nativeMarkerHideRange = 25, 30
 local worldQuestRanges = {0, 25, 50, 100, 250, 500, 1000, 2500, 5000}
 local sliderColumnWidth, defaultSliderStep, maxSliderStep = 34, 8, 16
 local minPinSizeStep = -10
@@ -44,8 +43,8 @@ local filterOptions = {
     {"dungeon", "Dungeons & delves"},
     {"house", "Homes"},
     {"landmark", "Other landmarks"},
-    {"replaceNativeMarkers", "Replace native markers", true,
-        "Show ESOBeast guides at your chosen range, with ESO's own floating markers visible near quest targets."},
+    {"replaceNativeMarkers", "Quest reticles", true,
+        "Replace ESO's floating markers with one in-world reticle per quest location."},
 }
 local poiFilters = {
     [POI_TYPE_WAYSHRINE] = "wayshrine",
@@ -61,7 +60,6 @@ local root, viewport, locationLabel, zoneLabel, objectiveLabel, mapButton, playe
 local questWorldGuides = {}
 local updateWaypointWorldGuide, updateNativeMarkerVisibility, readWorldCamera
 local worldResumeAt, jumpPending = 0, false
-local nativeMarkersNearby = false
 local panelWidth, contentInset, headerTextWidth
 local headerHeight, footerHeight = 44, 49
 local mapTitle, mapZone = "", ""
@@ -1165,28 +1163,20 @@ local function HideExtraWorldGuides(first)
 end
 
 local function RenderWorldQuestGuides(project, replaceNative, camera)
-    if not project or not camera or not questWorldGuides[1] then
+    if not replaceNative or not project or not camera or not questWorldGuides[1] then
         HideExtraWorldGuides(1)
         return
     end
     local range = worldQuestRanges[settings.worldQuestRangeIndex]
     local maxDistance = range > 0 and range or nil
-    local queryDistance = maxDistance and math.max(maxDistance, nativeMarkerHideRange)
-    local candidates, nearestDistance = {}, nil
+    local candidates = {}
     for _, quest in ipairs(questData or {}) do
         local isOffer = quest.category == "questAvailable"
-        local isFocused = focus ~= nil and quest.index == focus
-        local show = isOffer and settings.pinFilters.questAvailable or (not isOffer and (replaceNative or isFocused))
-        if show and quest.exact then
+        if quest.exact and (not isOffer or settings.pinFilters.questAvailable) then
             for _, target in ipairs(quest.objectives or {quest}) do
-                local point = project(target, queryDistance)
+                local point = project(target, maxDistance)
                 if point then
-                    if not target.symbolic and (not nearestDistance or point.distance < nearestDistance) then
-                        nearestDistance = point.distance
-                    end
-                    if not maxDistance or point.distance <= maxDistance then
-                        candidates[#candidates + 1] = {quest = quest, target = target, point = point}
-                    end
+                    candidates[#candidates + 1] = {quest = quest, target = target, point = point}
                 end
             end
         end
@@ -1215,18 +1205,10 @@ local function RenderWorldQuestGuides(project, replaceNative, camera)
             count = count + 1
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, questMarkersStyle.Icon("quest"))
-            questWorldGuides[count](candidate.point, questMarkersStyle.WorldIcon(quest.category,
-                target.symbolic or (target.position and target.position.isBreadcrumb), target.searchArea), camera)
+            questWorldGuides[count](candidate.point, questMarkersStyle.Icon(quest.category), camera)
         end
     end
     HideExtraWorldGuides(count + 1)
-    return nearestDistance
-end
-
-local function HasNearbyQuestInteraction()
-    if not GetGameCameraInteractableInfo then return false end
-    local exists, available, questInteraction, questTarget = GetGameCameraInteractableInfo()
-    return exists and available and (questInteraction or questTarget)
 end
 
 local function Update()
@@ -1234,13 +1216,10 @@ local function Update()
     local replaceNative = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
     local project = UpdateMinimap(worldReady)
     local camera = project and readWorldCamera and readWorldCamera()
-    local nearestDistance = RenderWorldQuestGuides(project, replaceNative, camera)
+    RenderWorldQuestGuides(project, replaceNative, camera)
 
     if updateNativeMarkerVisibility then
-        local nativeRange = nativeMarkersNearby and nativeMarkerHideRange or nativeMarkerShowRange
-        nativeMarkersNearby = replaceNative and worldReady and (HasNearbyQuestInteraction()
-            or (nearestDistance and nearestDistance <= nativeRange)) or false
-        updateNativeMarkerVisibility(replaceNative and not nativeMarkersNearby, worldReady)
+        updateNativeMarkerVisibility(replaceNative, worldReady)
     end
     if updateWaypointWorldGuide then
         -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
@@ -1252,7 +1231,6 @@ end
 local function ResetWorldGuides()
     map, questData, poiData, focus, dataAt, syncAt = nil, nil, nil, nil, 0, 0
     worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
-    nativeMarkersNearby = false
     HideExtraWorldGuides(1)
     if updateWaypointWorldGuide then updateWaypointWorldGuide() end
     if updateNativeMarkerVisibility then updateNativeMarkerVisibility(false, false) end
