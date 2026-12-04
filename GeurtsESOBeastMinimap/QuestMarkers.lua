@@ -2,11 +2,12 @@ GeurtsESOBeastQuestMarkers = {}
 local markers = GeurtsESOBeastQuestMarkers
 local updateName = "GeurtsESOBeastQuestCompassStyles"
 local assetRoot = "/GeurtsESOBeastMinimap/"
+local floatingMarkerRoot = "/esoui/art/floatingmarkers/"
 local compassMarkerSize = 32
 local questFamilies = {
-    {name = "QUEST_", assistedDrawLevel = 9, trackedDrawLevel = 15},
-    {name = "QUEST_REPEATABLE_", assistedDrawLevel = 12, trackedDrawLevel = 18},
-    {name = "QUEST_ZONE_STORY_", assistedDrawLevel = 13, trackedDrawLevel = 18},
+    {name = "QUEST_", texturePrefix = "quest", assistedDrawLevel = 9, trackedDrawLevel = 15},
+    {name = "QUEST_REPEATABLE_", texturePrefix = "repeatablequest", assistedDrawLevel = 12, trackedDrawLevel = 18},
+    {name = "QUEST_ZONE_STORY_", texturePrefix = "zonestoryquest", assistedDrawLevel = 13, trackedDrawLevel = 18},
 }
 local styles = {
     quest = {setting = "trackedQuestMarkerColor", color = {0.25, 1, 0.42, 1}, texture = "Green"},
@@ -125,9 +126,16 @@ local function QueueCompassStyles()
     end, 75)
 end
 
--- ESO owns native floating-marker textures. ESOBeast draws its world markers separately.
 function markers.Initialize()
     RegisterQuestPinStyles()
+    if RedirectTexture then
+        -- Redirect the art once at add-on load. ESO registers and positions the native markers.
+        for _, family in ipairs(questFamilies) do
+            for _, suffix in ipairs({"_icon", "_icon_assisted", "_icon_door", "_icon_door_assisted"}) do
+                RedirectTexture(floatingMarkerRoot .. family.texturePrefix .. suffix .. ".dds", styles.quest.icon)
+            end
+        end
+    end
     if SecurePostHook then
         if COMPASS and COMPASS.OnAreaAnimationStarted then
             SecurePostHook(COMPASS, "OnAreaAnimationStarted", function(_, timeline)

@@ -57,7 +57,15 @@ function worldGuide.CreateProjector(playerX, playerY)
         if maxDistance and distance > maxDistance then return end
         local x, y, z = WorldPositionToGuiRender3DPosition(targetX, targetY, targetZ)
         if IsFinite(x) and IsFinite(y) and IsFinite(z) then
-            return {x = x, y = y, z = z, distance = distance}
+            local radius = target.searchArea and target.position and target.position.areaRadius
+            local areaRadius
+            if IsFinite(radius) and radius > 0 then
+                -- ESO expresses the search radius as a fraction of the map height.
+                local radiusX, radiusZ = WorldOffset(originX, originY + radius)
+                local meters = math.sqrt(radiusX^2 + radiusZ^2) / 100
+                if IsFinite(meters) then areaRadius = meters end
+            end
+            return {x = x, y = y, z = z, distance = distance, areaRadius = areaRadius}
         end
     end
 end
@@ -141,42 +149,5 @@ function worldGuide.Create(parent, guideName, icon, color)
         end
         if not visible then guide:SetHidden(false) end
         visible = true
-    end
-end
-
-function worldGuide.CreateNativeVisibility()
-    if not SetFloatingMarkerGlobalAlpha or not SecurePostHook then return end
-
-    local suppressing, masked, writing = false, false, false
-    local nativeAlpha = 1
-    local function Apply(alpha)
-        writing = true
-        SetFloatingMarkerGlobalAlpha(alpha)
-        writing = false
-    end
-
-    -- Observe visibility only. ESO still owns every native marker and its texture.
-    SecurePostHook("SetFloatingMarkerGlobalAlpha", function(alpha)
-        if writing then return end
-        nativeAlpha = alpha
-        masked = suppressing and alpha > 0
-        if masked then Apply(0) end
-    end)
-
-    return function(replaceNative, worldReady)
-        if not worldReady then
-            suppressing = false
-            return
-        end
-        if replaceNative then
-            if not suppressing then
-                masked = nativeAlpha > 0
-                if masked then Apply(0) end
-            end
-        elseif masked then
-            Apply(nativeAlpha)
-            masked = false
-        end
-        suppressing = replaceNative
     end
 end

@@ -14,6 +14,7 @@ local size, padding = defaultSize, defaultPadding
 local layoutDragUpdate = addonName .. "LayoutDrag"
 local updateMs, dataMs = 70, 650
 local worldLoadSettleMs = 250
+local nativeQuestMarkerRange = 25
 local worldQuestRanges = {0, 25, 50, 100, 250, 500, 1000, 2500, 5000}
 local sliderColumnWidth, defaultSliderStep, maxSliderStep = 34, 8, 16
 local minPinSizeStep = -10
@@ -43,8 +44,8 @@ local filterOptions = {
     {"dungeon", "Dungeons & delves"},
     {"house", "Homes"},
     {"landmark", "Other landmarks"},
-    {"replaceNativeMarkers", "Quest reticles", true,
-        "Replace ESO's floating markers with one in-world reticle per quest location."},
+    {"replaceNativeMarkers", "World quest guides", true,
+        "Show through-wall reticles for distant objectives. ESO places the nearby reticles on the targets."},
 }
 local poiFilters = {
     [POI_TYPE_WAYSHRINE] = "wayshrine",
@@ -58,7 +59,7 @@ local poiFrame = "GeurtsESOBeastMinimap/POIFrame.dds"
 local wm = WINDOW_MANAGER
 local root, viewport, locationLabel, zoneLabel, objectiveLabel, mapButton, player, waypointMarker
 local questWorldGuides = {}
-local updateWaypointWorldGuide, updateNativeMarkerVisibility, readWorldCamera
+local updateWaypointWorldGuide, readWorldCamera
 local worldResumeAt, jumpPending = 0, false
 local panelWidth, contentInset, headerTextWidth
 local headerHeight, footerHeight = 44, 49
@@ -661,7 +662,6 @@ local function CreateUI()
         "GeurtsESOBeastQuestWorldGuide", questMarkersStyle.Icon("quest"))
     if questWorldGuides[1] then
         readWorldCamera = worldGuide.CreateCameraReader(root, addonName .. "WorldCamera")
-        updateNativeMarkerVisibility = worldGuide.CreateNativeVisibility()
     end
     updateWaypointWorldGuide = worldGuide.Create(root,
         "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue)
@@ -823,7 +823,7 @@ local function ReadData()
     end
     local ping = ZO_WorldMap_GetQuestPingData and ZO_WorldMap_GetQuestPingData()
     questData, poiData, focus = {}, {}, nil
-    local includeWorldQuests = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
+    local includeWorldQuests = questWorldGuides[1] and settings.pinFilters.replaceNativeMarkers
     local includeUntracked = includeWorldQuests or settings.pinFilters.questTurnIn or settings.pinFilters.questInProgress
     for index = 1, MAX_JOURNAL_QUESTS do
         if IsValidQuestIndex(index) then
@@ -1162,8 +1162,8 @@ local function HideExtraWorldGuides(first)
     for index = first, #questWorldGuides do questWorldGuides[index]() end
 end
 
-local function RenderWorldQuestGuides(project, replaceNative, camera)
-    if not replaceNative or not project or not camera or not questWorldGuides[1] then
+local function RenderWorldQuestGuides(project, showGuides, camera)
+    if not showGuides or not project or not camera or not questWorldGuides[1] then
         HideExtraWorldGuides(1)
         return
     end
@@ -1175,7 +1175,8 @@ local function RenderWorldQuestGuides(project, replaceNative, camera)
         if quest.exact and (not isOffer or settings.pinFilters.questAvailable) then
             for _, target in ipairs(quest.objectives or {quest}) do
                 local point = project(target, maxDistance)
-                if point then
+                -- Nearby native markers can identify the actual object inside a search area.
+                if point and (isOffer or point.distance > math.max(nativeQuestMarkerRange, point.areaRadius or 0)) then
                     candidates[#candidates + 1] = {quest = quest, target = target, point = point}
                 end
             end
@@ -1205,7 +1206,8 @@ local function RenderWorldQuestGuides(project, replaceNative, camera)
             count = count + 1
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, questMarkersStyle.Icon("quest"))
-            questWorldGuides[count](candidate.point, questMarkersStyle.Icon(quest.category), camera)
+            local category = quest.category == "questAvailable" and "questAvailable" or "quest"
+            questWorldGuides[count](candidate.point, questMarkersStyle.Icon(category), camera)
         end
     end
     HideExtraWorldGuides(count + 1)
@@ -1213,14 +1215,10 @@ end
 
 local function Update()
     local worldReady = IsWorldReady()
-    local replaceNative = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
     local project = UpdateMinimap(worldReady)
     local camera = project and readWorldCamera and readWorldCamera()
-    RenderWorldQuestGuides(project, replaceNative, camera)
+    RenderWorldQuestGuides(project, settings.pinFilters.replaceNativeMarkers, camera)
 
-    if updateNativeMarkerVisibility then
-        updateNativeMarkerVisibility(replaceNative, worldReady)
-    end
     if updateWaypointWorldGuide then
         -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
         local localWaypoint = project and settings.pinFilters.waypoint and waypoint and waypoint.mapId == map.id and waypoint
@@ -1233,7 +1231,6 @@ local function ResetWorldGuides()
     worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
     HideExtraWorldGuides(1)
     if updateWaypointWorldGuide then updateWaypointWorldGuide() end
-    if updateNativeMarkerVisibility then updateNativeMarkerVisibility(false, false) end
 end
 
 local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
