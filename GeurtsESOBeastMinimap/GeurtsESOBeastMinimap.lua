@@ -738,45 +738,63 @@ local function ReadWaypoint()
     end
 end
 
-local function HasQuestPosition(condition)
-    return condition and condition.insideCurrentMapWorld
-        and type(condition.xLoc) == "number" and condition.xLoc > -math.huge and condition.xLoc < math.huge
-        and type(condition.yLoc) == "number" and condition.yLoc > -math.huge and condition.yLoc < math.huge
+local function IsFinitePoint(x, y)
+    return type(x) == "number" and x > -math.huge and x < math.huge
+        and type(y) == "number" and y > -math.huge and y < math.huge
+end
+
+local function ReadQuestConditionPoint(condition)
+    if not condition then return end
+    local x, y = condition.xLoc, condition.yLoc
+    local state = condition.symbolicState
+    local symbolic = state ~= nil and state == QUEST_PIN_STATE_IS_SYMBOLIC_POSITION
+    local inMapWorld = condition.insideCurrentMapWorld and IsFinitePoint(x, y)
+    if inMapWorld and ZO_WorldMap_IsNormalizedPointInsideMapBounds(x, y) then
+        return x, y, symbolic, symbolic and 1 or 0
+    end
+    if state ~= nil and state == QUEST_PIN_STATE_HAS_ADDITIONAL_SYMBOLIC_POSITION then
+        local routeX, routeY = condition.additionalSymbolicLocX, condition.additionalSymbolicLocY
+        if IsFinitePoint(routeX, routeY) and ZO_WorldMap_IsNormalizedPointInsideMapBounds(routeX, routeY) then
+            return routeX, routeY, true, 1
+        end
+    end
+    if inMapWorld and not symbolic then return x, y, false, 2 end
 end
 
 local function ReadQuestLocation(questIndex, previous, ping)
     local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
-    if breadcrumbs and breadcrumbs.DoesQuestHavePendingTasks and breadcrumbs:DoesQuestHavePendingTasks(questIndex) then
-        if previous then
-            return previous.x, previous.y, previous.exact, previous.pinType, previous.stepIndex,
-                previous.conditionIndex, previous.position
-        end
-        return
-    end
-
     local steps = breadcrumbs and breadcrumbs:GetSteps(questIndex)
     local selectedStep = ping and ping.questIndex == questIndex and ping.stepIndex
     local selected = steps and steps[selectedStep]
     local pinned = selected and selected[ping.conditionIndex]
-    if HasQuestPosition(pinned) then
-        return pinned.xLoc, pinned.yLoc, true, pinned.pinType, selectedStep, ping.conditionIndex, pinned
+    local pinnedX, pinnedY, pinnedSymbolic = ReadQuestConditionPoint(pinned)
+    if pinnedX then
+        return pinnedX, pinnedY, true, pinned.pinType, selectedStep, ping.conditionIndex, pinned, pinnedSymbolic
     end
 
-    local best, bestPriority, bestStep, bestCondition
+    local best, bestPriority, bestStep, bestCondition, bestX, bestY, bestSymbolic
     for stepIndex, conditions in pairs(steps or {}) do
-        local stepPriority = stepIndex == selectedStep and 0 or 1
+        local stepPriority = stepIndex == (selectedStep or QUEST_MAIN_STEP_INDEX) and 0 or 1
         for conditionIndex, condition in pairs(conditions) do
-            if HasQuestPosition(condition) then
-                local inBounds = ZO_WorldMap_IsNormalizedPointInsideMapBounds(condition.xLoc, condition.yLoc)
-                local priority = stepPriority + (inBounds and 0 or 2)
+            local x, y, symbolic, pointPriority = ReadQuestConditionPoint(condition)
+            if x then
+                local priority = stepPriority + 2 * pointPriority
                 if not best or priority < bestPriority or (priority == bestPriority and (stepIndex < bestStep
                     or (stepIndex == bestStep and conditionIndex < bestCondition))) then
                     best, bestPriority, bestStep, bestCondition = condition, priority, stepIndex, conditionIndex
+                    bestX, bestY, bestSymbolic = x, y, symbolic
                 end
             end
         end
     end
-    if best then return best.xLoc, best.yLoc, true, best.pinType, bestStep, bestCondition, best end
+    if best then return bestX, bestY, true, best.pinType, bestStep, bestCondition, best, bestSymbolic end
+    if breadcrumbs and breadcrumbs.DoesQuestHavePendingTasks and breadcrumbs:DoesQuestHavePendingTasks(questIndex) then
+        if previous then
+            return previous.x, previous.y, previous.exact, previous.pinType, previous.stepIndex,
+                previous.conditionIndex, previous.position, previous.symbolic
+        end
+        return
+    end
     local _, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
     if zoneIndex and zoneIndex > 0 then
         if poiIndex and poiIndex > 0 then
@@ -821,12 +839,12 @@ local function ReadData()
                 local id = GetJournalQuestId(index)
                 local previous = previousByIndex[index]
                 if previous and previous.id ~= id then previous = nil end
-                local x, y, exact, pinType, stepIndex, conditionIndex, position = ReadQuestLocation(index, previous, ping)
+                local x, y, exact, pinType, stepIndex, conditionIndex, position, symbolic = ReadQuestLocation(index, previous, ping)
                 local category = questMarkersStyle.Category(level, ending, pinType)
                 if includeWorldQuests or category == "quest" or settings.pinFilters[category] then
                     local quest = {
                         index = index, id = id, x = x, y = y, exact = exact, category = category, position = position,
-                        pinType = pinType, level = level, stepIndex = stepIndex, conditionIndex = conditionIndex,
+                        pinType = pinType, level = level, stepIndex = stepIndex, conditionIndex = conditionIndex, symbolic = symbolic,
                     }
                     if level == TRACKING_LEVEL_ASSISTED then
                         table.insert(questData, 1, quest)
@@ -1068,7 +1086,8 @@ local function RenderNavigation(px, py, project)
     dotCount = countDots
     local point, objective
     if target then
-        objective = "TRACKED OBJECTIVE"
+        objective = (target.symbolic or (target.position and target.position.isBreadcrumb)) and "QUEST ROUTE"
+            or "TRACKED OBJECTIVE"
         if project and target.exact then point = project(target) end
         local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
         local meters = compassMeters or (point and point.distance)
@@ -1084,7 +1103,6 @@ local function RenderNavigation(px, py, project)
         objectiveLabel:SetColor(unpack(colors.blue))
     end
     SetObjectiveText(objective)
-    return point
 end
 
 local function IsWorldReady()
@@ -1136,14 +1154,15 @@ local function UpdateMinimap(worldReady)
     player:SetHidden(not settings.pinFilters.player)
     if settings.pinFilters.player then player:SetTextureRotation(GetPlayerCameraHeading() or heading or 0) end
     local project = worldReady and worldGuide.CreateProjector(px, py)
-    return RenderNavigation(px, py, project), project
+    RenderNavigation(px, py, project)
+    return project
 end
 
 local function HideExtraWorldGuides(first)
     for index = first, #questWorldGuides do questWorldGuides[index]() end
 end
 
-local function RenderWorldQuestGuides(project, focusedPoint, replaceNative, camera)
+local function RenderWorldQuestGuides(project, replaceNative, camera)
     if not project or not camera or not questWorldGuides[1] then
         HideExtraWorldGuides(1)
         return
@@ -1151,24 +1170,17 @@ local function RenderWorldQuestGuides(project, focusedPoint, replaceNative, came
     local range = worldQuestRanges[settings.worldQuestRangeIndex]
     local maxDistance = range > 0 and range or nil
     local queryDistance = maxDistance and math.max(maxDistance, nativeMarkerHideRange)
-    local count = 0
-    if not replaceNative then
-        local showFocused = focusedPoint and (not maxDistance or focusedPoint.distance <= maxDistance)
-        questWorldGuides[1](showFocused and focusedPoint, nil, camera)
-        if showFocused then count = 1 end
-    end
-
     local candidates, nearestDistance = {}, nil
     for _, quest in ipairs(questData or {}) do
-        local position = quest.position
-        local symbolic = position and QUEST_PIN_STATE_IS_SYMBOLIC_POSITION
-            and position.symbolicState == QUEST_PIN_STATE_IS_SYMBOLIC_POSITION
         local isOffer = quest.category == "questAvailable"
-        local show = isOffer and settings.pinFilters.questAvailable or (not isOffer and replaceNative)
-        if show and quest.exact and not symbolic then
+        local isFocused = focus ~= nil and quest.index == focus
+        local show = isOffer and settings.pinFilters.questAvailable or (not isOffer and (replaceNative or isFocused))
+        if show and quest.exact then
             local point = project(quest, queryDistance)
             if point then
-                if not nearestDistance or point.distance < nearestDistance then nearestDistance = point.distance end
+                if not quest.symbolic and (not nearestDistance or point.distance < nearestDistance) then
+                    nearestDistance = point.distance
+                end
                 if not maxDistance or point.distance <= maxDistance then
                     candidates[#candidates + 1] = {quest = quest, point = point}
                 end
@@ -1183,7 +1195,7 @@ local function RenderWorldQuestGuides(project, focusedPoint, replaceNative, came
         return a.quest.id < b.quest.id
     end)
 
-    local locations = {}
+    local count, locations = 0, {}
     for _, candidate in ipairs(candidates) do
         local quest = candidate.quest
         local location = string.format("%.4f:%.4f", quest.x, quest.y)
@@ -1193,7 +1205,7 @@ local function RenderWorldQuestGuides(project, focusedPoint, replaceNative, came
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, questMarkersStyle.Icon("quest"))
             questWorldGuides[count](candidate.point, questMarkersStyle.WorldIcon(quest.category,
-                quest.position and quest.position.isBreadcrumb), camera)
+                quest.symbolic or (quest.position and quest.position.isBreadcrumb)), camera)
         end
     end
     HideExtraWorldGuides(count + 1)
@@ -1209,9 +1221,9 @@ end
 local function Update()
     local worldReady = IsWorldReady()
     local replaceNative = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
-    local questPoint, project = UpdateMinimap(worldReady)
+    local project = UpdateMinimap(worldReady)
     local camera = project and readWorldCamera and readWorldCamera()
-    local nearestDistance = RenderWorldQuestGuides(project, questPoint, replaceNative, camera)
+    local nearestDistance = RenderWorldQuestGuides(project, replaceNative, camera)
 
     if updateNativeMarkerVisibility then
         local nativeRange = nativeMarkersNearby and nativeMarkerHideRange or nativeMarkerShowRange
@@ -1276,6 +1288,18 @@ local function OnLoad(_, name)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADDED, RefreshQuestOffers)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_COMPLETE, RefreshQuestOffers)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, RefreshQuestOffers)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADVANCED, function(_, questIndex)
+        for index, quest in ipairs(questData or {}) do
+            if quest.index == questIndex then
+                table.remove(questData, index)
+                break
+            end
+        end
+        dataAt = 0
+    end)
+    if WORLD_MAP_QUEST_BREADCRUMBS then
+        WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)
+    end
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
         questOffers.Invalidate()
         playerActive, jumpPending = true, false
