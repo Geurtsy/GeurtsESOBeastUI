@@ -4,7 +4,8 @@ local NAME = "GeurtsWoodlandHUDQuestTracker"
 local ABANDON_DIALOG = NAME .. "Abandon"
 local DEFAULT_WIDTH, MIN_WIDTH, INSET = 340, 280, 20
 local CORNER_RADIUS, CORNER_INSET = 12, 9
-local ROW_HEIGHT, DEFAULT_PAGE_SIZE, ROW_BUTTON_GAP = 82, 3, 8
+local ROW_HEIGHT, DEFAULT_PAGE_SIZE, ROW_BUTTON_GAP = 96, 3, 8
+local ROW_DETAILS_HEIGHT = 61
 local FOOTER_BUTTON_HEIGHT, FOOTER_GAP, NAV_HEIGHT = 23, 4, 22
 local FOOTER_HEIGHT = 2 * FOOTER_BUTTON_HEIGHT + FOOTER_GAP
 local NAV_SPACE = NAV_HEIGHT + FOOTER_GAP
@@ -25,6 +26,21 @@ local function FindQuest(id)
     for index = 1, MAX_JOURNAL_QUESTS do
         if IsValidQuestIndex(index) and GetJournalQuestId(index) == id then return index end
     end
+end
+
+local function ReadLocation(index)
+    local zone, objective, zoneIndex, poiIndex = GetJournalQuestLocationInfo(index)
+    if (not zone or zone == "") and zoneIndex and zoneIndex > 0 then
+        zone = GetZoneNameByIndex(zoneIndex)
+    end
+    if (not objective or objective == "") and zoneIndex and zoneIndex > 0 and poiIndex and poiIndex > 0 then
+        objective = GetPOIInfo(zoneIndex, poiIndex)
+    end
+    zone = zo_strformat("<<C:1>>", zone or "")
+    objective = zo_strformat("<<C:1>>", objective or "")
+    if objective == "" or objective == zone then return zone end
+    if zone == "" then return objective end
+    return objective .. " · " .. zone
 end
 
 local function ReadJournal()
@@ -363,11 +379,11 @@ end
 
 local function ShowJournalTooltip(tooltip, index, ending)
     local name, background, step, _, override, _, _, _, _, questType = GetJournalQuestInfo(index)
-    local zone = GetJournalQuestLocationInfo(index) or ""
+    local location = ReadLocation(index)
     local questTypeName = GetString("SI_QUESTTYPE", questType)
     if questTypeName == "" then questTypeName = "Quest" end
     tooltip:AddLine(name, "ZoFontWinH3")
-    tooltip:AddLine(zone ~= "" and questTypeName .. " · " .. zone or questTypeName, "ZoFontGameSmall")
+    tooltip:AddLine(location ~= "" and questTypeName .. " · " .. location or questTypeName, "ZoFontGameSmall")
     if background and background ~= "" then
         tooltip:AddVerticalPadding(6)
         tooltip:AddLine("Background", "ZoFontWinH5")
@@ -426,18 +442,41 @@ function tracker:OpenQuestJournal(quest)
     journal:OpenQuestJournalToQuest(index)
 end
 
+local function HookJournalLocation()
+    local journal = ZO_QUEST_JOURNAL_QUESTS_KEYBOARD
+    if not journal or not journal.RefreshDetails or not journal.bgText then return end
+
+    local background = journal.bgText
+    local label = WINDOW_MANAGER:CreateControl(NAME .. "JournalLocation", background:GetParent(), CT_LABEL)
+    label:SetFont("ZoFontGameSmall")
+    label:SetColor(1, 0.82, 0.46, 1)
+    label:SetHeight(18)
+    label:SetMaxLineCount(1)
+    label:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    label:SetAnchor(BOTTOMLEFT, background, TOPLEFT, 0, -5)
+    label:SetAnchor(BOTTOMRIGHT, background, TOPRIGHT, 0, -5)
+    label:SetHidden(true)
+
+    SecurePostHook(journal, "RefreshDetails", function(self)
+        local index = self:GetSelectedQuestIndex()
+        local location = index and IsValidQuestIndex(index) and ReadLocation(index) or ""
+        label:SetText(location)
+        label:SetHidden(location == "")
+    end)
+end
+
 local function RowButtonWidth(width)
     return (width - 3 * ROW_BUTTON_GAP) / 4
 end
 
 function tracker:ResizeRowWidth(row, width)
-    for _, control in ipairs({row.control, row.details, row.title, row.objective, row.divider}) do
+    for _, control in ipairs({row.control, row.details, row.title, row.location, row.objective, row.divider}) do
         control:SetWidth(width)
     end
     local buttonWidth = RowButtonWidth(width)
     for index, button in ipairs({row.track, row.pins, row.detailsButton, row.abandon}) do
         button:SetWidth(buttonWidth)
-        self.style.Anchor(button, TOPLEFT, row.control, (index - 1) * (buttonWidth + ROW_BUTTON_GAP), 48)
+        self.style.Anchor(button, TOPLEFT, row.control, (index - 1) * (buttonWidth + ROW_BUTTON_GAP), ROW_DETAILS_HEIGHT + 1)
     end
 end
 
@@ -460,10 +499,12 @@ function tracker:CreateRow(index)
     local colors = style.colors
     local width = self.layoutWidth - 2 * INSET
     local row = {control = style.Control(self.panel, CT_CONTROL, width, ROW_HEIGHT, INSET, INSET + (index - 1) * ROW_HEIGHT)}
-    local details = style.Control(row.control, CT_CONTROL, width, 47, 0, 0)
+    local details = style.Control(row.control, CT_CONTROL, width, ROW_DETAILS_HEIGHT, 0, 0)
     row.details = details
     row.title = style.Label(details, width, 19, 0, 0, 14, colors.text, nil, true, true)
-    row.objective = style.Label(details, width, 28, 0, 19, 12, colors.muted, nil, false, true)
+    row.location = style.Label(details, width, 14, 0, 19, 11, colors.muted, nil, false, true)
+    row.location:SetMaxLineCount(1)
+    row.objective = style.Label(details, width, 28, 0, 33, 12, colors.muted, nil, false, true)
     row.objective:SetMaxLineCount(2)
     row.objective:SetVerticalAlignment(TEXT_ALIGN_TOP)
     details:SetMouseEnabled(true)
@@ -477,16 +518,17 @@ function tracker:CreateRow(index)
         if self.tooltipRow == row then self:HideQuestTooltip() end
     end)
     local buttonWidth = RowButtonWidth(width)
-    row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, 48,
+    local buttonTop = ROW_DETAILS_HEIGHT + 1
+    row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, buttonTop,
         function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true, stretch = true})
-    row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + ROW_BUTTON_GAP, 48,
+    row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + ROW_BUTTON_GAP, buttonTop,
         function() if row.quest then self:ToggleQuestPins(row.quest) end end, {rounded = true, stretch = true})
     local detailsLabel
-    row.detailsButton, detailsLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + ROW_BUTTON_GAP), 48,
+    row.detailsButton, detailsLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + ROW_BUTTON_GAP), buttonTop,
         function() if row.quest then self:OpenQuestJournal(row.quest) end end, {rounded = true, stretch = true})
     detailsLabel:SetText("Details")
     local abandonLabel
-    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 3 * (buttonWidth + ROW_BUTTON_GAP), 48,
+    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 3 * (buttonWidth + ROW_BUTTON_GAP), buttonTop,
         function() if row.quest then self:ConfirmAbandon(row.quest) end end,
         {rounded = true, stretch = true, border = colors.red})
     abandonLabel:SetText("Abandon")
@@ -549,6 +591,10 @@ function tracker:Render(quests, visible, global)
         if quest then
             style.Color(row.title, quest.focused and style.colors.gold or style.colors.text)
             row.title:SetText(quest.name)
+            local location = ReadLocation(quest.index)
+            row.location:SetText(location)
+            row.location:SetHidden(location == "")
+            style.Anchor(row.objective, TOPLEFT, row.details, 0, location == "" and 19 or 33)
             row.objective:SetText(ReadObjective(quest))
             row.trackLabel:SetText(quest.tracked and "Untrack" or "Track")
             local keepOnCompass = KeepOnCompass(quest)
@@ -792,5 +838,6 @@ function tracker:Initialize(parent, settings, style)
             {text = SI_DIALOG_CANCEL},
         },
     })
+    HookJournalLocation()
     self:RegisterEvents()
 end
