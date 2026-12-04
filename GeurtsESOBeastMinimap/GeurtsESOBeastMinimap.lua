@@ -12,6 +12,7 @@ local defaultPadding, minPadding, maxPadding = 14, 8, 32
 local size, padding = defaultSize, defaultPadding
 local layoutDragUpdate = addonName .. "LayoutDrag"
 local updateMs, dataMs = 70, 650
+local worldPinLimit, worldPinRange, worldLoadSettleMs = 6, 80, 250
 local sliderColumnWidth, defaultSliderStep, maxSliderStep = 34, 8, 16
 local minPinSizeStep = -10
 local maxZoomMultiplier = 2
@@ -39,6 +40,8 @@ local filterOptions = {
     {"dungeon", "Dungeons & delves"},
     {"house", "Homes"},
     {"landmark", "Other landmarks"},
+    {"replaceNativeMarkers", "Replace native markers", true,
+        "Show nearby quest guides and hide all ESO floating markers, including quest giver icons."},
 }
 local poiFilters = {
     [POI_TYPE_WAYSHRINE] = "wayshrine",
@@ -51,7 +54,9 @@ local playerIcon = "GeurtsESOBeastMinimap/PlayerChevron.dds"
 local poiFrame = "GeurtsESOBeastMinimap/POIFrame.dds"
 local wm = WINDOW_MANAGER
 local root, viewport, locationLabel, zoneLabel, objectiveLabel, mapButton, player, waypointMarker
-local updateQuestWorldGuide, updateWaypointWorldGuide
+local questWorldGuides = {}
+local updateWaypointWorldGuide, updateNativeMarkerVisibility
+local worldResumeAt, jumpPending = 0, false
 local panelWidth, contentInset, headerTextWidth
 local headerHeight, footerHeight = 44, 49
 local mapTitle, mapZone = "", ""
@@ -275,7 +280,8 @@ local function CreateOptions(mapControl)
 
     for index, option in ipairs(filterOptions) do
         local key, title = unpack(option)
-        local row, label = HudButton(section, panelWidth - 2 * inset, rowHeight, title, nil, TEXT_ALIGN_LEFT)
+        local tooltip = option[4] and function() return title, option[4] end
+        local row, label = HudButton(section, panelWidth - 2 * inset, rowHeight, title, tooltip, TEXT_ALIGN_LEFT)
         row:SetAnchor(TOPLEFT, section, TOPLEFT, inset, inset + (index - 1) * rowHeight)
 
         local box = wm:CreateControl(nil, row, CT_BACKDROP)
@@ -296,6 +302,7 @@ local function CreateOptions(mapControl)
         end
         row:SetHandler("OnClicked", function()
             settings.pinFilters[key] = not settings.pinFilters[key]
+            dataAt = 0
             UpdateRow()
         end)
         UpdateRow()
@@ -624,8 +631,9 @@ local function CreateUI()
     CreateLayoutGrips()
     applyLayout(settings.mapSize)
     PositionPanel(settings.position)
-    updateQuestWorldGuide = worldGuide.Create(root,
+    questWorldGuides[1] = worldGuide.Create(root,
         "GeurtsESOBeastQuestWorldGuide", questMarkersStyle.Icon("quest"))
+    if questWorldGuides[1] then updateNativeMarkerVisibility = worldGuide.CreateNativeVisibility() end
     updateWaypointWorldGuide = worldGuide.Create(root,
         "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue)
 
@@ -708,7 +716,8 @@ local function ReadQuestLocation(questIndex, previous, ping)
     local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
     if breadcrumbs and breadcrumbs.DoesQuestHavePendingTasks and breadcrumbs:DoesQuestHavePendingTasks(questIndex) then
         if previous then
-            return previous.x, previous.y, previous.exact, previous.pinType, previous.stepIndex, previous.conditionIndex
+            return previous.x, previous.y, previous.exact, previous.pinType, previous.stepIndex,
+                previous.conditionIndex, previous.position
         end
         return
     end
@@ -718,7 +727,7 @@ local function ReadQuestLocation(questIndex, previous, ping)
     local selected = steps and steps[selectedStep]
     local pinned = selected and selected[ping.conditionIndex]
     if HasQuestPosition(pinned) then
-        return pinned.xLoc, pinned.yLoc, true, pinned.pinType, selectedStep, ping.conditionIndex
+        return pinned.xLoc, pinned.yLoc, true, pinned.pinType, selectedStep, ping.conditionIndex, pinned
     end
 
     local best, bestPriority, bestStep, bestCondition
@@ -732,7 +741,7 @@ local function ReadQuestLocation(questIndex, previous, ping)
             end
         end
     end
-    if best then return best.xLoc, best.yLoc, true, best.pinType, bestStep, bestCondition end
+    if best then return best.xLoc, best.yLoc, true, best.pinType, bestStep, bestCondition, best end
     local _, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
     if zoneIndex and zoneIndex > 0 then
         if poiIndex and poiIndex > 0 then
@@ -763,7 +772,8 @@ local function ReadData()
     for _, quest in ipairs(questData or {}) do previousByIndex[quest.index] = quest end
     local ping = ZO_WorldMap_GetQuestPingData and ZO_WorldMap_GetQuestPingData()
     questData, poiData, focus = {}, {}, nil
-    local includeUntracked = settings.pinFilters.questTurnIn or settings.pinFilters.questInProgress
+    local includeWorldQuests = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
+    local includeUntracked = includeWorldQuests or settings.pinFilters.questTurnIn or settings.pinFilters.questInProgress
     for index = 1, MAX_JOURNAL_QUESTS do
         if IsValidQuestIndex(index) then
             local level = GetTrackingLevel(TRACK_TYPE_QUEST, index, 0)
@@ -774,11 +784,11 @@ local function ReadData()
                 local id = GetJournalQuestId(index)
                 local previous = previousByIndex[index]
                 if previous and previous.id ~= id then previous = nil end
-                local x, y, exact, pinType, stepIndex, conditionIndex = ReadQuestLocation(index, previous, ping)
+                local x, y, exact, pinType, stepIndex, conditionIndex, position = ReadQuestLocation(index, previous, ping)
                 local category = questMarkersStyle.Category(level, ending, pinType)
-                if category == "quest" or settings.pinFilters[category] then
+                if includeWorldQuests or category == "quest" or settings.pinFilters[category] then
                     local quest = {
-                        index = index, id = id, x = x, y = y, exact = exact, category = category,
+                        index = index, id = id, x = x, y = y, exact = exact, category = category, position = position,
                         pinType = pinType, level = level, stepIndex = stepIndex, conditionIndex = conditionIndex,
                     }
                     if level == TRACKING_LEVEL_ASSISTED then
@@ -950,7 +960,7 @@ local function RenderPOIs(px, py)
     for index = count + 1, #pois do pois[index]:SetHidden(true) end
 end
 
-local function RenderNavigation(px, py)
+local function RenderNavigation(px, py, project)
     local occupied, targetX, targetY = {}, nil, nil
     local target
     local showWaypoint = waypoint and settings.pinFilters.waypoint
@@ -1017,7 +1027,7 @@ local function RenderNavigation(px, py)
     local point, objective
     if target then
         objective = "TRACKED OBJECTIVE"
-        point = worldGuide.Project(target.exact and target, px, py)
+        if project and target.exact then point = project(target) end
         local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
         local meters = compassMeters or (point and point.distance)
         if meters then
@@ -1035,8 +1045,14 @@ local function RenderNavigation(px, py)
     return point
 end
 
-local function UpdateMinimap()
-    if not playerActive or not IsPlayerActivated() then return end
+local function IsWorldReady()
+    return playerActive and not jumpPending and IsPlayerActivated()
+        and not root:IsControlHidden() and HUD_FRAGMENT:IsShowing()
+        and not IsUnitDead("player") and GetFrameTimeMilliseconds() >= worldResumeAt
+end
+
+local function UpdateMinimap(worldReady)
+    if not playerActive or jumpPending or not IsPlayerActivated() then return end
     if ZO_WorldMap_IsWorldMapShowing() then
         ReadWaypoint()
         return
@@ -1077,19 +1093,78 @@ local function UpdateMinimap()
     RenderPOIs(px, py)
     player:SetHidden(not settings.pinFilters.player)
     if settings.pinFilters.player then player:SetTextureRotation(GetPlayerCameraHeading() or heading or 0) end
-    return RenderNavigation(px, py), px, py
+    local project = worldReady and worldGuide.CreateProjector(px, py)
+    return RenderNavigation(px, py, project), project
+end
+
+local function HideExtraWorldGuides(first)
+    for index = first, #questWorldGuides do questWorldGuides[index]() end
+end
+
+local function RenderWorldQuestGuides(project, focusedPoint, replaceNative)
+    if not project or not questWorldGuides[1] then
+        HideExtraWorldGuides(1)
+        return
+    end
+    if not replaceNative then
+        questWorldGuides[1](focusedPoint)
+        HideExtraWorldGuides(2)
+        return
+    end
+
+    local candidates = {}
+    for _, quest in ipairs(questData or {}) do
+        local position = quest.position
+        local symbolic = position and QUEST_PIN_STATE_IS_SYMBOLIC_POSITION
+            and position.symbolicState == QUEST_PIN_STATE_IS_SYMBOLIC_POSITION
+        if quest.exact and not symbolic then
+            local point = project(quest, worldPinRange)
+            if point then candidates[#candidates + 1] = {quest = quest, point = point} end
+        end
+    end
+    table.sort(candidates, function(a, b)
+        local aFocused, bFocused = a.quest.index == focus, b.quest.index == focus
+        if aFocused ~= bFocused then return aFocused end
+        if a.point.distance ~= b.point.distance then return a.point.distance < b.point.distance end
+        return a.quest.index < b.quest.index
+    end)
+
+    local count, locations = 0, {}
+    for _, candidate in ipairs(candidates) do
+        local quest = candidate.quest
+        local location = string.format("%.4f:%.4f", quest.x, quest.y)
+        if not locations[location] then
+            locations[location] = true
+            count = count + 1
+            questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
+                addonName .. "WorldQuest" .. count, questMarkersStyle.Icon("quest"))
+            questWorldGuides[count](candidate.point, questMarkersStyle.WorldIcon(quest.category,
+                quest.position and quest.position.isBreadcrumb))
+            if count == worldPinLimit then break end
+        end
+    end
+    HideExtraWorldGuides(count + 1)
 end
 
 local function Update()
-    local questPoint, px, py = UpdateMinimap()
-    if updateQuestWorldGuide then
-        updateQuestWorldGuide(questPoint)
-    end
+    local worldReady = IsWorldReady()
+    local replaceNative = updateNativeMarkerVisibility and settings.pinFilters.replaceNativeMarkers
+    if updateNativeMarkerVisibility then updateNativeMarkerVisibility(replaceNative, worldReady) end
+    local questPoint, project = UpdateMinimap(worldReady)
+    RenderWorldQuestGuides(project, questPoint, replaceNative)
     if updateWaypointWorldGuide then
         -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
-        local localWaypoint = px and waypoint and waypoint.mapId == map.id and waypoint
-        updateWaypointWorldGuide(worldGuide.Project(localWaypoint, px, py))
+        local localWaypoint = project and settings.pinFilters.waypoint and waypoint and waypoint.mapId == map.id and waypoint
+        updateWaypointWorldGuide(localWaypoint and project(localWaypoint))
     end
+end
+
+local function ResetWorldGuides()
+    map, questData, poiData, focus, dataAt, syncAt = nil, nil, nil, nil, 0, 0
+    worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
+    HideExtraWorldGuides(1)
+    if updateWaypointWorldGuide then updateWaypointWorldGuide() end
+    if updateNativeMarkerVisibility then updateNativeMarkerVisibility(false, false) end
 end
 
 local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
@@ -1125,14 +1200,23 @@ local function OnLoad(_, name)
     playerActive = IsPlayerActivated()
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_MAP_PING, OnMapPing)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
-        playerActive = true
-        map, dataAt, syncAt = nil, 0, 0
+        playerActive, jumpPending = true, false
+        ResetWorldGuides()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_DEACTIVATED, function()
         playerActive = false
         FinishLayoutDrag(false)
-        Update()
+        ResetWorldGuides()
     end)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PREPARE_FOR_JUMP, function()
+        jumpPending = true
+        ResetWorldGuides()
+    end)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_JUMP_FAILED, function()
+        jumpPending = false
+        ResetWorldGuides()
+    end)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_LINKED_WORLD_POSITION_CHANGED, ResetWorldGuides)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_SCREEN_RESIZED, function()
         FinishLayoutDrag(false)
         applyLayout(settings.mapSize)

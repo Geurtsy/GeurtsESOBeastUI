@@ -15,6 +15,8 @@ local styles = {
 }
 for _, style in pairs(styles) do
     style.icon = assetRoot .. "QuestReticle" .. style.texture .. ".dds"
+    style.worldIcon = assetRoot .. "QuestWorld" .. style.texture .. ".dds"
+    style.routeIcon = assetRoot .. "QuestDoor" .. style.texture .. ".dds"
 end
 local endingPinTypes = {}
 local compassDrawLevels = {}
@@ -29,6 +31,11 @@ end
 
 function markers.Icon(category)
     return styles[category].icon
+end
+
+function markers.WorldIcon(category, isBreadcrumb)
+    local style = styles[category]
+    return isBreadcrumb and style.routeIcon or style.worldIcon
 end
 
 function markers.Color(category)
@@ -123,7 +130,7 @@ local function QueueCompassStyles()
     end, 75)
 end
 
--- ESO owns floating-marker textures. Re-registering them during an area load can crash the client.
+-- ESO owns native floating-marker textures. ESOBeast draws its world markers separately.
 function markers.Initialize()
     RegisterQuestPinStyles()
     if SecurePostHook then

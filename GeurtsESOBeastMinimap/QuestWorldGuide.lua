@@ -15,9 +15,8 @@ local function Round(value)
     return math.floor(value + 0.5)
 end
 
-function worldGuide.Project(target, playerX, playerY)
-    if not canProject or not target or not IsFinite(target.x) or not IsFinite(target.y) then return end
-    if not IsFinite(playerX) or not IsFinite(playerY) then return end
+function worldGuide.CreateProjector(playerX, playerY)
+    if not canProject or not IsFinite(playerX) or not IsFinite(playerY) then return end
 
     local zoneId, worldX, worldY, worldZ = GetUnitRawWorldPosition("player")
     if not zoneId or zoneId <= 0 or not IsFinite(worldX) or not IsFinite(worldY) or not IsFinite(worldZ) then return end
@@ -44,15 +43,18 @@ function worldGuide.Project(target, playerX, playerY)
     local playerOffsetX, playerOffsetZ = WorldOffset(playerX, playerY)
     if playerOffsetX^2 + playerOffsetZ^2 > allowedPlayerOffset^2 then return end
 
-    local offsetX, offsetZ = WorldOffset(target.x, target.y)
-    local distance = math.sqrt(offsetX^2 + offsetZ^2) / 100
-    if not IsFinite(distance) then return end
+    return function(target, maxDistance)
+        if not target or not IsFinite(target.x) or not IsFinite(target.y) then return end
+        local offsetX, offsetZ = WorldOffset(target.x, target.y)
+        local distance = math.sqrt(offsetX^2 + offsetZ^2) / 100
+        if not IsFinite(distance) or (maxDistance and distance > maxDistance) then return end
 
-    -- Map pins provide a horizontal position without altitude.
-    local x, y, z = WorldPositionToGuiRender3DPosition(
-        Round(worldX + offsetX), Round(worldY + guideHeight), Round(worldZ + offsetZ))
-    if IsFinite(x) and IsFinite(y) and IsFinite(z) then
-        return {x = x, y = y, z = z, distance = distance}
+        -- Map pins provide a horizontal position without altitude.
+        local x, y, z = WorldPositionToGuiRender3DPosition(
+            Round(worldX + offsetX), Round(worldY + guideHeight), Round(worldZ + offsetZ))
+        if IsFinite(x) and IsFinite(y) and IsFinite(z) then
+            return {x = x, y = y, z = z, distance = distance}
+        end
     end
 end
 
@@ -85,18 +87,63 @@ function worldGuide.Create(parent, guideName, icon, color)
     guide:Set3DRenderSpaceSystem(GUI_RENDER_3D_SPACE_SYSTEM_WORLD)
     guide:Set3DRenderSpaceUsesDepthBuffer(false)
 
-    return function(point)
+    local visible, currentIcon = false, icon
+    return function(point, markerIcon)
         local heading = point and GetPlayerCameraHeading()
         if not IsFinite(heading) then
-            guide:SetHidden(true)
+            if visible then guide:SetHidden(true) end
+            visible = false
             return
         end
 
+        markerIcon = markerIcon or icon
+        if markerIcon ~= currentIcon then
+            guide:SetTexture(markerIcon)
+            currentIcon = markerIcon
+        end
         local x, y, z, distance = LimitRenderDistance(guide, guideName, point.x, point.y, point.z, point.distance)
         local size = math.max(0.35, math.min(maxRenderDistance, distance) * 0.032)
         guide:Set3DLocalDimensions(size, size)
         guide:Set3DRenderSpaceOrigin(x, y, z)
         guide:Set3DRenderSpaceOrientation(0, heading, 0)
-        guide:SetHidden(false)
+        if not visible then guide:SetHidden(false) end
+        visible = true
+    end
+end
+
+function worldGuide.CreateNativeVisibility()
+    if not SetFloatingMarkerGlobalAlpha or not SecurePostHook then return end
+
+    local suppressing, masked, writing = false, false, false
+    local nativeAlpha = 1
+    local function Apply(alpha)
+        writing = true
+        SetFloatingMarkerGlobalAlpha(alpha)
+        writing = false
+    end
+
+    -- Observe visibility only. ESO still owns every native marker and its texture.
+    SecurePostHook("SetFloatingMarkerGlobalAlpha", function(alpha)
+        if writing then return end
+        nativeAlpha = alpha
+        masked = suppressing and alpha > 0
+        if masked then Apply(0) end
+    end)
+
+    return function(replaceNative, worldReady)
+        if not worldReady then
+            suppressing = false
+            return
+        end
+        if replaceNative then
+            if not suppressing then
+                masked = nativeAlpha > 0
+                if masked then Apply(0) end
+            end
+        elseif masked then
+            Apply(nativeAlpha)
+            masked = false
+        end
+        suppressing = replaceNative
     end
 end
