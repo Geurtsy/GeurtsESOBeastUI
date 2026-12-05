@@ -15,7 +15,6 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
     private static readonly string SettingsFile = Path.Combine(DataDirectory, "settings.json");
     internal static readonly string LogFile = Path.Combine(DataDirectory, "updater.log");
-    internal bool NeedsWatcher => AutoUpdate || ReportCrashes;
     internal bool UsesAutoDetection => AutoDetect ?? (AddOnsPath is null || EsoFolders.IsStandardAddOnsPath(AddOnsPath));
 
     internal string? ResolveAddOnsPath() => UsesAutoDetection ? EsoFolders.DetectAddOns() : AddOnsPath;
@@ -35,39 +34,47 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         Directory.CreateDirectory(DataDirectory);
         using var registrationLock = new Mutex(false, RegistrationMutex);
         AcquireRegistrationLock(registrationLock);
-        try { ApplySettings(); }
+        try { Save(); }
         finally { registrationLock.ReleaseMutex(); }
     }
 
-    private void ApplySettings()
+    internal static string RegisterInstaller()
     {
-        using var run = Registry.CurrentUser.CreateSubKey(RunKey);
-        var previous = Load();
-        var registration = run.GetValue(AppName) as string;
-        var installed = ReadResidentPath(registration);
-        var installedVersion = installed is not null && File.Exists(installed) ? SelfUpdater.ReadVersion(installed) : null;
-        var resident = !NeedsWatcher ? null
-            : installedVersion >= SelfUpdater.CurrentVersion ? installed : SelfUpdater.StageCurrentInstaller();
+        Directory.CreateDirectory(DataDirectory);
+        using var registrationLock = new Mutex(false, RegistrationMutex);
+        AcquireRegistrationLock(registrationLock);
         try
         {
+            using var run = Registry.CurrentUser.CreateSubKey(RunKey);
+            var installed = ReadResidentPath(run.GetValue(AppName) as string);
+            var installedVersion = installed is not null && File.Exists(installed) ? SelfUpdater.ReadVersion(installed) : null;
+            if (installedVersion >= SelfUpdater.CurrentVersion) return installed!;
+
+            var resident = SelfUpdater.StageCurrentInstaller();
+            var previous = Load();
             if (installedVersion < FirstSelfUpdatingInstaller && previous.AutoUpdate)
             {
-                // Older watchers only stop in response to the preference, not a changed startup path.
+                // Older watchers need the preference turned off before they release the mutex.
                 (previous with { AutoUpdate = false }).Save();
-                using var watcher = new Mutex(false, WatcherMutex);
-                if (!TryAcquire(watcher, TimeSpan.FromSeconds(40)))
-                    throw new IOException("The previous updater is still busy. Run Install / Update again once it finishes.");
-                watcher.ReleaseMutex();
+                try
+                {
+                    using var watcher = new Mutex(false, WatcherMutex);
+                    if (!TryAcquire(watcher, TimeSpan.FromSeconds(40)))
+                        throw new IOException("The previous updater is still busy. Try reopening the installer once it finishes.");
+                    watcher.ReleaseMutex();
+                }
+                finally { previous.Save(); }
             }
-            Save();
-            if (resident is null) run.DeleteValue(AppName, throwOnMissingValue: false);
-            else RegisterWatcher(run, resident, registration);
+            SetStartupPath(run, resident);
+            return resident;
         }
-        catch
-        {
-            previous.Save();
-            throw;
-        }
+        finally { registrationLock.ReleaseMutex(); }
+    }
+
+    internal static void StartWatcher()
+    {
+        var resident = RegisterInstaller();
+        using var watcher = SelfUpdater.Start(resident, "--watch");
     }
 
     internal static bool IsRegisteredWatcher()
@@ -76,7 +83,8 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         return IsCurrentProcess(ReadResidentPath(run?.GetValue(AppName) as string));
     }
 
-    internal static bool ActivateUpgrade(string replacement, bool updateAddonsOnStart)
+    internal static bool ActivateUpgrade(string replacement, CancellationToken cancellationToken, bool requireAutoUpdate,
+        params string[] arguments)
     {
         using var registrationLock = new Mutex(false, RegistrationMutex);
         AcquireRegistrationLock(registrationLock);
@@ -84,9 +92,19 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         {
             using var run = Registry.CurrentUser.CreateSubKey(RunKey);
             var registration = run.GetValue(AppName) as string;
-            if (!Load().AutoUpdate || !IsCurrentProcess(ReadResidentPath(registration))) return false;
-            RegisterWatcher(run, replacement, registration, updateAddonsOnStart);
-            return true;
+            cancellationToken.ThrowIfCancellationRequested();
+            if ((requireAutoUpdate && !Load().AutoUpdate) || !IsCurrentProcess(ReadResidentPath(registration))) return false;
+            SetStartupPath(run, replacement);
+            try
+            {
+                using var watcher = SelfUpdater.Start(replacement, arguments);
+                return true;
+            }
+            catch
+            {
+                run.SetValue(AppName, registration!);
+                throw;
+            }
         }
         finally { registrationLock.ReleaseMutex(); }
     }
@@ -104,22 +122,8 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
             Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) ? path : null;
     }
 
-    private static void RegisterWatcher(RegistryKey run, string resident, string? previous, bool updateAddonsOnStart = false)
-    {
+    private static void SetStartupPath(RegistryKey run, string resident) =>
         run.SetValue(AppName, $"\"{resident}{WatchArguments}");
-        try
-        {
-            using var watcher = updateAddonsOnStart
-                ? SelfUpdater.Start(resident, "--watch", "--update-addons")
-                : SelfUpdater.Start(resident, "--watch");
-        }
-        catch
-        {
-            if (previous is null) run.DeleteValue(AppName, throwOnMissingValue: false);
-            else run.SetValue(AppName, previous);
-            throw;
-        }
-    }
 
     private static void AcquireRegistrationLock(Mutex mutex)
     {
