@@ -9,6 +9,9 @@ internal sealed partial class InstallerForm : Form
     private readonly ToolTip crashReportingInfo = new();
     private bool autoDetectFolder;
     private Release? availableRelease;
+    private Task activity = Task.CompletedTask;
+
+    internal event EventHandler? Upgraded;
 
     internal InstallerForm(UpdaterSettings? resume = null)
     {
@@ -54,6 +57,16 @@ internal sealed partial class InstallerForm : Form
             await Task.Run(preferences.Apply);
             SetActivity(crashReports.Checked ? "ESO crash reporting is enabled." : "ESO crash reporting is off.");
         });
+        Resize += (_, _) =>
+        {
+            if (WindowState == FormWindowState.Minimized) Hide();
+        };
+        FormClosing += (_, e) =>
+        {
+            if (e.CloseReason != CloseReason.UserClosing || closing.IsCancellationRequested) return;
+            e.Cancel = true;
+            Hide();
+        };
         FormClosed += (_, _) =>
         {
             closing.Cancel();
@@ -62,7 +75,17 @@ internal sealed partial class InstallerForm : Form
         };
     }
 
-    private async Task RunAsync(Func<Task> operation)
+    internal async Task StopAsync()
+    {
+        Hide();
+        await closing.CancelAsync();
+        await activity;
+        if (!IsDisposed) Close();
+    }
+
+    private Task RunAsync(Func<Task> operation) => activity = RunOperationAsync(operation);
+
+    private async Task RunOperationAsync(Func<Task> operation)
     {
         install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = crashReports.Enabled = false;
         status.ForeColor = Theme.Text;
@@ -109,10 +132,13 @@ internal sealed partial class InstallerForm : Form
         var replacement = await new SelfUpdater(github).StageUpdateAsync(release, closing.Token);
         if (replacement is not null)
         {
-            using var next = SelfUpdater.Start(replacement, "--resume-install", path.Text,
-                preferences.AutoUpdate.ToString(), autoDetectFolder.ToString(), preferences.ReportCrashes.ToString());
-            Close();
-            return;
+            var arguments = new[] { "--resume-install", path.Text, preferences.AutoUpdate.ToString(),
+                autoDetectFolder.ToString(), preferences.ReportCrashes.ToString() };
+            if (await Task.Run(() => UpdaterSettings.ActivateUpgrade(replacement, closing.Token, requireAutoUpdate: false, arguments)))
+            {
+                Upgraded?.Invoke(this, EventArgs.Empty);
+                return;
+            }
         }
         SetActivity("Checking and installing the ESO Beast add-ons.", 40);
         var result = await installer.UpdateAsync(path.Text, release, closing.Token);
@@ -217,6 +243,5 @@ internal sealed partial class InstallerForm : Form
             notes.Text = "Use Check for updates to try again.";
         }
         UpdaterSettings.Log(error.Message);
-        MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 }

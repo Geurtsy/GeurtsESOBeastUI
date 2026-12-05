@@ -8,7 +8,7 @@ internal static class Program
         try
         {
             if (args.Length == 0)
-                return RunInstaller();
+                return RunInstaller(args);
 
             switch (args[0])
             {
@@ -16,11 +16,10 @@ internal static class Program
                     AddonInstaller.VerifyPackage(args[1], Version.Parse(args[2]),
                         args.Length == 4 ? args[3] : AddonInstaller.Folder);
                     return 0;
-                case "--watch" when args.Length == 1 || args is [_, "--update-addons"]:
-                    EsoWatcher.Run(updateAddonsOnStart: args.Length == 2);
-                    return 0;
+                case "--watch" when args.Length == 1 || args is [_, "--update-addons" or "--restart"]:
+                    return RunTray(updateAddonsOnStart: args is [_, "--update-addons"], restarting: args is [_, "--restart"]);
                 case "--resume-install" when args.Length is 4 or 5:
-                    return RunInstaller(new UpdaterSettings(Path.GetFullPath(args[1]), bool.Parse(args[2]), bool.Parse(args[3]),
+                    return RunInstaller(args, new UpdaterSettings(Path.GetFullPath(args[1]), bool.Parse(args[2]), bool.Parse(args[3]),
                         args.Length == 5 ? bool.Parse(args[4]) : UpdaterSettings.Load().ReportCrashes));
                 case "--enable-auto" when args.Length is 1 or 2:
                 case "--disable-auto" when args.Length is 1 or 2:
@@ -28,10 +27,12 @@ internal static class Program
                     var addOnsPath = args.Length == 2 ? Path.GetFullPath(args[1]) : settings.AddOnsPath;
                     var autoDetect = args.Length != 2 && settings.UsesAutoDetection;
                     new UpdaterSettings(autoDetect ? null : addOnsPath, args[0] == "--enable-auto", autoDetect, settings.ReportCrashes).Apply();
+                    if (args[0] == "--enable-auto") UpdaterSettings.StartWatcher();
                     return 0;
                 case "--enable-crash-reports" when args.Length == 1:
                 case "--disable-crash-reports" when args.Length == 1:
                     (UpdaterSettings.Load() with { ReportCrashes = args[0] == "--enable-crash-reports" }).Apply();
+                    if (args[0] == "--enable-crash-reports") UpdaterSettings.StartWatcher();
                     return 0;
                 case "--check-crash-reports" when args.Length == 1:
                     using (var issues = new GitHubCrashIssues())
@@ -54,11 +55,39 @@ internal static class Program
         }
     }
 
-    private static int RunInstaller(UpdaterSettings? resume = null)
+    private static int RunInstaller(string[] args, UpdaterSettings? resume = null)
     {
-        ApplicationConfiguration.Initialize();
-        Application.Run(new InstallerForm(resume));
-        return 0;
+        var resident = UpdaterSettings.RegisterInstaller();
+        if (!string.Equals(resident, SelfUpdater.ProcessPath, StringComparison.OrdinalIgnoreCase))
+        {
+            using var next = SelfUpdater.Start(resident, args);
+            return 0;
+        }
+        return RunTray(openInstaller: true, resume: resume);
+    }
+
+    private static int RunTray(bool updateAddonsOnStart = false, bool openInstaller = false, UpdaterSettings? resume = null,
+        bool restarting = false)
+    {
+        using var watcherLock = new Mutex(false, UpdaterSettings.WatcherMutex);
+        // The previous executable may still be releasing the mutex during an upgrade or restart.
+        var wait = System.Diagnostics.Stopwatch.StartNew();
+        while (!UpdaterSettings.TryAcquire(watcherLock, TimeSpan.FromMilliseconds(250)))
+        {
+            if (!restarting && !updateAddonsOnStart && resume is null && TrayApplicationContext.TryNotifyRunningInstaller(openInstaller))
+                return 0;
+            if (wait.Elapsed >= TimeSpan.FromSeconds(30))
+                throw new IOException("The ESO Beast installer is already running or is still shutting down.");
+        }
+        try
+        {
+            if (!UpdaterSettings.IsRegisteredWatcher()) return 0;
+            ApplicationConfiguration.Initialize();
+            using var tray = new TrayApplicationContext(updateAddonsOnStart, openInstaller, resume, checkAlreadyRunning: !openInstaller && !restarting);
+            Application.Run(tray);
+            return 0;
+        }
+        finally { watcherLock.ReleaseMutex(); }
     }
 
     private static async Task<int> CheckOrInstallAsync(string[] args)

@@ -5,26 +5,13 @@ namespace GeurtsESOBeastUI;
 
 internal static class EsoWatcher
 {
-    internal static void Run(bool updateAddonsOnStart)
-    {
-        using var watcherLock = new Mutex(false, UpdaterSettings.WatcherMutex);
-        if (!UpdaterSettings.TryAcquire(watcherLock, TimeSpan.FromSeconds(15))) return;
-        try
-        {
-            RunAsync(updateAddonsOnStart).GetAwaiter().GetResult();
-        }
-        finally
-        {
-            watcherLock.ReleaseMutex();
-        }
-    }
-
-    private static async Task RunAsync(bool updateAddonsOnStart)
+    internal static async Task RunAsync(bool updateAddonsOnStart, bool checkAlreadyRunning, Func<bool> canUpgradeInstaller,
+        CancellationToken cancellationToken)
     {
         using var self = Process.GetCurrentProcess();
-        using var stopping = new CancellationTokenSource();
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var crashReporting = EsoCrashReporter.RunAsync(self.SessionId, stopping.Token);
-        try { await RunUpdatesAsync(self.SessionId, updateAddonsOnStart); }
+        try { await RunUpdatesAsync(self.SessionId, updateAddonsOnStart, checkAlreadyRunning, canUpgradeInstaller, stopping.Token); }
         finally
         {
             await stopping.CancelAsync();
@@ -32,19 +19,20 @@ internal static class EsoWatcher
         }
     }
 
-    private static async Task RunUpdatesAsync(int session, bool updateAddonsOnStart)
+    private static async Task RunUpdatesAsync(int session, bool updateAddonsOnStart, bool checkAlreadyRunning,
+        Func<bool> canUpgradeInstaller, CancellationToken cancellationToken)
     {
         using var releases = new GitHubReleases();
         using var interval = new PeriodicTimer(TimeSpan.FromSeconds(2));
         var installer = new AddonInstaller(releases);
         var selfUpdater = new SelfUpdater(releases);
-        var seen = new HashSet<(int Id, long Started)>();
+        var seen = checkAlreadyRunning ? [] : FindGameProcesses(session);
         var firstCheck = true;
         var retryWhenGameCloses = false;
         do
         {
             var preferences = UpdaterSettings.Load();
-            if (!preferences.NeedsWatcher || !UpdaterSettings.IsRegisteredWatcher()) return;
+            if (!UpdaterSettings.IsRegisteredWatcher()) return;
             if (!preferences.AutoUpdate)
             {
                 firstCheck = true;
@@ -54,8 +42,9 @@ internal static class EsoWatcher
             var started = running.Except(seen).Any();
             seen = running;
             var updateAddon = started || updateAddonsOnStart || (retryWhenGameCloses && running.Count == 0);
-            if (!updateAddon && !firstCheck) continue;
-            firstCheck = false;
+            var checkInstaller = canUpgradeInstaller();
+            if (!updateAddon && (!firstCheck || !checkInstaller)) continue;
+            if (checkInstaller) firstCheck = false;
             if (updateAddon) retryWhenGameCloses = false;
 
             UpdaterSettings.Log(started ? "ESO launched. Checking GitHub for updates."
@@ -69,11 +58,13 @@ internal static class EsoWatcher
                 {
                     if (!UpdaterSettings.IsRegisteredWatcher()) return;
                     if (!UpdaterSettings.Load().AutoUpdate) break;
-                    var release = await releases.GetLatestAsync(CancellationToken.None);
-                    var replacement = await selfUpdater.StageUpdateAsync(release, CancellationToken.None);
-                    if (replacement is not null)
+                    var release = await releases.GetLatestAsync(cancellationToken);
+                    var replacement = checkInstaller ? await selfUpdater.StageUpdateAsync(release, cancellationToken) : null;
+                    if (replacement is not null && !canUpgradeInstaller()) firstCheck = true;
+                    else if (replacement is not null)
                     {
-                        if (!UpdaterSettings.ActivateUpgrade(replacement, updateAddon)) break;
+                        var arguments = updateAddon ? new[] { "--watch", "--update-addons" } : ["--watch"];
+                        if (!UpdaterSettings.ActivateUpgrade(replacement, cancellationToken, requireAutoUpdate: true, arguments)) break;
                         UpdaterSettings.Log($"Automatic installer update. Switched to v{SelfUpdater.ReadVersion(replacement)}.");
                         return;
                     }
@@ -83,12 +74,13 @@ internal static class EsoWatcher
                     if (!current.AutoUpdate) break;
                     var addOnsPath = current.ResolveAddOnsPath()
                         ?? throw new IOException("The ESO AddOns folder was not found. Open ESO once or choose the folder in the installer.");
-                    var result = await installer.UpdateAsync(addOnsPath, release, CancellationToken.None);
+                    var result = await installer.UpdateAsync(addOnsPath, release, cancellationToken);
                     UpdaterSettings.Log(result.InstallMessage is { } message
                         ? $"Automatic ESO update. {message} Reload ESO's UI if already in game."
                         : result.CurrentMessage);
                     break;
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (AddonAccessException error) when (running.Count != 0)
                 {
                     retryWhenGameCloses = true;
@@ -103,7 +95,7 @@ internal static class EsoWatcher
                 catch (Exception error) when (error is HttpRequestException or IOException or TaskCanceledException)
                 {
                     UpdaterSettings.Log($"Automatic update attempt {attempt} failed. {error.Message}");
-                    if (attempt < 3) await Task.Delay(TimeSpan.FromSeconds(8 * attempt));
+                    if (attempt < 3) await Task.Delay(TimeSpan.FromSeconds(8 * attempt), cancellationToken);
                 }
                 catch (Exception error)
                 {
@@ -112,7 +104,7 @@ internal static class EsoWatcher
                 }
             }
         }
-        while (await interval.WaitForNextTickAsync());
+        while (await interval.WaitForNextTickAsync(cancellationToken));
     }
 
     internal static HashSet<(int Id, long Started)> FindGameProcesses(int session)
