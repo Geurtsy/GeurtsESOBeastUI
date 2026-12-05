@@ -34,17 +34,32 @@ local queuedCaptures
 local skillsDirty = true
 local keybindingsDirty = true
 local saved
+local guildChoices, guildValues = {"No preference"}, {0}
+local GUILD_DROPDOWN = ADDON_NAME .. "ExportGuild"
 local defaults = {
     captureOnLogin = true,
     captureOnChange = true,
     captureGearChanges = true,
+    captureEquippedItems = true,
+    captureActionBars = true,
+    captureWeaponSwaps = true,
     captureSkillChanges = true,
     captureBindingChanges = true,
     captureDelayMs = 150,
+    deferCaptureInCombat = false,
+    reloadAfterBuildCommand = true,
     includeSkillMenu = true,
     includeKeybindings = true,
+    includeItemLinks = false,
+    includeWeaponPoisons = true,
+    includeCostumeSlot = true,
+    preferredGuildId = 0,
     includeGuildCharacters = true,
+    includeGuildClasses = true,
+    includeGuildProgress = true,
+    reloadAfterGuildExport = false,
 }
+local setupTriggers = { captureEquippedItems = true, captureActionBars = true, captureWeaponSwaps = true }
 
 local function CleanName(name)
     if name and name ~= "" then
@@ -110,11 +125,13 @@ local function ReadBar(category)
     return bar
 end
 
-local function ReadEquipment()
+local function ReadEquipment(options)
     local equipment = {}
     for label, slot in pairs(EQUIPMENT_SLOTS) do
-        local link = GetItemLink(BAG_WORN, slot, LINK_STYLE_DEFAULT)
-        if link ~= "" then
+        local excluded = (label == "frontPoison" or label == "backPoison") and not options.includeWeaponPoisons
+            or label == "costume" and not options.includeCostumeSlot
+        local link = not excluded and GetItemLink(BAG_WORN, slot, LINK_STYLE_DEFAULT)
+        if link and link ~= "" then
             local hasSet, setName = GetItemLinkSetInfo(link, false)
             local trait = GetItemLinkTraitInfo(link)
             equipment[label] = {
@@ -124,6 +141,7 @@ local function ReadEquipment()
                 level = GetItemLinkRequiredLevel(link),
                 championPoints = GetItemLinkRequiredChampionPoints(link),
                 itemId = GetItemLinkItemId(link),
+                link = options.includeItemLinks and link or nil,
             }
         end
     end
@@ -375,7 +393,7 @@ local function CaptureBuild(forceRefresh)
             front = ReadBar(HOTBAR_CATEGORY_PRIMARY),
             back = ReadBar(HOTBAR_CATEGORY_BACKUP),
         },
-        equipment = ReadEquipment(),
+        equipment = ReadEquipment(options),
         skillMenu = skillMenu,
         skillMenuUnavailable = options.includeSkillMenu and skillsDirty or nil,
         keybindings = keybindings,
@@ -384,27 +402,72 @@ local function CaptureBuild(forceRefresh)
     return true
 end
 
-local function QueueCapture(trigger)
+local function TriggerEnabled(trigger)
     local options = saved.options
-    if not playerActive or not options.captureOnChange or not options[trigger] then return end
-    if queuedCaptures then
-        queuedCaptures[trigger] = true
-        return
-    end
+    if trigger == "captureOnLogin" then return options.captureOnLogin end
+    return options.captureOnChange and options[trigger] and (not setupTriggers[trigger] or options.captureGearChanges)
+end
 
-    local pending = {[trigger] = true}
-    queuedCaptures = pending
-    zo_callLater(function()
-        if queuedCaptures ~= pending then return end
-        queuedCaptures = nil
-        if not playerActive or not options.captureOnChange then return end
-        for reason in pairs(pending) do
-            if options[reason] then
-                CaptureBuild()
-                break
+local function FlushCapture(batch)
+    if queuedCaptures ~= batch or not playerActive then return end
+    queuedCaptures = nil
+    for trigger in pairs(batch.reasons) do
+        if TriggerEnabled(trigger) then
+            if saved.options.deferCaptureInCombat and IsUnitInCombat(PLAYER) then
+                batch.waitingForCombat = true
+                queuedCaptures = batch
+                return
             end
+            CaptureBuild()
+            return
         end
-    end, options.captureDelayMs)
+    end
+end
+
+local function QueueCapture(trigger, immediately)
+    if not playerActive or not TriggerEnabled(trigger) then return end
+    local existing = queuedCaptures ~= nil
+    queuedCaptures = queuedCaptures or {reasons = {}}
+    local batch = queuedCaptures
+    batch.reasons[trigger] = true
+    if immediately then
+        FlushCapture(batch)
+    elseif not existing then
+        zo_callLater(function() FlushCapture(batch) end, saved.options.captureDelayMs)
+    end
+end
+
+local function PreferredGuildSlot()
+    local wanted = saved.options.preferredGuildId
+    if wanted and wanted ~= 0 then
+        for slot = 1, GetNumGuilds() do
+            if GetGuildId(slot) == wanted then return slot end
+        end
+    end
+end
+
+local function UpdateGuildChoices()
+    for index = #guildValues, 2, -1 do
+        guildChoices[index], guildValues[index] = nil, nil
+    end
+    for slot = 1, GetNumGuilds() do
+        local id = GetGuildId(slot)
+        if id and id > 0 then
+            local name = GetGuildName(id)
+            guildChoices[#guildChoices + 1] = name and name ~= "" and name or string.format("Guild %d", slot)
+            guildValues[#guildValues + 1] = id
+        end
+    end
+    local selected = saved.options.preferredGuildId
+    if selected ~= 0 and not PreferredGuildSlot() then
+        guildChoices[#guildChoices + 1] = "Previously selected guild (unavailable)"
+        guildValues[#guildValues + 1] = selected
+    end
+    local control = _G[GUILD_DROPDOWN]
+    if control then
+        control:UpdateChoices(guildChoices, guildValues)
+        control:UpdateValue()
+    end
 end
 
 local function ExportGuildRoster(guildSlotText)
@@ -421,11 +484,14 @@ local function ExportGuildRoster(guildSlotText)
     end
 
     local guildSlot = tonumber(guildSlotText)
-    if guildCount == 1 and (not guildSlotText or guildSlotText:match("^%s*$")) then
-        guildSlot = 1
+    if not guildSlotText or guildSlotText:match("^%s*$") then
+        guildSlot = PreferredGuildSlot()
+        if not guildSlot and saved.options.preferredGuildId == 0 and guildCount == 1 then
+            guildSlot = 1
+        end
     end
     if not guildSlot or guildSlot % 1 ~= 0 or guildSlot < 1 or guildSlot > guildCount then
-        d("Geurts Build Snapshot: choose a guild with /geurtsguild followed by its number:")
+        d("Geurts Build Snapshot: choose a preferred guild in Settings or run /geurtsguild with a guild number:")
         for slot = 1, guildCount do
             d(string.format("%d. %s", slot, GetGuildName(GetGuildId(slot))))
         end
@@ -436,7 +502,7 @@ local function ExportGuildRoster(guildSlotText)
     local guildName = GetGuildName(guildId)
     local memberCount = GetNumGuildMembers(guildId)
     local expectedCount = GetGuildInfo(guildId)
-    if guildName == "" or memberCount == 0 or memberCount < expectedCount then
+    if not guildName or guildName == "" or memberCount == 0 or not expectedCount or memberCount < expectedCount then
         d("Geurts Build Snapshot: the guild roster is still loading. Open it in ESO and try again.")
         return
     end
@@ -456,11 +522,11 @@ local function ExportGuildRoster(guildSlotText)
                 GetGuildMemberCharacterInfo(guildId, memberIndex)
             if hasCharacter then
                 member.characterName = CleanName(rawName)
-                if classId > 0 then
+                if saved.options.includeGuildClasses and classId > 0 then
                     member.classId = classId
                     member.class = CleanName(GetClassName(GetGenderFromNameDescriptor(rawName), classId))
                 end
-                if level > 0 then
+                if saved.options.includeGuildProgress and level > 0 then
                     member.level = level
                     member.championPoints = championPoints
                 end
@@ -480,8 +546,14 @@ local function ExportGuildRoster(guildSlotText)
         capturedAt = GetTimeStamp(),
         members = members,
     }
-    d(string.format("Geurts Build Snapshot: captured %s (%d members, %d character names). Use /reloadui or log out to save the export.",
-        guildName, memberCount, characterCount))
+    local status = string.format("Geurts Build Snapshot: captured %s (%d members, %d character names).",
+        guildName, memberCount, characterCount)
+    if saved.options.reloadAfterGuildExport then
+        d(status)
+        ReloadUI("ingame")
+    else
+        d(status .. " Use /reloadui or log out to save the export.")
+    end
 end
 
 local function ManualCapture(reload)
@@ -502,35 +574,73 @@ local function SetCaptureDelay(value)
     saved.options.captureDelayMs = math.max(50, math.min(2000, math.floor(value / 50 + 0.5) * 50))
 end
 
+local function CaptureStatus()
+    local character = playerActive and saved.characters[GetCurrentCharacterId()]
+    if not character then return "No build captured for this character yet." end
+    local timestamp = character.capturedAtUnix
+    if type(timestamp) ~= "number" then return "A saved build is available for this character." end
+    local minutes = math.floor(math.max(0, GetTimeStamp() - timestamp) / 60)
+    if minutes == 0 then return "Last capture less than a minute ago." end
+    if minutes == 1 then return "Last capture 1 minute ago." end
+    if minutes < 60 then return string.format("Last capture %d minutes ago.", minutes) end
+    return string.format("Last capture on %s.", GetDateStringFromTimestamp(timestamp))
+end
+
 local function RegisterSettings()
-    local function Checkbox(name, key, tooltip, disabled)
+    local function Checkbox(name, key, tooltip, disabled, onChanged)
         return {
             type = "checkbox", name = name, tooltip = tooltip, default = defaults[key], disabled = disabled,
             getFunc = function() return saved.options[key] end,
-            setFunc = function(value) saved.options[key] = value end,
+            setFunc = function(value)
+                saved.options[key] = value
+                if onChanged then onChanged(value) end
+            end,
         }
     end
     local function ChangeCaptureIsOff() return not saved.options.captureOnChange end
+    local function SetupCaptureIsOff() return ChangeCaptureIsOff() or not saved.options.captureGearChanges end
+    local function NoGuildCharacters() return not saved.options.includeGuildCharacters end
     GeurtsSettingsMenu.Register(ADDON_NAME, {
+        { type = "description", text = CaptureStatus },
         Checkbox("Capture when entering the world", "captureOnLogin",
             "Update the snapshot on login and after loading into a new area."),
         Checkbox("Capture when the build changes", "captureOnChange",
             "Update the snapshot after equipment, skill, keybind or progression changes."),
+        Checkbox("Defer automatic captures during combat", "deferCaptureInCombat",
+            "Capture once combat ends. You can still capture manually during combat.", nil, function(enabled)
+                if not enabled and queuedCaptures and queuedCaptures.waitingForCombat then FlushCapture(queuedCaptures) end
+            end),
         { type = "button", name = "Capture current build", func = function() ManualCapture(false) end,
             disabled = function() return not playerActive end,
-            tooltip = "ESO saves the snapshot when you reload the UI or log out. Use /geurtsbuild to capture and reload now." },
+            tooltip = "ESO writes SavedVariables when you reload the UI or log out." },
         { type = "header", name = "Guild roster export" },
-        Checkbox("Include character details in guild exports", "includeGuildCharacters",
-            "Include character names, classes, levels and Champion Points alongside account names in future exports."),
-        { type = "description", text = "Run /geurtsguild, then /reloadui to save. If you belong to several guilds, add the guild number to the command." },
+        { type = "dropdown", name = "Preferred guild", reference = GUILD_DROPDOWN,
+            choices = guildChoices, choicesValues = guildValues, default = defaults.preferredGuildId,
+            tooltip = "Used by the export button and by /geurtsguild when you omit a guild number.",
+            getFunc = function() return saved.options.preferredGuildId end,
+            setFunc = function(value) saved.options.preferredGuildId = value end },
+        { type = "button", name = "Export guild roster", func = function() ExportGuildRoster() end,
+            disabled = function() return not playerActive or GetNumGuilds() == 0 end,
+            tooltip = "Choose a preferred guild or run /geurtsguild with a guild number to export a different guild." },
+        Checkbox("Include character names in guild exports", "includeGuildCharacters",
+            "Include character names and their enabled details alongside account names."),
+        { type = "description", text = "ESO writes the roster to SavedVariables when you reload the UI or log out." },
         { type = "submenu", name = "Advanced", controls = {
+            { type = "header", name = "Snapshot contents" },
             Checkbox("Include the full skill tree", "includeSkillMenu",
                 "Include skill lines, progression and unlocks in future snapshots. Your equipped ability bars are always captured."),
             Checkbox("Include keybindings", "includeKeybindings",
                 "Include keyboard and gamepad bindings in future snapshots."),
+            Checkbox("Include equipment item links", "includeItemLinks",
+                "Store the ESO item links in addition to equipment names and traits."),
+            Checkbox("Include weapon poisons", "includeWeaponPoisons"),
+            Checkbox("Include the costume slot", "includeCostumeSlot"),
             { type = "header", name = "Automatic capture triggers" },
-            Checkbox("Equipment and action bar changes", "captureGearChanges",
-                "Capture when worn equipment, slotted abilities or the active weapon bar changes.", ChangeCaptureIsOff),
+            Checkbox("Combat setup changes", "captureGearChanges",
+                "Enable automatic captures from the equipment, ability bar, and weapon swap triggers below.", ChangeCaptureIsOff),
+            Checkbox("Changes to worn equipment", "captureEquippedItems", nil, SetupCaptureIsOff),
+            Checkbox("Changes to slotted abilities", "captureActionBars", nil, SetupCaptureIsOff),
+            Checkbox("Weapon bar swaps", "captureWeaponSwaps", nil, SetupCaptureIsOff),
             Checkbox("Skill and progression changes", "captureSkillChanges",
                 "Capture when skills, attributes, character levels or Champion Points change.", ChangeCaptureIsOff),
             Checkbox("Keybinding changes", "captureBindingChanges",
@@ -540,8 +650,21 @@ local function RegisterSettings()
                 getFunc = function() return saved.options.captureDelayMs end,
                 disabled = ChangeCaptureIsOff,
                 tooltip = "Group several rapid changes into one automatic capture." },
+            { type = "header", name = "Manual capture and guild export" },
+            Checkbox("Reload the UI after /geurtsbuild", "reloadAfterBuildCommand",
+                "Write the snapshot to SavedVariables immediately when using the slash command."),
+            Checkbox("Include guild member classes", "includeGuildClasses", nil, NoGuildCharacters),
+            Checkbox("Include guild member levels and Champion Points", "includeGuildProgress", nil, NoGuildCharacters),
+            Checkbox("Reload the UI after guild export", "reloadAfterGuildExport",
+                "Write the guild roster to SavedVariables immediately after a successful export."),
         } },
     })
+    if LibAddonMenu2 then
+        CALLBACK_MANAGER:RegisterCallback("LAM-PanelOpened", function(panel)
+            local control = _G[GUILD_DROPDOWN]
+            if control and LibAddonMenu2.util.GetTopPanel(control) == panel then UpdateGuildChoices() end
+        end)
+    end
 end
 
 local function OnLoaded(_, addonName)
@@ -554,30 +677,45 @@ local function OnLoaded(_, addonName)
     saved = ZO_SavedVars:NewAccountWide("GeurtsBuildSnapshotSavedVariables", 1, nil,
         {characters = {}, options = defaults}, GetWorldName())
     SetCaptureDelay(saved.options.captureDelayMs)
+    saved.options.preferredGuildId = tonumber(saved.options.preferredGuildId) or 0
+    UpdateGuildChoices()
 
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
         playerActive = true
         skillsDirty = true
-        if saved.options.captureOnLogin then CaptureBuild() end
+        UpdateGuildChoices()
+        QueueCapture("captureOnLogin", true)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_DEACTIVATED, function()
         trace.Event("player-deactivated")
         playerActive, queuedCaptures = false, nil
     end)
 
-    local buildEvents = {
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
+        if not inCombat and queuedCaptures and queuedCaptures.waitingForCombat then FlushCapture(queuedCaptures) end
+    end)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_GUILD_SELF_JOINED_GUILD, UpdateGuildChoices)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_GUILD_SELF_LEFT_GUILD, UpdateGuildChoices)
+
+    local function OnEquipmentChanged() QueueCapture("captureEquippedItems") end
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_INVENTORY_FULL_UPDATE, OnEquipmentChanged)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, OnEquipmentChanged)
+    local function OnActionBarsChanged() QueueCapture("captureActionBars") end
+    local actionBarEvents = {
         EVENT_ACTION_SLOT_UPDATED,
-        EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED,
         EVENT_ACTION_SLOTS_ALL_HOTBARS_UPDATED,
-        EVENT_ACTIVE_WEAPON_PAIR_CHANGED,
-        EVENT_INVENTORY_FULL_UPDATE,
-        EVENT_INVENTORY_SINGLE_SLOT_UPDATE,
     }
-    local function OnBuildChanged() QueueCapture("captureGearChanges") end
-    for _, event in ipairs(buildEvents) do
-        EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnBuildChanged)
+    for _, event in ipairs(actionBarEvents) do
+        EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnActionBarsChanged)
     end
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED,
+        function(_, didActiveHotbarChange, shouldUpdateAbilityAssignments)
+            if not didActiveHotbarChange and shouldUpdateAbilityAssignments then OnActionBarsChanged() end
+        end)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_ACTIVE_WEAPON_PAIR_CHANGED, function()
+        QueueCapture("captureWeaponSwaps")
+    end)
     EVENT_MANAGER:AddFilterForEvent(ADDON_NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, REGISTER_FILTER_BAG_ID, BAG_WORN)
 
     local function OnSkillsChanged()
@@ -628,7 +766,7 @@ local function OnLoaded(_, addonName)
     SLASH_COMMANDS["/geurtsguild"] = ExportGuildRoster
 
     -- ESO writes SavedVariables at its normal UI reload and logout boundaries.
-    SLASH_COMMANDS["/geurtsbuild"] = function() ManualCapture(true) end
+    SLASH_COMMANDS["/geurtsbuild"] = function() ManualCapture(saved.options.reloadAfterBuildCommand) end
     RegisterSettings()
 end
 
