@@ -30,13 +30,16 @@ local WEAPON_PAIRS = {
 }
 
 local playerActive = false
-local captureQueued = false
+local queuedCaptures
 local skillsDirty = true
 local keybindingsDirty = true
 local saved
 local defaults = {
     captureOnLogin = true,
     captureOnChange = true,
+    captureGearChanges = true,
+    captureSkillChanges = true,
+    captureBindingChanges = true,
     captureDelayMs = 150,
     includeSkillMenu = true,
     includeKeybindings = true,
@@ -381,16 +384,27 @@ local function CaptureBuild(forceRefresh)
     return true
 end
 
-local function QueueCapture()
-    if not playerActive or not saved.options.captureOnChange or captureQueued then
+local function QueueCapture(trigger)
+    local options = saved.options
+    if not playerActive or not options.captureOnChange or not options[trigger] then return end
+    if queuedCaptures then
+        queuedCaptures[trigger] = true
         return
     end
 
-    captureQueued = true
+    local pending = {[trigger] = true}
+    queuedCaptures = pending
     zo_callLater(function()
-        captureQueued = false
-        if playerActive and saved.options.captureOnChange then CaptureBuild() end
-    end, saved.options.captureDelayMs)
+        if queuedCaptures ~= pending then return end
+        queuedCaptures = nil
+        if not playerActive or not options.captureOnChange then return end
+        for reason in pairs(pending) do
+            if options[reason] then
+                CaptureBuild()
+                break
+            end
+        end
+    end, options.captureDelayMs)
 end
 
 local function ExportGuildRoster(guildSlotText)
@@ -489,13 +503,14 @@ local function SetCaptureDelay(value)
 end
 
 local function RegisterSettings()
-    local function Checkbox(name, key, tooltip)
+    local function Checkbox(name, key, tooltip, disabled)
         return {
-            type = "checkbox", name = name, tooltip = tooltip, default = defaults[key],
+            type = "checkbox", name = name, tooltip = tooltip, default = defaults[key], disabled = disabled,
             getFunc = function() return saved.options[key] end,
             setFunc = function(value) saved.options[key] = value end,
         }
     end
+    local function ChangeCaptureIsOff() return not saved.options.captureOnChange end
     GeurtsSettingsMenu.Register(ADDON_NAME, {
         Checkbox("Capture when entering the world", "captureOnLogin",
             "Update the snapshot on login and after loading into a new area."),
@@ -513,10 +528,17 @@ local function RegisterSettings()
                 "Include skill lines, progression and unlocks in future snapshots. Your equipped ability bars are always captured."),
             Checkbox("Include keybindings", "includeKeybindings",
                 "Include keyboard and gamepad bindings in future snapshots."),
+            { type = "header", name = "Automatic capture triggers" },
+            Checkbox("Equipment and action bar changes", "captureGearChanges",
+                "Capture when worn equipment, slotted abilities or the active weapon bar changes.", ChangeCaptureIsOff),
+            Checkbox("Skill and progression changes", "captureSkillChanges",
+                "Capture when skills, attributes, character levels or Champion Points change.", ChangeCaptureIsOff),
+            Checkbox("Keybinding changes", "captureBindingChanges",
+                "Capture after an edit to your keybindings or a change to your input language.", ChangeCaptureIsOff),
             { type = "slider", name = "Delay after first build change (ms)", min = 50, max = 2000, step = 50,
                 default = defaults.captureDelayMs, setFunc = SetCaptureDelay,
                 getFunc = function() return saved.options.captureDelayMs end,
-                disabled = function() return not saved.options.captureOnChange end,
+                disabled = ChangeCaptureIsOff,
                 tooltip = "Group several rapid changes into one automatic capture." },
         } },
     })
@@ -541,7 +563,7 @@ local function OnLoaded(_, addonName)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_DEACTIVATED, function()
         trace.Event("player-deactivated")
-        playerActive = false
+        playerActive, queuedCaptures = false, nil
     end)
 
     local buildEvents = {
@@ -549,18 +571,18 @@ local function OnLoaded(_, addonName)
         EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED,
         EVENT_ACTION_SLOTS_ALL_HOTBARS_UPDATED,
         EVENT_ACTIVE_WEAPON_PAIR_CHANGED,
-        EVENT_ATTRIBUTE_UPGRADE_UPDATED,
         EVENT_INVENTORY_FULL_UPDATE,
         EVENT_INVENTORY_SINGLE_SLOT_UPDATE,
     }
+    local function OnBuildChanged() QueueCapture("captureGearChanges") end
     for _, event in ipairs(buildEvents) do
-        EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, QueueCapture)
+        EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnBuildChanged)
     end
     EVENT_MANAGER:AddFilterForEvent(ADDON_NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, REGISTER_FILTER_BAG_ID, BAG_WORN)
 
     local function OnSkillsChanged()
         skillsDirty = true
-        QueueCapture()
+        QueueCapture("captureSkillChanges")
     end
     local skillEvents = {
         EVENT_SKILLS_FULL_UPDATE,
@@ -579,10 +601,13 @@ local function OnLoaded(_, addonName)
     if SKILLS_DATA_MANAGER then
         SKILLS_DATA_MANAGER:RegisterCallback("CraftedAbilityUpdated", OnSkillsChanged)
     end
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_ATTRIBUTE_UPGRADE_UPDATED, function()
+        QueueCapture("captureSkillChanges")
+    end)
 
     local function OnKeybindingsChanged()
         keybindingsDirty = true
-        QueueCapture()
+        QueueCapture("captureBindingChanges")
     end
     local bindingEvents = {
         EVENT_KEYBINDINGS_LOADED,
@@ -595,9 +620,7 @@ local function OnLoaded(_, addonName)
     end
 
     local function OnPlayerProgress(_, unitTag)
-        if unitTag == PLAYER then
-            QueueCapture()
-        end
+        if unitTag == PLAYER then QueueCapture("captureSkillChanges") end
     end
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_LEVEL_UPDATE, OnPlayerProgress)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_CHAMPION_POINT_UPDATE, OnPlayerProgress)

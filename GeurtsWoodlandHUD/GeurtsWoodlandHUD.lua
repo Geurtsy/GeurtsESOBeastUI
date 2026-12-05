@@ -134,7 +134,7 @@ local THEMES = {
 
 local DEFAULTS = {
     hudTheme = "matrix",
-    enabled = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
+    enabled = true, lockHudLayout = false, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = true,
     hideDefaultCompanion = true, hideDefaultAttributes = true, hideDefaultBuffs = true,
     hideDefaultSkills = true, hideDefaultQuickslot = true, replaceDefaultCompass = true,
@@ -155,6 +155,7 @@ local DEFAULTS = {
     recordLootPlayerXP = true, recordLootCompanionXP = true, recordLootLeads = true, recordLootCollectibles = true,
     lootLogPulse = true, lootLogHighlightSeconds = 12,
     showQuickslotWheel = true, showActiveQuickslot = true, allowQuickslotDrag = true,
+    quickslotPickerCategory = "all", lastQuickslotFilter = "all", focusQuickslotSearch = false,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
     showSkillHotkeys = true, showSkillDurations = false, showSkillDurationBars = true,
@@ -173,6 +174,7 @@ local DEFAULTS = {
     showFoodCountdown = true, foodExpiryWarningMinutes = 0,
     showQuestTracker = true, hideStockQuestTracker = true, unlockQuestTracker = true,
     questTrackerScale = 100, questTrackerTrackedOnly = true, showQuestLocation = true,
+    showQuestHoverDetails = true, showQuestAbandonButton = true,
     questTrackerPosition = {x = 2601.1875, y = 912.572265625},
     questTrackerDimensions = {width = 391.7812001483, height = 745.734375},
     hideUnfinishedQuests = false, questMarkerOverrides = {},
@@ -180,6 +182,7 @@ local DEFAULTS = {
     untrackedQuestMarkerColor = {r = 1, g = 0.84, b = 0.20},
     unfinishedQuestMarkerColor = {r = 1, g = 0.27, b = 0.24},
     showInventoryShortcuts = true, showReloadButton = true,
+    showEatShortcut = true, showDrinkShortcut = true, showRepairShortcut = true,
     showMatrixChat = true, showMatrixChatFont = true,
     chatSidePadding = 10, chatTopPadding = 12, chatBottomPadding = 10,
     chatOpacity = 91, chatFadeAmount = 20,
@@ -1221,11 +1224,16 @@ function matrix.PositionIndicators()
     local panel = indicators.control
     local isMatrix = activePalette == THEMES.matrix
     local showShortcuts, showReload = settings.showInventoryShortcuts, settings.showReloadButton
+    local buttons = indicators.buttons
+    local shortcutCount = 0
+    for _, shortcut in ipairs(buttons.shortcuts) do
+        if showShortcuts and settings[shortcut.key] then shortcutCount = shortcutCount + 1 end
+    end
     local paddingX = isMatrix and indicatorLayout.matrixPaddingX or 0
     local paddingY = isMatrix and indicatorLayout.matrixPaddingY or 0
     local width = indicatorLayout.width + 2 * paddingX
     local height = isMatrix and 80 or indicatorLayout.height
-    if not (showShortcuts or showReload) then height = height - 25 end
+    if shortcutCount == 0 and not showReload then height = height - 25 end
     height = height + 2 * paddingY
     panel:SetDimensions(width, height)
     indicators.background:SetDimensions(width, height)
@@ -1236,18 +1244,21 @@ function matrix.PositionIndicators()
         control:SetWidth(labelWidth)
     end
     AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -indicatorLayout.inset - paddingX, 5 + paddingY)
-    local buttons = indicators.buttons
-    local rowWidth = (showShortcuts and buttons.shortcutWidth or 0) + (showReload and buttons.reloadWidth or 0)
-    if showShortcuts and showReload then rowWidth = rowWidth + buttons.reloadGap end
+    local shortcutWidth = shortcutCount * buttons.width + math.max(0, shortcutCount - 1) * buttons.gap
+    local reloadGap = shortcutCount > 0 and showReload and buttons.reloadGap or 0
+    local rowWidth = shortcutWidth + reloadGap + (showReload and buttons.reloadWidth or 0)
     local left = (width - rowWidth) / 2
-    local y = isMatrix and 55 + paddingY or 65
-    for index, button in ipairs(buttons.shortcuts) do
-        button:SetHidden(not showShortcuts)
-        AnchorControl(button, TOPLEFT, panel, left + (index - 1) * (buttons.width + buttons.gap), y)
+    local x, y = left, isMatrix and 55 + paddingY or 65
+    for _, shortcut in ipairs(buttons.shortcuts) do
+        local visible = showShortcuts and settings[shortcut.key]
+        shortcut.control:SetHidden(not visible)
+        if visible then
+            AnchorControl(shortcut.control, TOPLEFT, panel, x, y)
+            x = x + buttons.width + buttons.gap
+        end
     end
     buttons.reload:SetHidden(not showReload)
-    local reloadX = showShortcuts and left + buttons.shortcutWidth + buttons.reloadGap or left
-    AnchorControl(buttons.reload, TOPLEFT, panel, reloadX, y)
+    AnchorControl(buttons.reload, TOPLEFT, panel, left + shortcutWidth + reloadGap, y)
 end
 
 local function AnchorIndicators()
@@ -1496,19 +1507,18 @@ local function CreateIndicators()
     indicators.foodTimer:SetHidden(true)
     local buttonWidth, buttonGap = 64, 7
     local reloadWidth, reloadGap = 74, 14
-    local shortcutWidth = 3 * buttonWidth + 2 * buttonGap
     local shortcuts = {}
     for index, shortcut in ipairs({
-        { text = "Eat", filter = ITEM_TYPE_DISPLAY_CATEGORY_FOOD },
-        { text = "Drink", filter = ITEM_TYPE_DISPLAY_CATEGORY_DRINK },
-        { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM },
+        { text = "Eat", filter = ITEM_TYPE_DISPLAY_CATEGORY_FOOD, key = "showEatShortcut" },
+        { text = "Drink", filter = ITEM_TYPE_DISPLAY_CATEGORY_DRINK, key = "showDrinkShortcut" },
+        { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM, key = "showRepairShortcut" },
     }) do
         local filter = shortcut.filter
         local button, label = CreateHudButton(panel, buttonWidth, 19, 0, 65, function()
             indicatorLayout.OpenInventory(filter)
         end)
         matrix.Caption(label, shortcut.text)
-        shortcuts[index] = button
+        shortcuts[index] = {control = button, key = shortcut.key}
     end
     local reload, label = CreateHudButton(panel, reloadWidth, 19, 0, 65, function()
         playerLayout.trace.Event("reload-ui")
@@ -1522,7 +1532,7 @@ local function CreateIndicators()
     reload:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
     indicators.buttons = {
         shortcuts = shortcuts, reload = reload, width = buttonWidth, gap = buttonGap,
-        shortcutWidth = shortcutWidth, reloadWidth = reloadWidth, reloadGap = reloadGap,
+        reloadWidth = reloadWidth, reloadGap = reloadGap,
     }
     matrix.PositionIndicators()
 end
@@ -3443,7 +3453,8 @@ function playerLayout:PositionPanels()
         if settings.showQuickslotWheel and settings.showActiveQuickslot then
             width = math.max(width, SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * paddingX)
         end
-        width = width + quickslots.moveGutter
+        local moveGutter = settings.lockHudLayout and 0 or quickslots.moveGutter
+        width = width + moveGutter
         local height = quickslots.height + 2 * paddingY
         if controlLayout[quickslots.background].width ~= width then SetLayoutWidth(quickslots.background, width) end
         local quickslotScale = self.panels:Scale("quickslots")
@@ -3452,7 +3463,7 @@ function playerLayout:PositionPanels()
         quickslots.background:SetHeight(height)
         AnchorControl(quickslots.background, TOP, playerWindow, x, top)
         AnchorControl(quickslots.control, TOP, playerWindow,
-            x + quickslots.moveGutter * quickslotScale / 2, top + paddingY * quickslotScale)
+            x + moveGutter * quickslotScale / 2, top + paddingY * quickslotScale)
         y = y + height * quickslotScale + gap
     end
 
@@ -3539,6 +3550,7 @@ local function UpdatePlayer(now, refreshDetails)
     local keyHeight = skillsVisible and settings.showSkillHotkeys and SKILL_KEY_HEIGHT or 0
     quickslots.control:SetHidden(not quickslotsVisible)
     quickslots.background:SetHidden(not quickslotsVisible)
+    quickslots.moveHandle:SetHidden(settings.lockHudLayout)
     if quickslotsVisible then UpdateQuickslots(refreshDetails) end
     skillPanel:SetHidden(hideAbilities)
     if showBackup then
@@ -3988,7 +4000,7 @@ local function CreateUI()
     GeurtsWoodlandQuickslotPicker:Initialize(root, {
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, colors = COLORS,
-    })
+    }, settings)
     HUD_UI_SCENE:RegisterCallback("StateChange", function(_, newState)
         if newState == SCENE_HIDING then GeurtsWoodlandQuickslotPicker:Close() end
     end)
@@ -4055,6 +4067,11 @@ end
 local function SetOption(key, value)
     playerLayout.trace.Event("setting", key, value)
     settings[key] = value
+    if key == "lockHudLayout" and value then
+        playerLayout.panels:FinishDrag(false)
+        playerLayout.panels:CloseMenu()
+        questTracker:FinishResize(false)
+    end
     ApplySettings()
     UpdateRunning()
     UpdateGroupPreview()
@@ -4084,7 +4101,7 @@ function playerLayout:OpenSettings()
     return true
 end
 
-function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, advanced)
+function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, advancedGroups)
     local name = "|c62FFA6Geurts|r ESO Beast"
     local id = KEYBOARD_OPTIONS.currentPanelId
     KEYBOARD_OPTIONS.currentPanelId = id + 1
@@ -4093,6 +4110,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
     self.settingsMenuId = id
 
     local fragment, activeCategory
+    local advanced = {name = "Advanced", controls = {}}
     local function RefreshControls(changed)
         local panel = activeCategory and activeCategory.panel
         if not panel or menu.util.GetTopPanel(changed) ~= panel then return end
@@ -4164,9 +4182,10 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         local function SelectCategory(category)
             if activeCategory == category then return end
             if activeCategory then
+                local oldNav = activeCategory.nav or activeCategory
                 activeCategory.panel:SetHidden(true)
-                activeCategory.highlight:SetHidden(true)
-                SetThemedColor(activeCategory.label, COLORS.muted)
+                oldNav.highlight:SetHidden(true)
+                SetThemedColor(oldNav.label, COLORS.muted)
             end
             if not category.panel then
                 local panel = LAMCreateControl.panel(window, {
@@ -4183,10 +4202,23 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
                 AddControls(panel, category.controls)
             end
             activeCategory = category
-            category.highlight:SetHidden(false)
-            SetThemedColor(category.label, COLORS.text)
+            local nav = category.nav or category
+            nav.highlight:SetHidden(false)
+            SetThemedColor(nav.label, COLORS.text)
             category.panel:SetHidden(false)
             RefreshControls(category.panel)
+        end
+
+        for _, group in ipairs(advancedGroups) do
+            group.nav = advanced
+            table.insert(group.controls, 1, {
+                type = "button", name = "Back to Advanced",
+                func = function() SelectCategory(advanced) end,
+            })
+            advanced.controls[#advanced.controls + 1] = {
+                type = "button", name = group.name,
+                func = function() SelectCategory(group) end,
+            }
         end
 
         local function AddSidebarButton(category, y)
@@ -4204,7 +4236,12 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             category.label:SetText(category.name)
             category.label:SetMouseEnabled(false)
             button:SetHandler("OnClicked", function(_, mouseButton)
-                if mouseButton == MOUSE_BUTTON_INDEX_LEFT then SelectCategory(category) end
+                if mouseButton ~= MOUSE_BUTTON_INDEX_LEFT then return end
+                if category.action then
+                    category.action()
+                else
+                    SelectCategory(category)
+                end
             end)
         end
         AddSidebarButton(quickSettings, contentY)
@@ -4221,6 +4258,16 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         advancedDivider:SetDimensions(sidebarWidth - 16, 1)
         advancedDivider:SetAnchor(TOPLEFT, window, TOPLEFT, inset + 8, advancedY - 9)
         AddSidebarButton(advanced, advancedY)
+        local nextY = advancedY + 38
+        if SLASH_COMMANDS["/beastmapsettings"] then
+            AddSidebarButton({name = "Minimap Settings", action = SLASH_COMMANDS["/beastmapsettings"]}, nextY)
+            nextY = nextY + 38
+        end
+        if SLASH_COMMANDS["/geurtsbuild"] then
+            AddSidebarButton({name = "Build Snapshot Settings", action = function()
+                GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
+            end}, nextY)
+        end
         CALLBACK_MANAGER:RegisterCallback("LAM-RefreshPanel", RefreshControls)
         SelectCategory(quickSettings)
         fragment = ZO_FadeSceneFragment:New(window, true, 100)
@@ -4288,8 +4335,11 @@ local function RegisterSettings()
     local cursorKey = Checkbox("Show Cursor Key", "showCursorHotkey",
         "Show the cursor hotkey and binding controls above the player buffs.")
     local quickSettings = {name = "Quick Settings", controls = {
-        enabled, scale, opacity, interaction, cursorKey,
+        enabled, scale, opacity,
+        Checkbox("Lock HUD layout", "lockHudLayout",
+            "Prevent accidental panel moves and resizes. QuickSlot assignments use their own drag setting."),
         { type = "header", name = "Show on HUD" },
+        interaction, cursorKey,
         Checkbox("Player attributes", "showAttributes"),
         Checkbox("Player buffs", "showBuffs"),
         Checkbox("Ability bars", "showSkills"),
@@ -4299,7 +4349,8 @@ local function RegisterSettings()
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
-        { type = "header", name = "Native ESO UI" },
+    }}
+    local nativeUI = {name = "Native ESO UI", controls = {
         Checkbox("Hide ESO resource bars", "hideDefaultAttributes",
             "Hide ESO's Health, Magicka and Stamina bars while ESO Beast shows them. Applies to mount stamina when its ESO Beast meter is enabled."),
         Checkbox("Hide ESO player buffs and debuffs", "hideDefaultBuffs",
@@ -4321,7 +4372,9 @@ local function RegisterSettings()
         local panels = playerLayout.panels
         panels:ResetTarget(panels.targets[playerLayout.lootLog.panel])
     end
+    local pickerChoices, pickerValues = GeurtsWoodlandQuickslotPicker.FilterChoices()
     local features = {
+        nativeUI,
         { name = "Player Attributes", controls = {
             Checkbox("Player attributes", "showAttributes", "Magicka, Health, Stamina, and their secondary meters."),
             { type = "header", name = "Resource values" },
@@ -4394,6 +4447,10 @@ local function RegisterSettings()
             Checkbox("Quickslot cooldowns", "showQuickslotCooldowns"), Checkbox("Quickslot hover tooltips", "quickslotTooltips"),
             Checkbox("Allow dragging QuickSlot assignments", "allowQuickslotDrag",
                 "Turn off to prevent moving and swapping items while clicking QuickSlots."),
+            { type = "dropdown", name = "Opening picker category", default = DEFAULTS.quickslotPickerCategory,
+                choices = pickerChoices, choicesValues = pickerValues,
+                getFunc = function() return settings.quickslotPickerCategory end,
+                setFunc = function(value) settings.quickslotPickerCategory = value end },
         } },
         { name = "Party & Companion", controls = {
             { type = "header", name = "Party cards" },
@@ -4445,6 +4502,9 @@ local function RegisterSettings()
                 "Keep the focused or tracked quest on screen. Turn off to see the full journal."),
             Checkbox("Show quest locations", "showQuestLocation",
                 "Show a location line alongside each quest objective."),
+            Checkbox("Quest details on hover", "showQuestHoverDetails"),
+            Checkbox("Show abandon buttons", "showQuestAbandonButton",
+                "Hide the Abandon action to keep it out of the tracker. The quest journal still offers it."),
             Slider("Quest tracker size (%)", "questTrackerScale", 75, 175,
                 "Resize the quest tracker and its text independently of the rest of the HUD.", 5),
             {
@@ -4506,81 +4566,100 @@ local function RegisterSettings()
         } },
     }
 
-    local advancedControls = {
-        { type = "header", name = "Player attributes and alerts" },
-        Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
-            "Widens the center attribute column containing Health and Shield."),
-        Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
-            "Increases the attribute panel's width and height during resource alerts."),
-        Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
-            "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
-        ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
-        {
-            type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
-            choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
-            tooltip = "Health alerts come first. The primary stat takes priority when both Magicka and Stamina are low.",
-            getFunc = function() return settings.primaryStat end,
-            setFunc = function(value) SetOption("primaryStat", value) end,
-        },
-        { type = "header", name = "Player buffs" },
-        Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
-        { type = "header", name = "Ability bars" },
-        Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
-            "Changes the width of the vertical duration bars and the preview."),
-        ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
-        Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
-            "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
-        Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
-            "Scales the whole floating alert, including its icon, text and hotkey."),
-        Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
-            "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
-        { type = "header", name = "Party alerts" },
-        Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
-            "Increases the frame's width and height by this percentage during an alert."),
-        Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
-            "Higher values pulse faster. Zero keeps the highlight steady."),
-        ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
-        { type = "header", name = "Quest marker colours" },
-        ColorPicker("Tracked quest marker colour", "trackedQuestMarkerColor",
-            "Changes tracked quest colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
-        ColorPicker("Untracked quest marker colour", "untrackedQuestMarkerColor",
-            "Changes untracked turn-in colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
-        ColorPicker("Unfinished quest marker colour", "unfinishedQuestMarkerColor",
-            "Changes untracked objective colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
-        { type = "header", name = "Interaction panel" },
-        Slider("Crosshair horizontal offset", "interactionOffsetX", -300, 300,
-            "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
-        Slider("Crosshair vertical offset", "interactionOffsetY", -300, 300,
-            "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
-        { type = "header", name = "Chat frame padding" },
-        Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),
-        Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
-        Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
-        { type = "header", name = "Loot Log" },
-        Checkbox("Pulse on new rewards", "lootLogPulse"),
-        Slider("Highlight new rewards (seconds)", "lootLogHighlightSeconds", 0, 60,
-            "Zero disables the recent reward highlight."),
-        { type = "header", name = "Panel layout" },
-        Slider("Player HUD width (%)", "playerWidth", 100, 150),
-        Slider("Player HUD height (%)", "playerHeight", 100, 150),
-        Slider("Group frame width (%)", "groupWidth", 100, 150),
-        Slider("Group frame height (%)", "groupHeight", 100, 150),
-        { type = "header", name = "HUD placement" },
-        Slider("Player distance from bottom", "playerBottom", DEFAULTS.playerBottom, 380),
-        Slider("Group distance from left", "groupLeft", 0, 550), Slider("Group distance from top", "groupTop", 35, 360),
-        spacing,
-        { type = "header", name = "Section offsets" },
-        {
-            type = "description",
-            text = "Adjust each section from its default position in the stack. Positive values move it right or down.",
-        },
+    local advancedGroups = {
+        { name = "Player attributes and alerts", controls = {
+            Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
+                "Widens the center attribute column containing Health and Shield."),
+            Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
+                "Increases the attribute panel's width and height during resource alerts."),
+            Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
+                "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
+            ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
+            {
+                type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
+                choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
+                tooltip = "Health alerts come first. The primary stat takes priority when both Magicka and Stamina are low.",
+                getFunc = function() return settings.primaryStat end,
+                setFunc = function(value) SetOption("primaryStat", value) end,
+            },
+        } },
+        { name = "Player buffs", controls = {
+            Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
+        } },
+        { name = "Ability bars", controls = {
+            Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
+                "Changes the width of the vertical duration bars and the preview."),
+            ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
+            Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
+                "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
+            Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
+                "Scales the whole floating alert, including its icon, text and hotkey."),
+            Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
+                "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
+        } },
+        { name = "QuickSlot picker", controls = {
+            Checkbox("Focus search when the picker opens", "focusQuickslotSearch",
+                "Start typing a search as soon as the picker opens."),
+        } },
+        { name = "Party alerts", controls = {
+            Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
+                "Increases the frame's width and height by this percentage during an alert."),
+            Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
+                "Higher values pulse faster. Zero keeps the highlight steady."),
+            ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
+        } },
+        { name = "Upkeep shortcuts", controls = {
+            Checkbox("Show Eat button", "showEatShortcut"),
+            Checkbox("Show Drink button", "showDrinkShortcut"),
+            Checkbox("Show Repair button", "showRepairShortcut"),
+        } },
+        { name = "Quest marker colours", controls = {
+            ColorPicker("Tracked quest marker colour", "trackedQuestMarkerColor",
+                "Changes tracked quest colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+            ColorPicker("Untracked quest marker colour", "untrackedQuestMarkerColor",
+                "Changes untracked turn-in colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+            ColorPicker("Unfinished quest marker colour", "unfinishedQuestMarkerColor",
+                "Changes untracked objective colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+        } },
+        { name = "Interaction panel", controls = {
+            Slider("Crosshair horizontal offset", "interactionOffsetX", -300, 300,
+                "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
+            Slider("Crosshair vertical offset", "interactionOffsetY", -300, 300,
+                "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
+        } },
+        { name = "Chat frame padding", controls = {
+            Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),
+            Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
+            Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
+        } },
+        { name = "Loot Log", controls = {
+            Checkbox("Pulse on new rewards", "lootLogPulse"),
+            Slider("Highlight new rewards (seconds)", "lootLogHighlightSeconds", 0, 60,
+                "Zero disables the recent reward highlight."),
+        } },
+        { name = "Panel layout", controls = {
+            Slider("Player HUD width (%)", "playerWidth", 100, 150),
+            Slider("Player HUD height (%)", "playerHeight", 100, 150),
+            Slider("Group frame width (%)", "groupWidth", 100, 150),
+            Slider("Group frame height (%)", "groupHeight", 100, 150),
+            { type = "header", name = "HUD placement" },
+            Slider("Player distance from bottom", "playerBottom", DEFAULTS.playerBottom, 380),
+            Slider("Group distance from left", "groupLeft", 0, 550), Slider("Group distance from top", "groupTop", 35, 360),
+            spacing,
+            { type = "header", name = "Section offsets" },
+            {
+                type = "description",
+                text = "Adjust each section from its default position in the stack. Positive values move it right or down.",
+            },
+        } },
     }
+    local layoutControls = advancedGroups[#advancedGroups].controls
     for _, id in ipairs({"buffs", "attributes", "quickslots", "abilities"}) do
         local section = playerLayout.sections[id]
-        advancedControls[#advancedControls + 1] = Slider(section.name .. " horizontal", section.x, -1400, 1400)
-        advancedControls[#advancedControls + 1] = Slider(section.name .. " vertical", section.y, -900, 900)
+        layoutControls[#layoutControls + 1] = Slider(section.name .. " horizontal", section.x, -1400, 1400)
+        layoutControls[#layoutControls + 1] = Slider(section.name .. " vertical", section.y, -900, 900)
     end
-    advancedControls[#advancedControls + 1] = {
+    layoutControls[#layoutControls + 1] = {
         type = "button", name = "Reset section positions",
         func = function()
             for _, section in pairs(playerLayout.sections) do
@@ -4589,7 +4668,7 @@ local function RegisterSettings()
             ApplySettings()
         end,
     }
-    playerLayout:RegisterSettingsWindow(menu, quickSettings, features, {name = "Advanced", controls = advancedControls})
+    playerLayout:RegisterSettingsWindow(menu, quickSettings, features, advancedGroups)
     local shortcut = {
         type = "button", name = "Open ESO Beast UI settings",
         func = function() playerLayout:OpenSettings() end,

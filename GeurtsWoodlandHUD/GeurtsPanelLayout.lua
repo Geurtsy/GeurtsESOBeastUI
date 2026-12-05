@@ -35,7 +35,9 @@ function layout:AddCorners(control)
         grip:SetMouseEnabled(true)
         self.corners[grip] = {x = x, y = y}
         local cursor = x == y and MOUSE_CURSOR_RESIZE_NWSE or MOUSE_CURSOR_RESIZE_NESW
-        grip:SetHandler("OnMouseEnter", function() WINDOW_MANAGER:SetMouseCursor(cursor) end)
+        grip:SetHandler("OnMouseEnter", function()
+            if not self.settings.lockHudLayout then WINDOW_MANAGER:SetMouseCursor(cursor) end
+        end)
         local function RestoreCursor()
             if not self.drag then WINDOW_MANAGER:SetMouseCursor(MOUSE_CURSOR_DO_NOT_CARE) end
         end
@@ -317,6 +319,7 @@ function layout:FinishDrag(commit)
 end
 
 function layout:StartDrag(target, surface, corner)
+    if self.settings.lockHudLayout then return end
     trace.Event("drag-started", target.key, "resize", corner ~= nil)
     self:FinishDrag(false)
     local left, top, right, bottom = self.root:GetScreenRect()
@@ -357,7 +360,7 @@ function layout:Initialize(root, settings, style, defaults)
             return
         end
         self:CloseMenu()
-        if root:IsControlHidden() or (IsGameCameraActive() and not IsGameCameraUIModeActive()) then return end
+        if self.settings.lockHudLayout or root:IsControlHidden() or (IsGameCameraActive() and not IsGameCameraUIModeActive()) then return end
         if button == MOUSE_BUTTON_INDEX_LEFT then
             local target, surface, blocked, corner = self:FindTarget(WINDOW_MANAGER:GetMouseOverControl())
             if target and corner and target.resize then
@@ -373,7 +376,7 @@ function layout:Initialize(root, settings, style, defaults)
             if self.menuPressed and IsPointerInside(reset) then ResetSelectedTarget() end
             self.menuPressed = false
         end
-        if button ~= MOUSE_BUTTON_INDEX_RIGHT or root:IsControlHidden()
+        if self.settings.lockHudLayout or button ~= MOUSE_BUTTON_INDEX_RIGHT or root:IsControlHidden()
             or (IsGameCameraActive() and not IsGameCameraUIModeActive())
             or (self.resetTarget and IsPointerInside(menu)) then return end
         local target = self:FindTarget(WINDOW_MANAGER:GetMouseOverControl(), true)

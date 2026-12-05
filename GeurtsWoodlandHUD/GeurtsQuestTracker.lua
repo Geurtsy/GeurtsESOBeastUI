@@ -344,7 +344,7 @@ end
 
 function tracker:StartResize(horizontal, vertical)
     trace.Event("resize-started", horizontal, vertical)
-    if self.resizeDrag then return end
+    if self.settings.lockHudLayout or self.resizeDrag then return end
     local left, top, right, bottom = self.panel:GetScreenRect()
     local parentLeft, parentTop, parentRight, parentBottom = self.parent:GetScreenRect()
     local scaleX = (right - left) / self.layoutWidth
@@ -491,15 +491,17 @@ local function HookJournalLocation()
     end)
 end
 
-local function RowButtonWidth(width)
-    return (width - 3 * ROW_BUTTON_GAP) / 4
+local function RowButtonWidth(width, showAbandon)
+    local buttons = showAbandon and 4 or 3
+    return (width - (buttons - 1) * ROW_BUTTON_GAP) / buttons
 end
 
 function tracker:ResizeRowWidth(row, width)
     for _, control in ipairs({row.control, row.details, row.title, row.location, row.objective, row.travel, row.divider}) do
         control:SetWidth(width)
     end
-    local buttonWidth = RowButtonWidth(width)
+    local buttonWidth = RowButtonWidth(width, self.settings.showQuestAbandonButton)
+    row.abandon:SetHidden(not self.settings.showQuestAbandonButton)
     for index, button in ipairs({row.track, row.pins, row.detailsButton, row.abandon}) do
         button:SetWidth(buttonWidth)
         self.style.Anchor(button, TOPLEFT, row.control, (index - 1) * (buttonWidth + ROW_BUTTON_GAP), ROW_DETAILS_HEIGHT + 1)
@@ -507,8 +509,9 @@ function tracker:ResizeRowWidth(row, width)
 end
 
 function tracker:ResizeWidth(width)
-    if width == self.layoutWidth then return end
-    self.layoutWidth = width
+    local showAbandon = self.settings.showQuestAbandonButton
+    if width == self.layoutWidth and self.layoutShowAbandon == showAbandon then return end
+    self.layoutWidth, self.layoutShowAbandon = width, showAbandon
     self.panel:SetWidth(width)
     local contentWidth = width - 2 * INSET
     self.noTrackedQuest:SetWidth(contentWidth)
@@ -535,7 +538,7 @@ function tracker:CreateRow(index)
     row.objective:SetVerticalAlignment(TEXT_ALIGN_TOP)
     details:SetMouseEnabled(true)
     details:SetHandler("OnMouseEnter", function()
-        if not self.resizeDrag then
+        if self.settings.showQuestHoverDetails and not self.resizeDrag then
             self:HideQuestTooltip()
             self:ShowQuestTooltip(row)
         end
@@ -543,7 +546,7 @@ function tracker:CreateRow(index)
     details:SetHandler("OnMouseExit", function()
         if self.tooltipRow == row then self:HideQuestTooltip() end
     end)
-    local buttonWidth = RowButtonWidth(width)
+    local buttonWidth = RowButtonWidth(width, self.settings.showQuestAbandonButton)
     local buttonTop = ROW_DETAILS_HEIGHT + 1
     row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, buttonTop,
         function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true, stretch = true})
@@ -558,6 +561,7 @@ function tracker:CreateRow(index)
         function() if row.quest then self:ConfirmAbandon(row.quest) end end,
         {rounded = true, stretch = true, border = colors.red})
     abandonLabel:SetText("Abandon")
+    row.abandon:SetHidden(not self.settings.showQuestAbandonButton)
     local travelLabel
     row.travel, travelLabel = style.Button(row.control, width, 21, 0, ROW_TRAVEL_TOP,
         function() if row.quest then self:TravelToQuest(row.quest) end end, {rounded = true, stretch = true})
@@ -651,11 +655,11 @@ function tracker:Render(quests, visible, global)
     self.layoutHeight = height or trackedOnlyY + FOOTER_BUTTON_HEIGHT + INSET
     panel:SetHeight(self.layoutHeight)
     panel:SetAlpha(self.settings.opacity / 100)
-    for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible) end
+    for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible or self.settings.lockHudLayout) end
     panel:SetHidden(not visible)
     local tooltipRow = self.tooltipRow
     if tooltipRow then
-        if visible and tooltipRow.quest and self.questTooltip:GetOwner() == panel then
+        if self.settings.showQuestHoverDetails and visible and tooltipRow.quest and self.questTooltip:GetOwner() == panel then
             self:ShowQuestTooltip(tooltipRow)
         else
             self:HideQuestTooltip()

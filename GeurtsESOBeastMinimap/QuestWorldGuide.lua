@@ -209,7 +209,7 @@ local function CreateWorldLabel(parent, name, fontSize, anchor, originY)
     return label
 end
 
-function worldGuide.Create(parent, guideName, icon, color)
+function worldGuide.Create(parent, guideName, icon, color, settings)
     if not canProject or not GUI_RENDER_3D_SPACE_SYSTEM_WORLD then return end
 
     local guide = WINDOW_MANAGER:CreateControl(guideName, parent, CT_TEXTURE)
@@ -256,7 +256,7 @@ function worldGuide.Create(parent, guideName, icon, color)
             currentIcon = markerIcon
         end
         local x, y, z, renderDistance = GetRenderPosition(point, camera)
-        local size = math.max(0.35, math.min(renderDepth, renderDistance) * 0.032)
+        local size = math.max(0.35, math.min(renderDepth, renderDistance) * 0.032) * settings.worldGuideScale / 100
         local moved = x ~= lastX or y ~= lastY or z ~= lastZ
         local resized = size ~= lastSize
         if moved then
@@ -271,7 +271,7 @@ function worldGuide.Create(parent, guideName, icon, color)
             if moved or resized then label:SetTransformOffset(x, y - size * 0.78, z) end
             if resized then label:SetTransformScale(size * 0.023) end
             -- The marker can be drawn closer to the camera than its actual position.
-            local text = worldGuide.FormatDistance(point.distance)
+            local text = settings.showWorldGuideDistance and worldGuide.FormatDistance(point.distance) or nil
             if not visible or text ~= lastText then
                 label:SetText(text or "")
                 label:SetHidden(text == nil)

@@ -77,6 +77,8 @@ local defaults = {
     enabled = true, opacity = 100, lockLayout = false,
     showLocation = true, showZone = true, showObjective = true, showObjectiveDistance = true,
     showNorth = true, showQuestRoute = true, showWorldPinHover = true,
+    showZoomControls = true, showMapPinTooltips = true, openMapAtQuest = true,
+    showWorldGuideDistance = true, worldGuideScale = 100,
 }
 local worldTextFilter = {"alwaysShowWorldQuestText", "Always show quest text", false,
     "Show the objective or quest name above each ESO Beast world quest pin."}
@@ -259,6 +261,12 @@ local function BindTooltip(control, getText)
     control:SetHandler("OnMouseEnter", function(owner) ShowTooltip(owner, getText(owner)) end)
     control:SetHandler("OnMouseExit", ClearOwnedTooltip)
     control:SetHandler("OnEffectivelyHidden", ClearOwnedTooltip)
+end
+
+local function BindPinTooltip(control, getText)
+    BindTooltip(control, function(owner)
+        if settings.showMapPinTooltips then return getText(owner) end
+    end)
 end
 
 local function HudButton(parent, width, height, text, getTooltip, labelAlign)
@@ -475,7 +483,6 @@ local function CreateSlider(column, caption, setting, minimum, setStep, getToolt
     slider:GetThumbTextureControl():SetColor(unpack(colors.mint))
     slider:SetDrawLayer(DL_CONTROLS)
     slider:SetDrawLevel(15)
-    sliderControls[#sliderControls + 1] = {track = track, slider = slider}
     slider:SetValue(settings[setting])
     local nextSoundAt = 0
     slider:SetHandler("OnValueChanged", function(control, value)
@@ -512,6 +519,7 @@ local function CreateSlider(column, caption, setting, minimum, setStep, getToolt
     minus:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
     minus:SetAnchor(TOP, track, BOTTOM, 0, 2)
     minus:SetText("−")
+    sliderControls[setting] = {track = track, slider = slider, plus, title, minus}
 end
 
 local function OpenMap(questIndex)
@@ -528,9 +536,13 @@ local function OpenMap(questIndex)
     end
 end
 
+local function OpenWorldMap()
+    OpenMap(settings.openMapAtQuest and focus or nil)
+end
+
 local function MakeQuestMarker()
     local marker = MapPin(questPinSize, questPinSize, {1, 1, 1, 1}, 14)
-    BindTooltip(marker, function(control)
+    BindPinTooltip(marker, function(control)
         if control.questOfferName then return control.questOfferName, "Available quest" end
         if not control.questIndex or not IsValidQuestIndex(control.questIndex) then return end
         local name, _, step, _, override = GetJournalQuestInfo(control.questIndex)
@@ -547,10 +559,11 @@ end
 
 applyLayout = function(requestedSize)
     padding = settings.padding
-    local limit = math.max(1, math.min(maxSize, GuiRoot:GetWidth() - sliderRailWidth - 2 * padding - 10,
+    local railWidth = settings.showZoomControls and sliderRailWidth or 0
+    local limit = math.max(1, math.min(maxSize, GuiRoot:GetWidth() - railWidth - 2 * padding - 10,
         GuiRoot:GetHeight() - 4 * padding - 64))
     size = ClampInteger(requestedSize, math.min(minSize, limit), limit, math.min(defaultSize, limit))
-    panelWidth = size + 2 * padding + sliderRailWidth
+    panelWidth = size + 2 * padding + railWidth
     contentInset = padding + 10
     headerTextWidth = panelWidth - 2 * contentInset
     local footerTextWidth = headerTextWidth - mapButtonWidth - filterButtonWidth - buttonGap - 8
@@ -564,9 +577,13 @@ applyLayout = function(requestedSize)
     LayoutFooter()
 
     local trackHeight = math.floor(size / 2)
-    for _, controls in ipairs(sliderControls) do
+    local hideSliders = not settings.showZoomControls
+    for _, controls in pairs(sliderControls) do
         controls.track:SetHeight(trackHeight)
+        controls.track:SetHidden(hideSliders)
         controls.slider:SetHeight(trackHeight)
+        controls.slider:SetHidden(hideSliders)
+        for _, label in ipairs(controls) do label:SetHidden(hideSliders) end
     end
     if map then
         map.baseTileSize = size * map.zoom / math.min(map.cols, map.rows)
@@ -588,7 +605,8 @@ local function UpdateLayoutDrag()
     local resize = math.abs(dx) > math.abs(dy) and dx * drag.horizontal or dy * drag.vertical
     local availableWidth = drag.horizontal < 0 and drag.right or GuiRoot:GetWidth() - drag.left
     local availableHeight = drag.vertical < 0 and drag.bottom or GuiRoot:GetHeight() - drag.top
-    local limit = math.max(drag.size, math.min(availableWidth - sliderRailWidth - 2 * padding,
+    local railWidth = settings.showZoomControls and sliderRailWidth or 0
+    local limit = math.max(drag.size, math.min(availableWidth - railWidth - 2 * padding,
         availableHeight - headerHeight - footerHeight))
     applyLayout(math.min(drag.size + resize, limit))
     PositionPanel({
@@ -765,10 +783,10 @@ local function CreateUI()
 
     player = MapPin(playerPinSize, playerPinSize, colors.mint, 12, playerIcon)
     player:SetAnchor(CENTER, viewport, CENTER, 0, 0)
-    BindTooltip(player, function() return GetUnitName("player"), "Your position" end)
+    BindPinTooltip(player, function() return GetUnitName("player"), "Your position" end)
     waypointMarker = MapPin(waypointPinSize, waypointPinSize, colors.blue, 13, waypointIcon)
     waypointMarker:SetHidden(true)
-    BindTooltip(waypointMarker, function(control)
+    BindPinTooltip(waypointMarker, function(control)
         return "Player waypoint", control.isAtEdge and "At the edge of the minimap" or nil
     end)
     CreateSlider(1, "ZOOM", "zoomStep", 0, SetZoomStep, function()
@@ -782,22 +800,22 @@ local function CreateUI()
 
     objectiveLabel = Label(root, 12, colors.cyan, 14, 1)
     mapButton = HudButton(root, mapButtonWidth, 21, "MAP", function()
-        return focus and "Open the world map at the tracked quest" or "Open the world map"
+        return settings.openMapAtQuest and focus and "Open the world map at the tracked quest" or "Open the world map"
     end)
-    mapButton:SetHandler("OnClicked", function() OpenMap(focus) end)
+    mapButton:SetHandler("OnClicked", OpenWorldMap)
     local closeOptions = CreateOptions(mapButton)
     local positionMenu = CreatePositionMenu()
     CreateLayoutGrips()
     applyLayout(settings.mapSize)
     PositionPanel(settings.position)
     questWorldGuides[1] = worldGuide.Create(root,
-        "GeurtsESOBeastQuestWorldGuide", questMarkersStyle.Icon(TRACKING_LEVEL_ASSISTED))
+        "GeurtsESOBeastQuestWorldGuide", questMarkersStyle.Icon(TRACKING_LEVEL_ASSISTED), nil, settings)
     if questWorldGuides[1] then
         readWorldCamera = worldGuide.CreateCameraReader(root, addonName .. "WorldCamera")
         updateWorldPinLabel = worldGuide.CreateHoverLabel(root, addonName .. "WorldPinLabel", colors.text)
     end
     updateWaypointWorldGuide = worldGuide.Create(root,
-        "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue)
+        "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue, settings)
 
     root:SetHandler("OnEffectivelyHidden", function()
         closeOptions()
@@ -1142,7 +1160,7 @@ local function MakePOIMarker()
     local marker = MapPin(25, 29, colors.text, 8, poiFrame)
     marker.glyph = Texture(marker, poiGlyphSize * pinScale, poiGlyphSize * pinScale, {1, 1, 1, 1}, 9)
     marker.glyph:SetAnchor(CENTER, marker, CENTER, 0, 0)
-    BindTooltip(marker, function(control)
+    BindPinTooltip(marker, function(control)
         local poi = control.poi
         if not poi then return end
         local name, _, description = GetPOIInfo(poi.zone, poi.index)
@@ -1398,7 +1416,7 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
             count = count + 1
             local icon = questMarkersStyle.Icon(quest.level, quest.category, quest.repeatable)
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
-                addonName .. "WorldQuest" .. count, icon)
+                addonName .. "WorldQuest" .. count, icon, nil, settings)
             questWorldGuides[count](candidate.point, icon, camera, false, considerHover,
                 target.title or quest.name or quest.title, alwaysShowText)
         end
@@ -1509,6 +1527,19 @@ local function RegisterSettings()
         }
     end
 
+    local function ZoomChoice(name, key, minimum, maximum, default, format)
+        local choices, values = {}, {}
+        for step = maxSliderStep, minimum, -1 do
+            choices[#choices + 1] = string.format(format, SliderMultiplier(step, maximum) * 100)
+            values[#values + 1] = step
+        end
+        return {
+            type = "dropdown", name = name, choices = choices, choicesValues = values, default = default,
+            getFunc = function() return settings[key] end,
+            setFunc = function(value) sliderControls[key].slider:SetValue(value) end,
+        }
+    end
+
     local pins, worldQuests = {}, nil
     for _, option in ipairs(filterOptions) do
         if option[1] == "replaceNativeMarkers" then
@@ -1528,6 +1559,8 @@ local function RegisterSettings()
             settings.opacity = ClampInteger(value, 25, 100, defaults.opacity)
             root:SetAlpha(settings.opacity / 100)
         end),
+        ZoomChoice("Map zoom", "zoomStep", 0, maxZoomMultiplier, defaultZoomStep, "%.0f%%"),
+        ZoomChoice("Map pin size at full zoom", "pinSizeStep", minPinSizeStep, 1.5, defaultPinSizeStep, "%.0f%%"),
         Checkbox("Lock position and size", "lockLayout", function(locked)
             if locked then FinishLayoutDrag(false) end
         end, "Disable moving and resizing by dragging."),
@@ -1540,6 +1573,7 @@ local function RegisterSettings()
         Slider("World pin distance (m)", "worldPinDistance", minWorldPinDistance, maxWorldPinDistance,
             worldPinDistanceStep, defaultWorldPinDistance, SetWorldPinDistance,
             function() return settings.worldPinUnlimited end),
+        Checkbox("Show distance under world guides", "showWorldGuideDistance"),
         { type = "submenu", name = "Minimap pins", controls = pins },
         { type = "submenu", name = "Map readouts", controls = {
             Checkbox("Location name", "showLocation", Layout),
@@ -1549,10 +1583,16 @@ local function RegisterSettings()
             Checkbox("Objective distance", "showObjectiveDistance", nil, nil,
                 function() return not settings.showObjective end),
             Checkbox("Dotted route to tracked objective", "showQuestRoute"),
+            Checkbox("Focus tracked quest when opening the world map", "openMapAtQuest"),
         } },
         { type = "submenu", name = "Advanced", controls = {
             PinCheckbox(worldTextFilter),
             Checkbox("World labels on hover", "showWorldPinHover"),
+            Slider("World guide size (%)", "worldGuideScale", 70, 150, 5, defaults.worldGuideScale, function(value)
+                settings.worldGuideScale = ClampInteger(value, 70, 150, defaults.worldGuideScale)
+            end),
+            Checkbox("Show zoom and pin sliders on minimap", "showZoomControls", Layout),
+            Checkbox("Map pin hover tooltips", "showMapPinTooltips"),
             Slider("Frame padding (px)", "padding", minPadding, maxPadding, 1, defaultPadding, function(value)
                 settings.padding = ClampInteger(value, minPadding, maxPadding, defaultPadding)
                 Layout()
@@ -1591,6 +1631,7 @@ local function OnLoad(_, name)
         if type(settings[key]) ~= type(default) then settings[key] = default end
     end
     settings.opacity = ClampInteger(settings.opacity, 25, 100, defaults.opacity)
+    settings.worldGuideScale = ClampInteger(settings.worldGuideScale, 70, 150, defaults.worldGuideScale)
     settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)
     -- Older profiles used separate presets. Seed the shared limit from the tracked quest preset.
     local legacyDistance = legacyWorldQuestRanges[tonumber(settings.worldQuestRangeIndex)]
@@ -1676,7 +1717,7 @@ local function OnLoad(_, name)
         PositionPanel(settings.position)
     end)
     if playerActive then ResumeRendering() end
-    SLASH_COMMANDS["/beastmap"] = function() OpenMap(focus) end
+    SLASH_COMMANDS["/beastmap"] = OpenWorldMap
 end
 
 EVENT_MANAGER:RegisterForEvent(addonName, EVENT_ADD_ON_LOADED, OnLoad)

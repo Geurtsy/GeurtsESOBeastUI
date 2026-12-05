@@ -30,9 +30,9 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 ## Settings
 
-- **HUD** — Type **/esobeast**. Quick Settings puts feature visibility and native ESO UI controls in one place. Feature pages cover the HUD, Quest Tracker and Loot Log, and **Advanced** holds alert visuals, marker colours, frame padding and panel offsets.
-- **Minimap** — Type **/beastmapsettings** or open **Settings > Addons > Geurts ESOBeast Minimap**. Set the size, opacity and world guide range. The minimap's **Options** button also gives quick access to pin visibility and range. Expand **Advanced** for world labels and frame padding.
-- **Build Snapshot** — Open **Settings > Addons > Geurts > Build Snapshot** for automatic capture, manual capture and guild export settings. Expand **Advanced** for snapshot contents and capture timing.
+- **HUD** — Type **/esobeast**. Quick Settings has HUD visibility, scale, opacity and a layout lock. Use the sidebar to open Native ESO UI, feature pages, Minimap Settings and Build Snapshot Settings. **Advanced** groups alert visuals, marker colours, panel offsets and other fine tuning by feature.
+- **Minimap** — Type **/beastmapsettings** or open **Settings > Addons > Geurts ESOBeast Minimap**. Set the size, opacity, zoom, pin size and world guide range. The minimap's **Options** button also gives quick access to pin visibility and range. Expand **Advanced** for world labels and frame padding.
+- **Build Snapshot** — Open **Settings > Addons > Geurts > Build Snapshot** for automatic capture, manual capture and guild export settings. Expand **Advanced** for snapshot contents, capture timing and individual automatic capture triggers.
 
 ## QuickSlots
 

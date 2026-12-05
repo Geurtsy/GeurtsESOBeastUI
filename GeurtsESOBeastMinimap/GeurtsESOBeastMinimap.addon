@@ -2,8 +2,8 @@
 ## Description: Standalone minimap with pin filters, tooltips, adjustable zoom and pin size, and quest and waypoint indicators.
 ## Author: Geurts
 ## APIVersion: 101051 101052
-## Version: 1.5.45
-## AddOnVersion: 195
+## Version: 1.5.46
+## AddOnVersion: 196
 ## OptionalDependsOn: GeurtsWoodlandHUD QuestMap LibQuestData LibGPS LibAddonMenu-2.0 LibDebugLogger
 ## SavedVariables: GeurtsESOBeastMinimapSavedVariables GeurtsESOBeastMinimapVerboseLog
 

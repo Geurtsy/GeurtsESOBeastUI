@@ -6,15 +6,26 @@ local picker = {}
 local drag = {}
 local modifierLabels = { [KEY_CTRL] = "C", [KEY_ALT] = "A", [KEY_SHIFT] = "S", [KEY_COMMAND] = "Cmd" }
 local filters = {
-    { label = "All", width = 36 },
-    { label = "Items", width = 52, actionType = ACTION_TYPE_ITEM },
-    { label = "Food", width = 48, itemType = ITEMTYPE_FOOD },
-    { label = "Potions", width = 69, itemType = ITEMTYPE_POTION },
-    { label = "Collectibles", width = 105, actionType = ACTION_TYPE_COLLECTIBLE },
-    { label = "Quest Items", width = 96, actionType = ACTION_TYPE_QUEST_ITEM },
-    { label = "Emotes", width = 60, actionType = ACTION_TYPE_EMOTE },
-    { label = "Quick Chat", width = 91, actionType = ACTION_TYPE_QUICK_CHAT },
+    { id = "all", label = "All", width = 36 },
+    { id = "items", label = "Items", width = 52, actionType = ACTION_TYPE_ITEM },
+    { id = "food", label = "Food", width = 48, itemType = ITEMTYPE_FOOD },
+    { id = "potions", label = "Potions", width = 69, itemType = ITEMTYPE_POTION },
+    { id = "collectibles", label = "Collectibles", width = 105, actionType = ACTION_TYPE_COLLECTIBLE },
+    { id = "quest", label = "Quest Items", width = 96, actionType = ACTION_TYPE_QUEST_ITEM },
+    { id = "emotes", label = "Emotes", width = 60, actionType = ACTION_TYPE_EMOTE },
+    { id = "chat", label = "Quick Chat", width = 91, actionType = ACTION_TYPE_QUICK_CHAT },
 }
+
+local filtersById = {}
+for _, filter in ipairs(filters) do filtersById[filter.id] = filter end
+
+function picker.FilterChoices()
+    local choices, values = {"Last used category"}, {"last"}
+    for _, filter in ipairs(filters) do
+        choices[#choices + 1], values[#values + 1] = filter.label, filter.id
+    end
+    return choices, values
+end
 
 local validators = {
     [ACTION_TYPE_COLLECTIBLE] = IsValidCollectibleForSlot,
@@ -249,6 +260,7 @@ end
 function picker:SelectFilter(filter)
     trace.Event("filter", filter.label)
     self.activeFilter = filter
+    self.settings.lastQuickslotFilter = filter.id
     for _, tab in ipairs(self.filterTabs) do
         tab.indicator:SetHidden(tab.filter ~= filter)
     end
@@ -264,8 +276,11 @@ function picker:Open(slot, action)
     self.clear:SetHidden(not IsSlotUsed(slot, CATEGORY))
     self:UpdateBinding()
     self.search:SetText("", true)
-    self:SelectFilter(filters[1])
+    local choice = self.settings.quickslotPickerCategory
+    local filterId = choice == "last" and self.settings.lastQuickslotFilter or choice
+    self:SelectFilter(filtersById[filterId] or filters[1])
     self.control:SetHidden(false)
+    if self.settings.focusQuickslotSearch then self.search:TakeFocus() end
 end
 
 function picker:GetTileBinding(action)
@@ -319,7 +334,8 @@ function picker:Choose(option)
     end
 end
 
-function picker:Initialize(parent, ui)
+function picker:Initialize(parent, ui, settings)
+    self.settings = settings
     local width, rowHeight, rowStep, listTop = 620, 36, 39, 122
     local contentWidth = width - 28
     local listHeight = (ROWS_PER_PAGE - 1) * rowStep + rowHeight
