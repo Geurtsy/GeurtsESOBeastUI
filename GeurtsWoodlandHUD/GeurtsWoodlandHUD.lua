@@ -135,6 +135,7 @@ local THEMES = {
 local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = false, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
+    geurtsyTransitionMs = 360,
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = true,
@@ -220,10 +221,11 @@ local playerLayout = {
     interaction = GeurtsWoodlandInteractionPanel,
     lootLog = GeurtsWoodlandLootLog,
     panels = GeurtsWoodlandPanelLayout,
-    mode = {progress = 0, target = 0, duration = 0.36, updateName = ADDON .. "GeurtsyMode"},
+    mode = {progress = 0, target = 0, updateName = ADDON .. "GeurtsyMode"},
     transition = {updateName = ADDON .. "ResumeAfterLoading", settleMs = 600},
     hotkeys = {
         {id = "SETTINGS", name = "Open ESO Beast settings"},
+        {id = "TOGGLE_MODE", name = "Toggle Geurtsy Mode", key = "geurtsyMode"},
         {id = "LOCK_LAYOUT", name = "Toggle HUD layout lock", key = "lockHudLayout"},
         {id = "LOOT_LOG", name = "Toggle Loot Log", key = "showLootLog"},
         {id = "QUEST_TRACKER", name = "Toggle Quest Tracker", key = "showQuestTracker"},
@@ -2476,7 +2478,8 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
 end
 
 function GeurtsWoodlandHUD_SelectQuickslot(index)
-    if not ticking or not playerLayout:QuickslotsVisible() or not IsSlotUsed(index, QUICKSLOT_CATEGORY) then return end
+    if not ticking or not (settings.showQuickslots or playerLayout:IsMode())
+        or not IsSlotUsed(index, QUICKSLOT_CATEGORY) then return end
     if GetCurrentQuickslot() ~= index then SetCurrentQuickslot(index) end
 end
 
@@ -4181,13 +4184,13 @@ function playerLayout:SyncMode(animate, inCombat)
     if animate and target == mode.target then return end
     EVENT_MANAGER:UnregisterForUpdate(mode.updateName)
     mode.target = target
-    if not animate or not active or target == mode.progress then
+    local duration = settings.geurtsyTransitionMs / 1000 * math.abs(target - mode.progress)
+    if not animate or not active or duration <= 0 then
         mode.progress = target
         self:ApplyModeVisibility()
         return
     end
     local from, start = mode.progress, GetFrameTimeSeconds()
-    local duration = mode.duration * math.abs(target - from)
     nextDetailRefresh = 0
     Refresh()
     EVENT_MANAGER:RegisterForUpdate(mode.updateName, 0, function()
@@ -5213,6 +5216,10 @@ local function RegisterSettings()
     }
 
     local advancedGroups = {
+        {name = "Geurtsy Mode", controls = {
+            Slider("Exploration and combat transition (ms)", "geurtsyTransitionMs", 0, 1200,
+                "Choose how quickly Geurtsy Mode switches layouts. Zero switches instantly.", 20),
+        } },
         {name = "Individual panel scales", controls = panelScales},
         { name = "Player attributes and alerts", controls = {
             Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,

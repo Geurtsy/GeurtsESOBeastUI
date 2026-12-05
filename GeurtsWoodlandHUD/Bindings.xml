@@ -2,6 +2,7 @@
     <Layer name="SI_KEYBINDINGS_LAYER_GENERAL">
         <Category name="Geurts ESO Beast UI">
             <Action name="GEURTS_WOODLAND_SETTINGS"><Down>GeurtsWoodlandHUD_RunHotkey("SETTINGS")</Down></Action>
+            <Action name="GEURTS_WOODLAND_TOGGLE_MODE"><Down>GeurtsWoodlandHUD_RunHotkey("TOGGLE_MODE")</Down></Action>
             <Action name="GEURTS_WOODLAND_LOCK_LAYOUT"><Down>GeurtsWoodlandHUD_RunHotkey("LOCK_LAYOUT")</Down></Action>
             <Action name="GEURTS_WOODLAND_LOOT_LOG"><Down>GeurtsWoodlandHUD_RunHotkey("LOOT_LOG")</Down></Action>
             <Action name="GEURTS_WOODLAND_QUEST_TRACKER"><Down>GeurtsWoodlandHUD_RunHotkey("QUEST_TRACKER")</Down></Action>
