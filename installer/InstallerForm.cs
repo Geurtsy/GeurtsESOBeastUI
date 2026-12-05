@@ -8,7 +8,7 @@ internal sealed partial class InstallerForm : Form
     private readonly CancellationTokenSource closing = new();
     private readonly ToolTip crashReportingInfo = new();
     private bool autoDetectFolder;
-    private Version? availableVersion;
+    private Release? availableRelease;
 
     internal InstallerForm(UpdaterSettings? resume = null)
     {
@@ -20,7 +20,7 @@ internal sealed partial class InstallerForm : Form
         crashReports.Checked = configured.ReportCrashes;
         crashReportingInfo.SetToolTip(crashReports,
             "Uses your GitHub credentials to post versions and fault details to Geurtsy/GeurtsESOBeastUI. Logs and dumps stay on this PC.");
-        UpdateInstalledLabel();
+        UpdateInstalledStatus();
 
         Shown += async (_, _) =>
         {
@@ -34,7 +34,7 @@ internal sealed partial class InstallerForm : Form
         {
             autoDetectFolder = true;
             RefreshFolder();
-            UpdateInstalledLabel();
+            UpdateInstalledStatus();
             SetActivity(path.Text.Length > 0 ? "ESO AddOns folder detected." : MissingFolder, 0);
         };
         automatic.CheckedChanged += async (_, _) =>
@@ -86,12 +86,7 @@ internal sealed partial class InstallerForm : Form
         RefreshFolder();
         SetActivity("Checking GitHub for the latest release.", 0);
         var release = await github.GetLatestAsync(closing.Token);
-        var version = ShowRelease(release);
-        SetActivity(path.Text.Length == 0 ? MissingFolder
-            : version is null || version < release.Version ? $"v{release.Version} is available."
-            : AddonInstaller.NeedsAddonUpdate(path.Text, release) ? "Use Install / Update to install or repair the ESO Beast add-ons."
-            : AddonInstaller.NeedsSettingsLibrary(path.Text) ? "Use Install / Update to set up LibAddonMenu-2.0."
-            : "Your ESO Beast add-ons are current.");
+        SetActivity(ShowRelease(release));
     }
 
     private async Task InstallAsync()
@@ -113,7 +108,7 @@ internal sealed partial class InstallerForm : Form
         }
         SetActivity("Checking and installing the ESO Beast add-ons.", 40);
         var result = await new AddonInstaller(github).UpdateAsync(path.Text, release, closing.Token);
-        UpdateInstalledLabel();
+        UpdateInstalledStatus();
         SetActivity("Saving update preferences.", 85);
         try
         {
@@ -136,22 +131,38 @@ internal sealed partial class InstallerForm : Form
         if (autoDetectFolder) path.Text = EsoFolders.DetectAddOns() ?? "";
     }
 
-    private Version? UpdateInstalledLabel()
+    private string UpdateInstalledStatus()
     {
-        var version = path.Text.Length > 0 ? AddonInstaller.GetInstalledVersion(path.Text) : null;
+        var folder = path.Text;
+        var version = folder.Length > 0 ? AddonInstaller.GetInstalledVersion(folder) : null;
         installed.Text = version is null ? "Not installed" : $"v{version}";
-        if (availableVersion is not null)
-        {
-            var current = version >= availableVersion;
-            availability.ForeColor = current ? Theme.Green : Theme.Amber;
-            availability.Text = current ? "◇ Up to date" : version is null ? "◇ Ready to install" : "◇ Update available";
-        }
-        return version;
+        if (availableRelease is not { } release) return "";
+
+        var (badge, message, current) = DescribeInstallation(folder, version, release);
+        availability.ForeColor = current ? Theme.Green : Theme.Amber;
+        availability.Text = badge;
+        return message;
     }
 
-    private Version? ShowRelease(Release release)
+    private static (string Badge, string Message, bool Current) DescribeInstallation(
+        string folder, Version? installedVersion, Release release)
     {
-        availableVersion = release.Version;
+        if (folder.Length == 0)
+            return ("◇ Folder needed", MissingFolder, false);
+        if (installedVersion is null)
+            return ("◇ Ready to install", $"v{release.Version} is available.", false);
+        if (installedVersion < release.Version)
+            return ("◇ Update available", $"v{release.Version} is available.", false);
+        if (AddonInstaller.NeedsAddonUpdate(folder, release))
+            return ("◇ Install / repair", "Use Install / Update to install or repair the ESO Beast add-ons.", false);
+        if (AddonInstaller.NeedsSettingsLibrary(folder))
+            return ("◇ Library needed", "Use Install / Update to set up LibAddonMenu-2.0.", false);
+        return ("◇ Up to date", "Your ESO Beast add-ons are current.", true);
+    }
+
+    private string ShowRelease(Release release)
+    {
+        availableRelease = release;
         latest.Text = $"v{release.Version}";
         var body = release.Notes.Length > 0 ? release.Notes : release.Title;
         using var bold = new Font(notes.Font, FontStyle.Bold);
@@ -164,7 +175,7 @@ internal sealed partial class InstallerForm : Form
             notes.AppendText(line.Replace("**", "", StringComparison.Ordinal) + Environment.NewLine);
         }
         notes.Select(0, 0);
-        return UpdateInstalledLabel();
+        return UpdateInstalledStatus();
     }
 
     private void SelectFolder()
@@ -183,7 +194,7 @@ internal sealed partial class InstallerForm : Form
         }
         autoDetectFolder = false;
         path.Text = dialog.SelectedPath;
-        UpdateInstalledLabel();
+        UpdateInstalledStatus();
         SetActivity("Folder selected. Click Install / Update to save it.", 0);
     }
 
@@ -191,7 +202,7 @@ internal sealed partial class InstallerForm : Form
     {
         SetActivity(error.Message);
         status.ForeColor = Theme.Amber;
-        if (availableVersion is null)
+        if (availableRelease is null)
         {
             availability.Text = "Release unavailable";
             availability.ForeColor = Theme.Amber;
