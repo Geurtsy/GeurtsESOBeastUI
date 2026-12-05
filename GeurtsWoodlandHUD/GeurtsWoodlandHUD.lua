@@ -1678,7 +1678,7 @@ local function CreateBuffs(parent, columns, size, width, x, y, centered, rows)
         slots[index] = slot
     end
     return { control = control, slots = slots, columns = columns, size = size, width = width, height = size,
-        centered = centered, effects = {} }
+        centered = centered, effects = {}, shown = 0 }
 end
 
 local function BuffOrder(left, right)
@@ -1778,45 +1778,72 @@ local function ReadBuffs(effects, unit, now, includeUtility)
 end
 
 local function UpdateBuffs(strip, unit, now, visible, includeUtility)
-    strip.control:SetHidden(not visible)
+    visible = not not visible
+    if strip.visible ~= visible then
+        strip.control:SetHidden(not visible)
+        strip.visible = visible
+    end
     if not visible then return end
     local effects = strip.effects
     local count = ReadBuffs(effects, unit, now, includeUtility)
     local feature = unit == PLAYER and "player-buffs" or (unit == "companion" and "companion-buffs" or "group-buffs")
     playerLayout.trace.Sample(feature, "count", count, "utility", includeUtility)
 
-    local size = strip.size
     local shown = math.min(count, #strip.slots)
-    local step = size + BUFF_GAP
-    strip.height = math.max(1, math.ceil(shown / strip.columns)) * step - BUFF_GAP
-    strip.control:SetHeight(strip.height)
-    for index, slot in ipairs(strip.slots) do
-        local effect = effects[index]
-        slot.frame:SetHidden(not effect)
-        slot.frame.tooltip = effect and effect.name or nil
-        slot.effect = effect
-        if effect then
+    local previousShown = strip.shown
+    if shown ~= previousShown then
+        local step = strip.size + BUFF_GAP
+        local height = math.max(1, math.ceil(shown / strip.columns)) * step - BUFF_GAP
+        if strip.height ~= height then
+            strip.height = height
+            strip.control:SetHeight(height)
+        end
+        for index = 1, shown do
             local row = math.floor((index - 1) / strip.columns)
             local inRow = math.min(strip.columns, shown - row * strip.columns)
             local firstX = strip.centered and (strip.width - inRow * step + BUFF_GAP) / 2 or 0
-            AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % strip.columns) * step, row * step)
-            local overflow = includeUtility and index == shown and count > shown
-            slot.icon:SetHidden(overflow)
-            if overflow then
-                slot.effect = nil
-                slot.stacks:SetText("")
-                local names = {}
-                for extra = index, count do names[#names + 1] = effects[extra].name end
-                slot.text:SetText("+" .. #names)
-                slot.frame.tooltip = table.concat(names, "\n")
-            else
-                SetIconTexture(slot, effect.icon)
-                local hasTimer = settings.showBuffTimers and effect.ends < math.huge
-                local stacks = settings.showBuffStacks and (effect.stacks or 0) > 1 and tostring(effect.stacks) or ""
-                slot.text:SetText(hasTimer and FormatBuffTime(math.ceil(effect.ends - now)) or stacks)
-                slot.stacks:SetText(hasTimer and stacks or "")
-            end
+            local cell = strip.slots[index].cell
+            AnchorControl(cell, TOPLEFT, strip.control, firstX + ((index - 1) % strip.columns) * step, row * step)
         end
+        for index = shown + 1, previousShown do
+            local slot = strip.slots[index]
+            slot.frame:SetHidden(true)
+            slot.frame.tooltip, slot.effect = nil, nil
+        end
+        strip.shown = shown
+    end
+
+    for index = 1, shown do
+        local slot, effect = strip.slots[index], effects[index]
+        local overflow = includeUtility and index == shown and count > shown or false
+        if slot.overflow ~= overflow then
+            slot.icon:SetHidden(overflow)
+            slot.overflow = overflow
+        end
+
+        local text, stackText
+        if overflow then
+            local names = {}
+            for extra = index, count do names[#names + 1] = effects[extra].name end
+            text, stackText = "+" .. #names, ""
+            slot.frame.tooltip, slot.effect = table.concat(names, "\n"), nil
+        else
+            slot.frame.tooltip, slot.effect = effect.name, effect
+            SetIconTexture(slot, effect.icon)
+            local hasTimer = settings.showBuffTimers and effect.ends < math.huge
+            local stacks = settings.showBuffStacks and (effect.stacks or 0) > 1 and tostring(effect.stacks) or ""
+            text = hasTimer and FormatBuffTime(math.ceil(effect.ends - now)) or stacks
+            stackText = hasTimer and stacks or ""
+        end
+        if slot.displayText ~= text then
+            slot.text:SetText(text)
+            slot.displayText = text
+        end
+        if slot.stackText ~= stackText then
+            slot.stacks:SetText(stackText)
+            slot.stackText = stackText
+        end
+        if index > previousShown then slot.frame:SetHidden(false) end
     end
 end
 
