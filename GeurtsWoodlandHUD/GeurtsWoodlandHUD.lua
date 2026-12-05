@@ -16,10 +16,10 @@ local POWER_MAGICKA = COMBAT_MECHANIC_FLAGS_MAGICKA
 local POWER_STAMINA = COMBAT_MECHANIC_FLAGS_STAMINA
 local POWER_MOUNT = COMBAT_MECHANIC_FLAGS_MOUNT_STAMINA
 local QUICKSLOT_CATEGORY = HOTBAR_CATEGORY_QUICKSLOT_WHEEL
-local QUICK_SLOTS = 6
+local QUICK_SLOTS = ACTION_BAR_UTILITY_BAR_SIZE
 local QUICK_GAP = 8
 local QUICKSLOT_BINDING_PREFIX = "GEURTS_WOODLAND_QUICKSLOT_"
-local BANDITS_QUICKSLOT_ORDER = {4, 3, 2, 1, 8, 7}
+local BANDITS_QUICKSLOT_ORDER = {4, 3, 2, 1, 8, 7, 5, 6}
 local ACTIVE_SLOT_SIZE = 40
 local SKILL_SLOTS, SKILL_SLOT_GAP = 6, 5
 local SKILL_PANEL_PADDING = 8
@@ -149,7 +149,6 @@ local DEFAULTS = {
     primaryStat = "magicka",
     showSkills = true, bothSkills = true, showQuickslots = true,
     showCursorHotkey = true,
-    lootLogLimit = 100, lootLogEntries = {},
     showQuickslotWheel = true, showActiveQuickslot = true,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
@@ -1595,7 +1594,7 @@ local function RefreshHoveredTooltip(now)
     end
     AddBuffDetails(tooltip, slot, now)
     if slot.key then
-        local binding = slot.key:GetText()
+        local binding = slot.binding or slot.key:GetText()
         if binding ~= "" then
             local action = slot.wheelSlot and "Select: " or "Hotkey: "
             AddTooltipLine(tooltip, action .. binding)
@@ -1605,6 +1604,7 @@ local function RefreshHoveredTooltip(now)
     if slot.cooldownRemaining and slot.cooldownRemaining > 0 then AddTimeLine(tooltip, "Cooldown: ", slot.cooldownRemaining / 1000) end
     if hasItem and slot.itemCount then AddTooltipLine(tooltip, "In inventory: " .. NumberText(slot.itemCount)) end
     if slot.quickslotIndex and slot.selected then AddTooltipLine(tooltip, "Selected quickslot") end
+    if slot.wheelSlot and slot.quickslotIndex then AddTooltipLine(tooltip, "Drag to rearrange") end
 end
 
 local function AttachHudTooltip(slot)
@@ -2371,7 +2371,7 @@ function GeurtsWoodlandHUD_SelectQuickslot(index)
 end
 
 local function CreateQuickslots(parent)
-    local smallSize, activeSize, gap = 28, 48, 4
+    local smallSize, activeSize, gap = 34, 48, 4
     local quickWidth = QUICK_SLOTS * smallSize + (QUICK_SLOTS - 1) * gap
     local width = quickWidth + QUICK_GAP + activeSize
     local control = Control(parent, CT_CONTROL, width, activeSize, 0, 0)
@@ -2381,15 +2381,53 @@ local function CreateQuickslots(parent)
         local slot = CreateIcon(control, smallSize, x, (activeSize - smallSize) / 2, COLORS.border)
         slot.tooltipSetting = "quickslotTooltips"
         slot.wheelSlot = index
-        slot.key = Label(slot.frame, smallSize - 4, 12, 2, 0, 10, COLORS.text, nil, true, true)
+        slot.key = Label(slot.frame, smallSize + gap, 13, -gap / 2, -5, 11, COLORS.text, TEXT_ALIGN_CENTER, true, true)
+        local keyBackground = Backdrop(slot.frame, smallSize + gap, 13, -gap / 2, -5, COLORS.panel, COLORS.panel)
+        keyBackground:SetAlpha(0.88)
+        keyBackground:SetDrawLayer(DL_CONTROLS)
+        slot.key:SetDrawLayer(DL_TEXT)
+        slot.keyBackground = keyBackground
+        slot.frame.geurtsHandlesRightClick = true
+        slot.frame:SetHandler("OnMouseDown", function(_, button)
+            if button == MOUSE_BUTTON_INDEX_LEFT then slot.quickslotClick = true end
+        end)
         slot.frame:SetHandler("OnMouseUp", function(_, button, upInside)
-            if button == MOUSE_BUTTON_INDEX_LEFT and upInside then GeurtsWoodlandHUD_SelectQuickslot(slot.wheelSlot) end
+            if button == MOUSE_BUTTON_INDEX_LEFT then
+                local clicked = slot.quickslotClick
+                slot.quickslotClick = false
+                if not clicked then return end
+            end
+            if not upInside then return end
+            local wheelSlot = slot.wheelSlot
+            if button == MOUSE_BUTTON_INDEX_RIGHT or
+                (button == MOUSE_BUTTON_INDEX_LEFT and not IsSlotUsed(wheelSlot, QUICKSLOT_CATEGORY)) then
+                CloseHoveredTooltip()
+                hoveredSlot = nil
+                GeurtsWoodlandQuickslotPicker:Open(wheelSlot, QUICKSLOT_BINDING_PREFIX .. wheelSlot)
+            elseif button == MOUSE_BUTTON_INDEX_LEFT then
+                GeurtsWoodlandHUD_SelectQuickslot(wheelSlot)
+            end
         end)
         slots[index] = slot
     end
+    GeurtsWoodlandQuickslotDrag:Attach(control, slots, function()
+        CloseHoveredTooltip()
+        hoveredSlot = nil
+        GeurtsWoodlandQuickslotPicker:Close()
+    end)
     local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
     active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true, true)
+    active.frame.geurtsHandlesRightClick = true
+    active.frame:SetHandler("OnMouseUp", function(_, button, upInside)
+        local wheelSlot = GetCurrentQuickslot()
+        if upInside and wheelSlot and wheelSlot > 0 and (button == MOUSE_BUTTON_INDEX_RIGHT or
+            (button == MOUSE_BUTTON_INDEX_LEFT and not IsSlotUsed(wheelSlot, QUICKSLOT_CATEGORY))) then
+            CloseHoveredTooltip()
+            hoveredSlot = nil
+            GeurtsWoodlandQuickslotPicker:Open(wheelSlot, QUICKSLOT_BINDING_PREFIX .. wheelSlot)
+        end
+    end)
     return { control = control, slots = slots, active = active, height = activeSize, wheelWidth = quickWidth }
 end
 
@@ -2401,33 +2439,44 @@ end
 local function RefreshQuickslotBindings()
     local banditsBindings = {}
     if BUI and BUI.QuickSlots and type(BUI.QuickSlots.SelectQuickSlot) == "function" then
-        for index = 1, QUICK_SLOTS do
+        for index = 1, 6 do
             banditsBindings[index] = ReadQuickslotBinding("BUI_QUICKSLOT_" .. index)
         end
     end
     local useBanditsOrder = next(banditsBindings) ~= nil
     for index, slot in ipairs(quickslots.slots) do
         local wheelSlot = useBanditsOrder and BANDITS_QUICKSLOT_ORDER[index] or index
-        local binding = banditsBindings[index]
-        if not binding and wheelSlot <= QUICK_SLOTS then binding = ReadQuickslotBinding(QUICKSLOT_BINDING_PREFIX .. wheelSlot) end
+        local binding, full = GeurtsWoodlandQuickslotPicker:GetTileBinding(QUICKSLOT_BINDING_PREFIX .. wheelSlot)
+        if not binding and banditsBindings[index] then
+            binding, full = GeurtsWoodlandQuickslotPicker:GetTileBinding("BUI_QUICKSLOT_" .. index)
+        end
         slot.wheelSlot = wheelSlot
-        slot.key:SetText(binding or "")
+        slot.binding = full
+        binding = binding or ""
+        if slot.key:GetText() ~= binding then
+            local fontSize = zo_clamp(math.floor(48 / math.max(1, #binding)), 6, 11)
+            controlLayout[slot.key].fontSize = fontSize
+            matrix.SetLabelSize(slot.key, fontSize)
+            slot.key:SetText(binding)
+        end
     end
     quickslots.active.key:SetText(ReadQuickslotBinding("ACTION_BUTTON_9") or "")
 end
 
 local function UpdateQuickslot(slot, index, selected)
     local used = index and index > 0 and IsSlotUsed(index, QUICKSLOT_CATEGORY)
-    slot.key:SetHidden(not settings.showQuickslotHotkeys)
+    local showKey = settings.showQuickslotHotkeys and slot.key:GetText() ~= ""
+    slot.key:SetHidden(not showKey)
+    if slot.keyBackground then slot.keyBackground:SetHidden(not showKey) end
     slot.icon:SetHidden(not used)
     local border = selected and COLORS.gold or COLORS.border
     themedBackdrops[slot.backdrop].edge = border
     slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
     slot.bevel:SetAlpha(selected and 1 or 0.8)
     if not used then
-        slot.quickslotIndex, slot.itemCount, slot.cooldownRemaining = nil, nil, nil
-        slot.frame.tooltip = "Empty quickslot"
-        slot.text:SetText("")
+        slot.quickslotIndex, slot.itemCount, slot.cooldownRemaining, slot.selected = nil, nil, nil, nil
+        slot.frame.tooltip = "Empty quickslot. Click to assign."
+        slot.text:SetText("+")
         return
     end
 
@@ -3357,8 +3406,9 @@ function playerLayout:PositionPanels()
         local paddingY = isMatrix and 9 or 5
         local width = controlLayout[quickslots.control].width + 2 * paddingX
         if settings.showQuickslotWheel and settings.showActiveQuickslot then
-            width = SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * paddingX
+            width = math.max(width, SkillRowWidth(ACTIVE_SLOT_SIZE) + 2 * paddingX)
         end
+        width = width + quickslots.moveGutter
         local height = quickslots.height + 2 * paddingY
         if controlLayout[quickslots.background].width ~= width then SetLayoutWidth(quickslots.background, width) end
         local quickslotScale = self.panels:Scale("quickslots")
@@ -3366,7 +3416,8 @@ function playerLayout:PositionPanels()
         quickslots.control:SetScale(quickslotScale)
         quickslots.background:SetHeight(height)
         AnchorControl(quickslots.background, TOP, playerWindow, x, top)
-        AnchorControl(quickslots.control, TOP, playerWindow, x, top + paddingY * quickslotScale)
+        AnchorControl(quickslots.control, TOP, playerWindow,
+            x + quickslots.moveGutter * quickslotScale / 2, top + paddingY * quickslotScale)
         y = y + height * quickslotScale + gap
     end
 
@@ -3660,6 +3711,7 @@ end
 
 local function ApplySettings()
     ApplyTheme()
+    if not settings.showQuickslots then GeurtsWoodlandQuickslotPicker:Close() end
     if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
     resources.background:SetHidden(not resources.alertStarted and activePalette == THEMES.woodland)
     local scale = settings.scale / 100
@@ -3689,7 +3741,6 @@ local function ApplySettings()
     matrix.UpdateCompass()
     matrix.UpdateChatFrame()
     questTracker:Refresh()
-    GeurtsWoodlandLootLog:Anchor()
     cursorHotkey:Anchor()
     nextDetailRefresh = 0
     if ticking then Refresh() end
@@ -3700,7 +3751,6 @@ local function UpdateRunning()
     playerLayout.interaction:ConfigureTravel(settings.enabled and activeCharacter and settings.showSkills
         and settings.interactionPlacement ~= "off")
     cursorHotkey.control:SetHidden(not shouldTick or not settings.showCursorHotkey or IsInGamepadPreferredMode())
-    GeurtsWoodlandLootLog:SetVisible(shouldTick)
     questTracker:SetHUDState(activeCharacter, shouldTick)
     if shouldTick == ticking then return end
     ticking = shouldTick
@@ -3710,6 +3760,7 @@ local function UpdateRunning()
         EVENT_MANAGER:RegisterForUpdate(ADDON, 125, Refresh)
     else
         EVENT_MANAGER:UnregisterForUpdate(ADDON)
+        GeurtsWoodlandQuickslotPicker:Close()
         playerLayout.interaction:UpdateHud(false)
         nativePanels:Update()
         matrix.UpdateCompass()
@@ -3756,18 +3807,6 @@ end
 function playerLayout:BindPanelPositions()
     local panels = self.panels
     local function RedrawPlayer() self:PositionPanels() end
-    local loot = GeurtsWoodlandLootLog
-    local function AnchorLoot() loot:Anchor() end
-    local lootTarget = panels:PositionTarget(loot.panel, "lootLogPosition", AnchorLoot)
-    panels:EnableResize(lootTarget, "loot", AnchorLoot)
-    lootTarget.resizeHeight = function(delta) return loot:ResizeHeight(delta) end
-    lootTarget.resetSize = function()
-        settings.lootLogHeight = nil
-        loot:LayoutHeight()
-    end
-    panels:Bind(loot.panel, lootTarget)
-    panels:AddCorners(loot.panel)
-    AnchorLoot()
 
     local function SectionTarget(id, control)
         local target = panels:OffsetTarget(control, self.sections[id], RedrawPlayer, playerWindow, self)
@@ -3880,10 +3919,40 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
     })
     quickslots = CreateQuickslots(playerWindow)
+    GeurtsWoodlandQuickslotPicker:Initialize(root, {
+        Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
+        RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, colors = COLORS,
+    })
+    HUD_UI_SCENE:RegisterCallback("StateChange", function(_, newState)
+        if newState == SCENE_HIDING then GeurtsWoodlandQuickslotPicker:Close() end
+    end)
+    for _, callback in ipairs({"OnKeybindingSet", "OnKeybindingCleared", "OnKeybindingsLoaded", "OnInputLanguageChanged"}) do
+        KEYBINDINGS_MANAGER:RegisterCallback(callback, function()
+            RefreshQuickslotBindings()
+            GeurtsWoodlandQuickslotPicker:UpdateBinding()
+        end)
+    end
+    local moveWidth, moveHeight, moveInset = 48, 28, 8
+    quickslots.moveGutter = moveWidth + moveInset
     quickslots.background = Backdrop(playerWindow, dockWidth, quickslots.height + 10, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(quickslots.background)
     quickslots.background:SetMouseEnabled(false)
     quickslots.background:SetHidden(true)
+    quickslots.moveHandle = Control(quickslots.background, CT_CONTROL, moveWidth, moveHeight, 0, 0)
+    AnchorControl(quickslots.moveHandle, LEFT, quickslots.background, moveInset, 0)
+    quickslots.moveHandle:SetDrawLayer(DL_CONTROLS)
+    quickslots.moveHandle:SetMouseEnabled(true)
+    local moveFace = Backdrop(quickslots.moveHandle, moveWidth, moveHeight, 0, 0, COLORS.panel, COLORS.border)
+    matrix.RoundPanel(moveFace, 4, false)
+    local moveLabel = Label(quickslots.moveHandle, moveWidth, moveHeight, 0, 0, 12, COLORS.gold, TEXT_ALIGN_CENTER, true, true)
+    moveLabel:SetDrawLayer(DL_TEXT)
+    matrix.Caption(moveLabel, "Move")
+    local function RestyleMoveHandle()
+        SetThemedColor(moveLabel, COLORS.gold)
+    end
+    quickslots.moveHandle:SetHandler("OnMouseEnter", function() SetThemedColor(moveLabel, COLORS.text) end)
+    quickslots.moveHandle:SetHandler("OnMouseExit", RestyleMoveHandle)
+    quickslots.moveHandle:SetHandler("OnEffectivelyHidden", RestyleMoveHandle)
 
     groupWindow = Control(root, CT_CONTROL, GROUP_WIDTH, groupLayout.minimumHeight, 0, 0)
     groupWindow:SetHidden(true)
@@ -3896,11 +3965,6 @@ local function CreateUI()
     questTracker:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
-    })
-    GeurtsWoodlandLootLog:Initialize(root, settings, {
-        Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
-        RoundPanel = matrix.RoundPanel, Color = SetThemedColor, colors = COLORS,
-        Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     })
     playerLayout.panels:Initialize(root, settings, {
         Backdrop = Backdrop, Button = CreateHudButton, RoundPanel = matrix.RoundPanel, colors = COLORS,

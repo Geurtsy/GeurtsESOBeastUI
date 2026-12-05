@@ -7,6 +7,8 @@
             <Action name="GEURTS_WOODLAND_QUICKSLOT_4"><Down>GeurtsWoodlandHUD_SelectQuickslot(4)</Down></Action>
             <Action name="GEURTS_WOODLAND_QUICKSLOT_5"><Down>GeurtsWoodlandHUD_SelectQuickslot(5)</Down></Action>
             <Action name="GEURTS_WOODLAND_QUICKSLOT_6"><Down>GeurtsWoodlandHUD_SelectQuickslot(6)</Down></Action>
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_7"><Down>GeurtsWoodlandHUD_SelectQuickslot(7)</Down></Action>
+            <Action name="GEURTS_WOODLAND_QUICKSLOT_8"><Down>GeurtsWoodlandHUD_SelectQuickslot(8)</Down></Action>
         </Category>
     </Layer>
 </Bindings>

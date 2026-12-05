@@ -208,10 +208,11 @@ function layout:OffsetTarget(control, keys, redraw, parent, parentLayout)
     }
 end
 
-function layout:FindTarget(control)
+function layout:FindTarget(control, rightClick)
     local blocked = false
     local corner = self.corners[control]
     while control do
+        if rightClick and control.geurtsHandlesRightClick then return end
         local target = self.targets[control]
         if target then
             if type(target) == "function" then target = target() end
@@ -367,7 +368,7 @@ function layout:Initialize(root, settings, style)
         if button ~= MOUSE_BUTTON_INDEX_RIGHT or root:IsControlHidden()
             or (IsGameCameraActive() and not IsGameCameraUIModeActive())
             or (self.resetTarget and IsPointerInside(menu)) then return end
-        local target = self:FindTarget(WINDOW_MANAGER:GetMouseOverControl())
+        local target = self:FindTarget(WINDOW_MANAGER:GetMouseOverControl(), true)
         if target then self:ShowMenu(target) end
     end)
     CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastMinimapLayoutChanged", function()

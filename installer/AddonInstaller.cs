@@ -18,7 +18,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     ];
     private static readonly string[] AdditionalFiles =
     [
-        "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua", "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua",
+        "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua", "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua", "GeurtsQuickslots.lua",
         "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt",
         "MatrixPanel.dds", "README.txt",
     ];

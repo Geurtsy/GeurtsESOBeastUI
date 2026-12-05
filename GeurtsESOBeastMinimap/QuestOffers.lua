@@ -6,6 +6,14 @@ local function IsMapCoordinate(value)
     return type(value) == "number" and value >= 0 and value <= 1
 end
 
+local function IsRepeatable(library, questId)
+    local repeatType = GetQuestRepeatableType and GetQuestRepeatableType(questId)
+    if (repeatType == nil or repeatType < 0) and library.get_quest_repeat then
+        repeatType = library:get_quest_repeat(questId)
+    end
+    return type(repeatType) == "number" and repeatType >= 0 and repeatType ~= QUEST_REPEAT_NOT_REPEATABLE
+end
+
 function questOffers.Invalidate()
     cachedMap, cachedRows = nil, nil
 end
@@ -48,6 +56,7 @@ function questOffers.Read(mapId)
                     positions[key] = true
                     available[#available + 1] = {
                         id = id, name = name, x = x, y = y, category = "questAvailable", exact = true,
+                        repeatable = IsRepeatable(library, id),
                     }
                 end
             end

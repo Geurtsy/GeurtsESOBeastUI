@@ -10,6 +10,7 @@ local questFamilies = {
 local focusedStyle = {icon = assetRoot .. "QuestReticleGreen.dds", color = {0.25, 1, 0.42, 1}}
 local otherStyle = {icon = assetRoot .. "QuestReticleRed.dds", color = {1, 0.27, 0.24, 1}}
 local availableStyle = {icon = assetRoot .. "QuestAvailable.dds", color = {1, 0.84, 0.20, 1}}
+local repeatableOfferStyle = {icon = assetRoot .. "QuestAvailableBlue.dds", color = {0.24, 0.62, 1, 1}}
 
 local endingPinTypes = {}
 local pinStyles = {}
@@ -25,13 +26,13 @@ function markers.Category(level, ending, pinType)
     return ending and "questTurnIn" or "questInProgress"
 end
 
-local function Style(level, category)
-    if category == "questAvailable" then return availableStyle end
+local function Style(level, category, repeatable)
+    if category == "questAvailable" then return repeatable and repeatableOfferStyle or availableStyle end
     return level == TRACKING_LEVEL_ASSISTED and focusedStyle or otherStyle
 end
 
-function markers.Icon(level, category)
-    return Style(level, category).icon
+function markers.Icon(level, category, repeatable)
+    return Style(level, category, repeatable).icon
 end
 
 function markers.Color(level, category)
@@ -90,7 +91,7 @@ local function RegisterQuestPinStyles()
     end
     for _, pinType in pairs({MAP_PIN_TYPE_QUEST_OFFER, MAP_PIN_TYPE_QUEST_OFFER_REPEATABLE,
             MAP_PIN_TYPE_QUEST_OFFER_ZONE_STORY, MAP_PIN_TYPE_TRACKED_QUEST_OFFER_ZONE_STORY}) do
-        pinStyles[pinType] = availableStyle
+        pinStyles[pinType] = pinType == MAP_PIN_TYPE_QUEST_OFFER_REPEATABLE and repeatableOfferStyle or availableStyle
         offerPinTypes[pinType] = true
     end
 end
@@ -108,7 +109,8 @@ local function RedirectQuestTextures()
             for _, suffix in ipairs({"_icon", "_icon_door"}) do
                 RedirectTexture(stem .. suffix .. ".dds", otherStyle.icon)
             end
-            RedirectTexture(stem .. "_available_icon.dds", availableStyle.icon)
+            local offerStyle = family.name == "QUEST_REPEATABLE_" and repeatableOfferStyle or availableStyle
+            RedirectTexture(stem .. "_available_icon.dds", offerStyle.icon)
             if folder == compassFolder then
                 RedirectTexture(stem .. "_assistedAreaPin.dds", focusedStyle.icon)
                 RedirectTexture(stem .. "_areaPin.dds", otherStyle.icon)
@@ -146,7 +148,7 @@ local function ApplyCompassStyles()
     end
     for pinType in pairs(offerPinTypes) do
         local zoneSuggestion = pinType == MAP_PIN_TYPE_TRACKED_QUEST_OFFER_ZONE_STORY
-        SetCompassPinStyle(compass, pinType, availableStyle.icon, zoneSuggestion and DL_TEXT or DL_OVERLAY,
+        SetCompassPinStyle(compass, pinType, pinStyles[pinType].icon, zoneSuggestion and DL_TEXT or DL_OVERLAY,
             zoneSuggestion and 8 or 4)
     end
     if MAP_PIN_TYPE_PLAYER_WAYPOINT then
@@ -158,7 +160,7 @@ end
 
 local function ApplyFloatingMarkerStyles()
     if floatingMarkersStyled or not SetFloatingMarkerInfo then return end
-    -- Register once after activation. Re-registering during zone loads can disturb live markers.
+    -- Apply once per activation, after the minimap's world-load settling period.
     floatingMarkersStyled = true
     for pinType, style in pairs(pinStyles) do
         SetFloatingMarkerInfo(pinType, compassMarkerSize, style.icon, style.icon, false, false)
@@ -166,7 +168,7 @@ local function ApplyFloatingMarkerStyles()
 end
 
 function markers.ApplyNativeStyles()
-    -- These native registrations are session-wide. Wait for the first settled world.
+    -- Texture redirects and compass styling are session-wide.
     if not texturesStyled then
         RedirectQuestTextures()
         ApplyWorldMapStyles()
@@ -186,5 +188,9 @@ end
 
 function markers.Initialize()
     RegisterQuestPinStyles()
+    EVENT_MANAGER:RegisterForEvent("GeurtsESOBeastFloatingMarkers", EVENT_PLAYER_ACTIVATED, function()
+        -- ESO re-registers its floating quest textures on every player activation.
+        floatingMarkersStyled = false
+    end)
     markers.usesFixedReticles = true
 end

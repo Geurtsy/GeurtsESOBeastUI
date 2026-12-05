@@ -15,16 +15,9 @@ local layoutDragUpdate = addonName .. "LayoutDrag"
 local updateMs, dataMs = 70, 650
 local worldLoadSettleMs = 600
 local nativeQuestMarkerRange = 25
-local worldQuestRanges = {0, 25, 50, 100, 250, 500, 1000, 2500, 5000}
-local worldQuestRangeOptions = {
-    {"worldQuestRangeIndex", "Tracked / turn-ins", "tracked quests and quest turn-ins"},
-    {"unfinishedQuestRangeIndex", "Unfinished", "untracked quests in progress"},
-    {"availableQuestRangeIndex", "Available", "quests you haven't started"},
-}
-local worldQuestRangeKeys = {
-    questInProgress = "unfinishedQuestRangeIndex",
-    questAvailable = "availableQuestRangeIndex",
-}
+local minWorldPinDistance, maxWorldPinDistance, defaultWorldPinDistance = 25, 5000, 250
+local worldPinDistanceStep = 25
+local legacyWorldQuestRanges = {0, 25, 50, 100, 250, 500, 1000, 2500, 5000}
 local sliderColumnWidth, defaultSliderStep, maxSliderStep = 34, 8, 16
 local minPinSizeStep = -10
 local maxZoomMultiplier = 2
@@ -214,6 +207,42 @@ local function ClampInteger(value, minimum, maximum, fallback)
     return math.max(minimum, math.min(maximum, math.floor(value + 0.5)))
 end
 
+local function SetWorldPinDistance(value)
+    settings.worldPinDistance = ClampInteger(value, minWorldPinDistance, maxWorldPinDistance, defaultWorldPinDistance)
+end
+
+local function RegisterWorldPinSettings()
+    local menu = LibAddonMenu2
+    if not menu then return end
+    local panelName = addonName .. "Settings"
+    menu:RegisterAddonPanel(panelName, {
+        type = "panel",
+        name = "Geurts ESOBeast Minimap",
+        keywords = "Geurts ESO Beast minimap world pin ping distance waypoint quest",
+        registerForRefresh = true,
+    })
+    menu:RegisterOptionControls(panelName, {
+        {
+            type = "checkbox",
+            name = "Unlimited distance",
+            tooltip = "Show eligible ESOBeast world quest pins and player waypoints at any distance.",
+            getFunc = function() return settings.worldPinUnlimited end,
+            setFunc = function(enabled) settings.worldPinUnlimited = enabled end,
+        },
+        {
+            type = "slider",
+            name = "World pin distance (m)",
+            tooltip = "Maximum distance for ESOBeast world quest pins and player waypoints.",
+            min = minWorldPinDistance,
+            max = maxWorldPinDistance,
+            step = worldPinDistanceStep,
+            getFunc = function() return settings.worldPinDistance end,
+            setFunc = SetWorldPinDistance,
+            disabled = function() return settings.worldPinUnlimited end,
+        },
+    })
+end
+
 local function PositionPanel(savedPosition)
     if type(savedPosition) ~= "table" then
         Position(root, TOPRIGHT, GuiRoot, TOPRIGHT, -5, 13)
@@ -280,9 +309,9 @@ end
 local function CreateOptions(mapControl)
     local panelWidth, rowHeight, inset = 228, 24, 6
     local paddingRowY = inset + #filterOptions * rowHeight + 6
-    local rangeRowY = paddingRowY + rowHeight
+    local rangeRowY = paddingRowY + rowHeight + 6
     local section = wm:CreateControl(nil, root, CT_CONTROL)
-    section:SetDimensions(panelWidth, rangeRowY + #worldQuestRangeOptions * rowHeight + inset)
+    section:SetDimensions(panelWidth, rangeRowY + 3 * rowHeight + inset)
     section:SetClampedToScreen(true)
     frame.CreatePanel(section, 8, colors.panel, colors.border)
     section:SetHidden(true)
@@ -297,11 +326,10 @@ local function CreateOptions(mapControl)
         end
     end
 
-    for index, option in ipairs(filterOptions) do
-        local key, title = unpack(option)
-        local tooltip = option[4] and function() return title, option[4] end
+    local function AddToggle(title, y, description, getEnabled, setEnabled)
+        local tooltip = description and function() return title, description end
         local row, label = HudButton(section, panelWidth - 2 * inset, rowHeight, title, tooltip, TEXT_ALIGN_LEFT)
-        row:SetAnchor(TOPLEFT, section, TOPLEFT, inset, inset + (index - 1) * rowHeight)
+        row:SetAnchor(TOPLEFT, section, TOPLEFT, inset, y)
 
         local box = wm:CreateControl(nil, row, CT_BACKDROP)
         box:SetDimensions(13, 13)
@@ -315,16 +343,26 @@ local function CreateOptions(mapControl)
         check:SetAnchor(CENTER, box, CENTER, 0, 0)
 
         local function UpdateRow()
-            local enabled = settings.pinFilters[key]
+            local enabled = getEnabled()
             check:SetHidden(not enabled)
             label:SetColor(unpack(enabled and colors.text or colors.muted))
         end
         row:SetHandler("OnClicked", function()
-            settings.pinFilters[key] = not settings.pinFilters[key]
-            dataAt = 0
+            setEnabled(not getEnabled())
             UpdateRow()
         end)
         UpdateRow()
+        return UpdateRow
+    end
+
+    for index, option in ipairs(filterOptions) do
+        local key, title = unpack(option)
+        AddToggle(title, inset + (index - 1) * rowHeight, option[4],
+            function() return settings.pinFilters[key] end,
+            function(enabled)
+                settings.pinFilters[key] = enabled
+                dataAt = 0
+            end)
     end
 
     local paddingText = Label(section, 12, colors.text, 16)
@@ -346,33 +384,60 @@ local function CreateOptions(mapControl)
     AddPaddingButton("+", 2, -inset)
     UpdatePaddingText()
 
-    for index, option in ipairs(worldQuestRangeOptions) do
-        local key, title, description = unpack(option)
-        local rowY = rangeRowY + (index - 1) * rowHeight
-        local rangeText = Label(section, 12, colors.text, 16)
-        rangeText:SetAnchor(LEFT, section, TOPLEFT, 12, rowY + rowHeight / 2)
-        local function UpdateRangeText()
-            local distance = worldQuestRanges[settings[key]]
-            rangeText:SetText(title .. "  " .. (distance == 0 and "Always" or (distance .. " m")))
-        end
-        local function AddRangeButton(text, delta, offset)
-            local button = HudButton(section, 26, rowHeight, text, function()
-                return title .. " world guide range",
-                    "Set a maximum distance for world guides for " .. description .. ", or choose Always."
-            end)
-            button:SetAnchor(TOPRIGHT, section, TOPRIGHT, offset, rowY)
-            button:SetHandler("OnClicked", function()
-                settings[key] = ClampInteger(settings[key] + delta, 1, #worldQuestRanges, 1)
-                UpdateRangeText()
-            end)
-        end
-        AddRangeButton("−", -1, -36)
-        AddRangeButton("+", 1, -inset)
-        UpdateRangeText()
+    local distanceText = Label(section, 12, colors.text, 16)
+    distanceText:SetAnchor(LEFT, section, TOPLEFT, 12, rangeRowY + rowHeight / 2)
+
+    local track = Solid(section, panelWidth - 24, 2, colors.border, 14)
+    track:SetAnchor(LEFT, section, TOPLEFT, 12, rangeRowY + 1.5 * rowHeight)
+    local distanceSlider = wm:CreateControl(nil, section, CT_SLIDER)
+    distanceSlider:SetDimensions(panelWidth - 24, rowHeight)
+    distanceSlider:SetAnchor(CENTER, track, CENTER, 0, 0)
+    distanceSlider:SetMouseEnabled(true)
+    distanceSlider:SetDrawLayer(DL_CONTROLS)
+    distanceSlider:SetDrawLevel(15)
+    distanceSlider:SetOrientation(ORIENTATION_HORIZONTAL)
+    distanceSlider:SetMinMax(minWorldPinDistance, maxWorldPinDistance)
+    distanceSlider:SetValueStep(worldPinDistanceStep)
+    distanceSlider:SetThumbFlushWithExtents(true)
+    distanceSlider:SetThumbTexture("EsoUI/Art/Miscellaneous/scrollbox_elevator.dds",
+        "EsoUI/Art/Miscellaneous/scrollbox_elevator_disabled.dds", nil, 14, 16)
+    distanceSlider:GetThumbTextureControl():SetColor(unpack(colors.mint))
+    distanceSlider:SetValue(settings.worldPinDistance)
+
+    local function UpdateDistance()
+        local unlimited = settings.worldPinUnlimited
+        distanceText:SetText("WORLD PIN RANGE  " .. (unlimited and "UNLIMITED" or (settings.worldPinDistance .. " m")))
+        distanceSlider:SetEnabled(not unlimited)
     end
+    distanceSlider:SetHandler("OnValueChanged", function(_, value)
+        if settings.worldPinUnlimited then return end
+        SetWorldPinDistance(value)
+        UpdateDistance()
+    end)
+    distanceSlider:SetHandler("OnMouseWheel", function(control, delta)
+        if settings.worldPinUnlimited then return end
+        local value = settings.worldPinDistance + delta * worldPinDistanceStep
+        control:SetValue(ClampInteger(value, minWorldPinDistance, maxWorldPinDistance, settings.worldPinDistance))
+    end)
+    BindTooltip(distanceSlider, function()
+        return "World pin range", "Set the maximum distance for ESO Beast's in-world quest and waypoint pins."
+    end)
+    local refreshUnlimited = AddToggle("Unlimited distance", rangeRowY + 2 * rowHeight,
+        "Show eligible world pins at any distance.",
+        function() return settings.worldPinUnlimited end,
+        function(enabled)
+            settings.worldPinUnlimited = enabled
+            UpdateDistance()
+        end)
+    section:SetHandler("OnEffectivelyShown", function()
+        refreshUnlimited()
+        distanceSlider:SetValue(settings.worldPinDistance)
+        UpdateDistance()
+    end)
+    UpdateDistance()
 
     local toggle, label = HudButton(root, filterButtonWidth, 21, "OPTIONS +", function()
-        return "Minimap options", "Adjust padding, world quest guide ranges, and visible pins."
+        return "Minimap options", "Adjust padding, world pin distance, and visible pins."
     end)
     toggle:SetAnchor(RIGHT, mapControl, LEFT, -buttonGap, 0)
     toggle:SetClickSound("")
@@ -1197,7 +1262,7 @@ local function RenderNavigation(px, py, project)
         questMarkers[index] = marker
         if marker.questIndex ~= quest.index or marker.questId ~= quest.id then ClearOwnedTooltip(marker) end
         marker.questIndex, marker.questId, marker.questOfferName = quest.index, quest.id, quest.name
-        local icon = questMarkersStyle.Icon(quest.level, quest.category)
+        local icon = questMarkersStyle.Icon(quest.level, quest.category, quest.repeatable)
         if marker.icon ~= icon then
             marker.icon = icon
             marker:SetTexture(icon)
@@ -1250,6 +1315,8 @@ local function IsWorldReady()
 end
 
 local function UpdateMinimap(worldReady)
+    local questTravel = GeurtsWoodlandQuestTravel
+    if questTravel and questTravel.IsLookingUpShrineQuest and questTravel.IsLookingUpShrineQuest() then return end
     if ZO_WorldMap_IsWorldMapShowing() then
         ReadWaypoint()
         return
@@ -1299,7 +1366,7 @@ local function HideExtraWorldGuides(first, release)
     for index = first, #questWorldGuides do questWorldGuides[index](nil, nil, nil, release) end
 end
 
-local function RenderWorldQuestGuides(project, showGuides, camera, considerHover)
+local function RenderWorldQuestGuides(project, showGuides, camera, considerHover, maxDistance)
     if not showGuides or not project or not camera or not questWorldGuides[1] then
         HideExtraWorldGuides(1)
         return
@@ -1308,9 +1375,6 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
     for _, quest in ipairs(questData or {}) do
         local isOffer = quest.category == "questAvailable"
         if quest.exact and (not isOffer or settings.pinFilters.questAvailable) then
-            local key = worldQuestRangeKeys[quest.category] or "worldQuestRangeIndex"
-            local range = worldQuestRanges[settings[key]]
-            local maxDistance = range > 0 and range or nil
             for _, target in ipairs(quest.objectives or {quest}) do
                 local point = project(target, maxDistance)
                 -- Nearby native markers can identify the actual object inside a search area.
@@ -1343,7 +1407,7 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
         if not column[target.y] then
             column[target.y] = true
             count = count + 1
-            local icon = questMarkersStyle.Icon(quest.level, quest.category)
+            local icon = questMarkersStyle.Icon(quest.level, quest.category, quest.repeatable)
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, icon)
             questWorldGuides[count](candidate.point, icon, camera, false, considerHover,
@@ -1369,12 +1433,14 @@ local function Update()
     local project = UpdateMinimap(worldReady)
     local camera = project and readWorldCamera and readWorldCamera()
     local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(camera)
-    RenderWorldQuestGuides(project, settings.pinFilters.replaceNativeMarkers, camera, considerHover)
+    local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
+    RenderWorldQuestGuides(project, settings.pinFilters.replaceNativeMarkers, camera, considerHover, maxDistance)
 
     if updateWaypointWorldGuide then
         -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
         local localWaypoint = project and settings.pinFilters.waypoint and waypoint and waypoint.mapId == map.id and waypoint
-        updateWaypointWorldGuide(localWaypoint and project(localWaypoint), nil, camera, false, considerHover, "Player Waypoint")
+        updateWaypointWorldGuide(localWaypoint and project(localWaypoint, maxDistance), nil, camera, false,
+            considerHover, "Player Waypoint")
     end
     if updateWorldPinLabel then updateWorldPinLabel(getHoveredPin and getHoveredPin()) end
 end
@@ -1420,14 +1486,14 @@ local function OnLoad(_, name)
         pinSizeStep = defaultSliderStep,
         mapSize = defaultSize,
         padding = defaultPadding,
-        worldQuestRangeIndex = 1,
         pinFilters = {},
     })
     settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)
-    settings.worldQuestRangeIndex = ClampInteger(settings.worldQuestRangeIndex, 1, #worldQuestRanges, 1)
-    for _, key in pairs(worldQuestRangeKeys) do
-        settings[key] = ClampInteger(settings[key], 1, #worldQuestRanges, settings.worldQuestRangeIndex)
-    end
+    -- Older profiles used separate presets. Seed the shared limit from the tracked quest preset.
+    local legacyDistance = legacyWorldQuestRanges[tonumber(settings.worldQuestRangeIndex)] or 0
+    if type(settings.worldPinUnlimited) ~= "boolean" then settings.worldPinUnlimited = legacyDistance == 0 end
+    settings.worldPinDistance = ClampInteger(settings.worldPinDistance, minWorldPinDistance, maxWorldPinDistance,
+        legacyDistance > 0 and legacyDistance or defaultWorldPinDistance)
     settings.mapSize = ClampInteger(settings.mapSize, minSize, maxSize, defaultSize)
     if type(settings.pinFilters) ~= "table" then settings.pinFilters = {} end
     for _, option in ipairs(filterOptions) do
@@ -1438,6 +1504,7 @@ local function OnLoad(_, name)
     SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultSliderStep)
     questMarkersStyle.Initialize()
     CreateUI()
+    RegisterWorldPinSettings()
     playerActive = IsPlayerActivated()
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_MAP_PING, OnMapPing)
     local function RefreshQuestOffers()
