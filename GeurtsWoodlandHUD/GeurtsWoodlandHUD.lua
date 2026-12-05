@@ -194,6 +194,7 @@ local DEFAULTS = {
     buffTooltips = true, skillTooltips = true, quickslotTooltips = true, showBuffAbilityIds = false,
     attributeMax = false, attributePercent = false, groupMax = false, groupPercent = true,
     healthSectionWidth = 100,
+    showPerformanceMonitor = true,
     showIndicators = true, showUpkeepFood = true, showUpkeepGear = true, showUpkeepBackpack = true, showUpkeepBank = true,
     showFoodCountdown = true, foodExpiryWarningMinutes = 0, warnMissingFood = true, upkeepFoodTimerFormat = "clock",
     repairWarningPercent = 20, upkeepGearFormat = "theme",
@@ -1654,6 +1655,43 @@ function indicatorLayout.OpenInventory(filter)
     end
     indicatorLayout.inventoryRequest = { filter = filter, expires = GetFrameTimeSeconds() + 5 }
     if state ~= SCENE_SHOWING then MAIN_MENU_KEYBOARD:ShowScene("inventory") end
+end
+
+function playerLayout:CreatePerformanceMonitor()
+    local width, height = 216, 30
+    local panel = Control(root, CT_CONTROL, width, height, 0, 0)
+    panel:SetClampedToScreen(true)
+    panel:SetHidden(true)
+    matrix.RoundPanel(Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border))
+
+    local fpsTitle = Label(panel, 30, height, 14, 0, 13, COLORS.gold, nil, true, true)
+    local pingTitle = Label(panel, 36, height, 102, 0, 13, COLORS.gold, nil, true, true)
+    matrix.Caption(fpsTitle, "FPS")
+    matrix.Caption(pingTitle, "Ping")
+    local divider = matrix.Decoration(matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
+    divider:SetDimensions(1, 14)
+    AnchorControl(divider, TOPLEFT, panel, 91, 8)
+
+    self.performanceMonitor = {
+        control = panel,
+        fps = Label(panel, 42, height, 42, 0, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+        ping = Label(panel, 68, height, 134, 0, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+    }
+end
+
+function playerLayout:PositionPerformanceMonitor()
+    local panel = self.performanceMonitor.control
+    local position = settings.performanceMonitorPosition
+    panel:SetScale(self.panels:Scale("performanceMonitor"))
+    AnchorControl(panel, TOPLEFT, root, position and position.x or 16, position and position.y or 24)
+end
+
+function playerLayout:UpdatePerformanceMonitor()
+    local monitor = self.performanceMonitor
+    if monitor.control:IsHidden() then return end
+    local fps, ping = GetFramerate(), GetLatency()
+    monitor.fps:SetText(fps and fps > 0 and string.format("%.0f", fps) or "--")
+    monitor.ping:SetText(ping and ping > 0 and string.format("%.0f ms", ping) or "--")
 end
 
 local function CreateIndicators()
@@ -4406,6 +4444,7 @@ local function Refresh()
         playerLayout.trace.Sample("panels-update", "player", not playerWindow:IsHidden(), "group", not groupWindow:IsHidden(),
             "skills", settings.showSkills, "quickslots", settings.showQuickslots, "indicators", settings.showIndicators)
         UpdateIndicators()
+        playerLayout:UpdatePerformanceMonitor()
         matrix.UpdateChatFrame()
         RefreshHoveredTooltip(now)
     end
@@ -4455,6 +4494,7 @@ local function ApplySettings()
     cursorHotkey.control:SetAlpha(opacity)
     matrix.PositionIndicators()
     AnchorIndicators()
+    playerLayout:PositionPerformanceMonitor()
     matrix.UpdateCompass()
     matrix.UpdateChatFrame()
     questTracker:Refresh()
@@ -4487,6 +4527,16 @@ function playerLayout:ApplyModeVisibility()
     local opacity = settings.opacity / 100
     indicators.control:SetAlpha(opacity * exploration)
     indicators.control:SetHidden(not ticking or not self:UpkeepVisible() or exploration == 0)
+    local monitor = self.performanceMonitor
+    local replacesNative = settings.enabled and settings.showPerformanceMonitor
+    if PERFORMANCE_METER_FRAGMENT and monitor.replacesNative ~= replacesNative then
+        PERFORMANCE_METER_FRAGMENT:SetHiddenForReason(ADDON, replacesNative, 0, 0)
+        monitor.replacesNative = replacesNative
+    end
+    local wasHidden = monitor.control:IsHidden()
+    monitor.control:SetAlpha(opacity)
+    monitor.control:SetHidden(not ticking or not replacesNative)
+    if wasHidden then self:UpdatePerformanceMonitor() end
     cursorHotkey.control:SetHidden(not ticking or not settings.showCursorHotkey or IsInGamepadPreferredMode()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
     questTracker:SetModeFade(exploration)
@@ -4695,6 +4745,13 @@ function playerLayout:BindPanelPositions()
     end
     questTracker.layoutTarget = tracker
     panels:Bind(questTracker.panel, tracker)
+
+    local monitor = self.performanceMonitor.control
+    local function AnchorMonitor() self:PositionPerformanceMonitor() end
+    local performance = panels:PositionTarget(monitor, "performanceMonitorPosition", AnchorMonitor)
+    panels:EnableResize(performance, "performanceMonitor", AnchorMonitor)
+    panels:Bind(monitor, performance)
+    panels:AddCorners(monitor)
 end
 
 local function CreateUI()
@@ -4778,6 +4835,7 @@ local function CreateUI()
     groupWindow:SetHidden(true)
     groupHeading = Label(groupWindow, GROUP_CARD_WIDTH, 20, 0, 0, 15, COLORS.gold, nil, true)
     CreateIndicators()
+    playerLayout:CreatePerformanceMonitor()
     cursorHotkey:Initialize(root, playerName, function()
         settings.showCursorHotkey = false
         UpdateRunning()
@@ -5236,6 +5294,7 @@ local function RegisterSettings()
         Checkbox("Party frames", "showGroup"),
         Checkbox("Companion frame", "showCompanion", nil, true),
         Checkbox("Upkeep panel", "showIndicators"),
+        Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show your frame rate and server latency in place of ESO's performance meters."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
     }}
