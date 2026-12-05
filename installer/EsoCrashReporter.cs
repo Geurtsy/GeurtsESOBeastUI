@@ -1,0 +1,247 @@
+using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
+using System.Security.Principal;
+using System.Text.Json;
+
+namespace GeurtsESOBeastUI;
+
+internal static class EsoCrashReporter
+{
+    private const string EsoCrashes = "*[System[Provider[@Name='Application Error'] and EventID=1000] and " +
+        "EventData[Data[@Name='AppName']='eso64.exe' or Data[@Name='AppName']='eso.exe']]";
+    private static readonly string Outbox = Path.Combine(UpdaterSettings.DataDirectory, "CrashReports");
+
+    internal static async Task RunAsync(int session, CancellationToken stopping)
+    {
+        while (!stopping.IsCancellationRequested)
+        {
+            try
+            {
+                await MonitorAsync(session, stopping);
+            }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested) { return; }
+            catch (Exception error)
+            {
+                UpdaterSettings.Log($"ESO crash monitoring will restart. {error.GetType().Name}");
+            }
+
+            try { await Task.Delay(TimeSpan.FromSeconds(10), stopping); }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested) { return; }
+        }
+    }
+
+    private static async Task MonitorAsync(int session, CancellationToken stopping)
+    {
+        using var account = WindowsIdentity.GetCurrent();
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        using var github = new GitHubCrashIssues();
+        var events = new ConcurrentQueue<CrashSummary>();
+        var seenReporters = new HashSet<(int Id, DateTime Started)>();
+        EventLogWatcher? windows = null;
+        CancellationTokenSource? enabled = null;
+        var upload = Task.CompletedTask;
+        var nextUpload = DateTimeOffset.MinValue;
+        var lastGame = DateTimeOffset.MinValue;
+        var lastWindowsCrash = DateTimeOffset.MinValue;
+        CrashSummary? reporter = null;
+
+        try
+        {
+            do
+            {
+                var settings = UpdaterSettings.Load();
+                if (!settings.ReportCrashes || !UpdaterSettings.IsRegisteredWatcher())
+                {
+                    if (enabled is not null)
+                    {
+                        windows?.Dispose();
+                        windows = null;
+                        await enabled.CancelAsync();
+                        await upload;
+                        enabled.Dispose();
+                        enabled = null;
+                        events.Clear();
+                        reporter = null;
+                    }
+                    continue;
+                }
+
+                var now = DateTimeOffset.UtcNow;
+                if (enabled is null)
+                {
+                    enabled = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                    windows = WatchWindowsEvents(account.User, events);
+                    nextUpload = now;
+                    UpdaterSettings.Log("ESO crash reporting is monitoring this Windows session.");
+                }
+
+                var activeGame = EsoWatcher.FindGameProcesses(session).Count != 0;
+                if (activeGame) lastGame = now;
+                foreach (var current in FindEsoReporters(session))
+                {
+                    if (seenReporters.Add((current.Id, current.Started)) && now - lastGame < TimeSpan.FromMinutes(1))
+                        reporter = CrashSummary.Create(now, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                }
+                seenReporters.RemoveWhere(process => now.UtcDateTime - process.Started > TimeSpan.FromDays(1));
+
+                while (events.TryPeek(out var report) && TryQueue(report))
+                {
+                    lastWindowsCrash = report.OccurredAt;
+                    events.TryDequeue(out _);
+                }
+                if (reporter is not null && now - reporter.OccurredAt > TimeSpan.FromSeconds(30))
+                {
+                    if ((reporter.OccurredAt - lastWindowsCrash).Duration() <= TimeSpan.FromSeconds(45) || TryQueue(reporter))
+                        reporter = null;
+                }
+
+                if (upload.IsCompleted && now >= nextUpload)
+                {
+                    nextUpload = now.AddMinutes(1);
+                    upload = SendNextAsync(github, enabled.Token);
+                }
+            }
+            while (await timer.WaitForNextTickAsync(stopping));
+        }
+        finally
+        {
+            windows?.Dispose();
+            if (enabled is not null)
+            {
+                await enabled.CancelAsync();
+                await upload;
+                enabled.Dispose();
+            }
+        }
+    }
+
+    private static EventLogWatcher? WatchWindowsEvents(SecurityIdentifier? user, ConcurrentQueue<CrashSummary> events)
+    {
+        EventLogWatcher? watcher = null;
+        try
+        {
+            watcher = new EventLogWatcher(new EventLogQuery("Application", PathType.LogName, EsoCrashes));
+            watcher.EventRecordWritten += (_, args) =>
+            {
+                using var record = args.EventRecord;
+                try
+                {
+                    if (record?.UserId is null || record.UserId != user) return;
+                    var settings = UpdaterSettings.Load();
+                    if (settings.ReportCrashes) events.Enqueue(CrashSummary.FromEvent(record, settings));
+                }
+                catch (Exception error)
+                {
+                    UpdaterSettings.Log($"Could not collect the ESO crash event. {error.GetType().Name}");
+                }
+            };
+            watcher.Enabled = true;
+            return watcher;
+        }
+        catch (Exception error) when (error is EventLogException or UnauthorizedAccessException)
+        {
+            watcher?.Dispose();
+            UpdaterSettings.Log("Windows crash events are unavailable. Monitoring the ESO crash reporter process.");
+            return null;
+        }
+    }
+
+    private static IEnumerable<(int Id, DateTime Started, string Game)> FindEsoReporters(int session)
+    {
+        foreach (var process in Process.GetProcessesByName("ZoCrashReporter"))
+        {
+            using (process)
+            {
+                (int Id, DateTime Started, string Game)? found = null;
+                try
+                {
+                    var executable = process.MainModule?.FileName;
+                    if (process.SessionId == session && executable is not null &&
+                        executable.EndsWith(@"\game\client\ZoCrashReporter.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var game = Path.Combine(Path.GetDirectoryName(executable)!, "eso64.exe");
+                        if (File.Exists(game)) found = (process.Id, process.StartTime.ToUniversalTime(), game);
+                    }
+                }
+                catch (Win32Exception) { }
+                catch (InvalidOperationException) { }
+                if (found is { } match) yield return match;
+            }
+        }
+    }
+
+    private static string? ReadGameVersion(string game)
+    {
+        try { return FileVersionInfo.GetVersionInfo(game).FileVersion; }
+        catch (IOException) { return null; }
+        catch (Win32Exception) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    internal static void Queue(CrashSummary report)
+    {
+        report = report.Redacted();
+        Directory.CreateDirectory(Outbox);
+        var path = Path.Combine(Outbox, report.Signature() + ".json");
+        if (File.Exists(path) || File.Exists(Path.ChangeExtension(path, ".sent"))) return;
+        var temporary = path + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(report));
+            File.Move(temporary, path, overwrite: false);
+            UpdaterSettings.Log($"Queued ESO crash summary {report.Signature()}.");
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    private static bool TryQueue(CrashSummary report)
+    {
+        try
+        {
+            Queue(report);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UpdaterSettings.Log("The crash report queue is unavailable. Capture will retry.");
+            return false;
+        }
+    }
+
+    internal static async Task SendNextAsync(GitHubCrashIssues github, CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(Outbox)) return;
+        try
+        {
+            var path = Directory.EnumerateFiles(Outbox, "*.json").Order(StringComparer.Ordinal).FirstOrDefault();
+            if (path is null) return;
+            CrashSummary report;
+            try
+            {
+                report = JsonSerializer.Deserialize<CrashSummary>(await File.ReadAllTextAsync(path, cancellationToken))
+                    ?? throw new JsonException("Empty crash summary.");
+            }
+            catch (JsonException)
+            {
+                File.Move(path, Path.ChangeExtension(path, ".invalid"), overwrite: true);
+                UpdaterSettings.Log("Set aside an unreadable crash summary.");
+                return;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            var issue = await github.SendAsync(report, cancellationToken);
+            File.Move(path, Path.ChangeExtension(path, ".sent"), overwrite: true);
+            UpdaterSettings.Log($"ESO crash summary available at {GitHubReleases.RepositoryUrl}/issues/{issue}.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception error) when (error is HttpRequestException or InvalidOperationException)
+        {
+            UpdaterSettings.Log(error.Message);
+        }
+        catch (Exception error)
+        {
+            UpdaterSettings.Log($"Crash report delivery will retry. {error.GetType().Name}");
+        }
+    }
+}

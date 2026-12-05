@@ -3,7 +3,7 @@ using Microsoft.Win32;
 
 namespace GeurtsESOBeastUI;
 
-internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool? AutoDetect = null)
+internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool? AutoDetect = null, bool ReportCrashes = false)
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AppName = "GeurtsESOBeastUI";
@@ -15,6 +15,7 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
     private static readonly string SettingsFile = Path.Combine(DataDirectory, "settings.json");
     internal static readonly string LogFile = Path.Combine(DataDirectory, "updater.log");
+    internal bool NeedsWatcher => AutoUpdate || ReportCrashes;
     internal bool UsesAutoDetection => AutoDetect ?? (AddOnsPath is null || EsoFolders.IsStandardAddOnsPath(AddOnsPath));
 
     internal string? ResolveAddOnsPath() => UsesAutoDetection ? EsoFolders.DetectAddOns() : AddOnsPath;
@@ -45,7 +46,7 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         var registration = run.GetValue(AppName) as string;
         var installed = ReadResidentPath(registration);
         var installedVersion = installed is not null && File.Exists(installed) ? SelfUpdater.ReadVersion(installed) : null;
-        var resident = !AutoUpdate ? null
+        var resident = !NeedsWatcher ? null
             : installedVersion >= SelfUpdater.CurrentVersion ? installed : SelfUpdater.StageCurrentInstaller();
         try
         {

@@ -18,20 +18,30 @@ internal static class Program
                 case "--watch" when args.Length == 1:
                     EsoWatcher.Run();
                     return 0;
-                case "--resume-install" when args.Length == 4:
-                    return RunInstaller(new UpdaterSettings(Path.GetFullPath(args[1]), bool.Parse(args[2]), bool.Parse(args[3])));
+                case "--resume-install" when args.Length is 4 or 5:
+                    return RunInstaller(new UpdaterSettings(Path.GetFullPath(args[1]), bool.Parse(args[2]), bool.Parse(args[3]),
+                        args.Length == 5 ? bool.Parse(args[4]) : UpdaterSettings.Load().ReportCrashes));
                 case "--enable-auto" when args.Length is 1 or 2:
                 case "--disable-auto" when args.Length is 1 or 2:
                     var settings = UpdaterSettings.Load();
                     var addOnsPath = args.Length == 2 ? Path.GetFullPath(args[1]) : settings.AddOnsPath;
                     var autoDetect = args.Length != 2 && settings.UsesAutoDetection;
-                    new UpdaterSettings(autoDetect ? null : addOnsPath, args[0] == "--enable-auto", autoDetect).Apply();
+                    new UpdaterSettings(autoDetect ? null : addOnsPath, args[0] == "--enable-auto", autoDetect, settings.ReportCrashes).Apply();
+                    return 0;
+                case "--enable-crash-reports" when args.Length == 1:
+                case "--disable-crash-reports" when args.Length == 1:
+                    (UpdaterSettings.Load() with { ReportCrashes = args[0] == "--enable-crash-reports" }).Apply();
+                    return 0;
+                case "--check-crash-reports" when args.Length == 1:
+                    using (var issues = new GitHubCrashIssues())
+                        issues.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
+                    UpdaterSettings.Log("GitHub crash reporting verified its credentials and issue access.");
                     return 0;
                 case "--check" when args.Length is 1 or 2:
                 case "--update" when args.Length is 1 or 2:
                     return CheckOrInstallAsync(args).GetAwaiter().GetResult();
                 default:
-                    throw new ArgumentException("Use --check, --update, --enable-auto or --disable-auto, optionally followed by the AddOns path.");
+                    throw new ArgumentException("Use --check, --update, --enable-auto, --disable-auto, --enable-crash-reports, --disable-crash-reports or --check-crash-reports.");
             }
         }
         catch (Exception error)

@@ -6,6 +6,7 @@ internal sealed partial class InstallerForm : Form
 {
     private readonly GitHubReleases github = new();
     private readonly CancellationTokenSource closing = new();
+    private readonly ToolTip crashReportingInfo = new();
     private bool autoDetectFolder;
     private Version? availableVersion;
 
@@ -16,6 +17,9 @@ internal sealed partial class InstallerForm : Form
         autoDetectFolder = configured.UsesAutoDetection;
         path.Text = configured.ResolveAddOnsPath() ?? "";
         automatic.Checked = configured.AutoUpdate || (resume is null && !UpdaterSettings.IsConfigured);
+        crashReports.Checked = configured.ReportCrashes;
+        crashReportingInfo.SetToolTip(crashReports,
+            "Uses your GitHub credentials to post versions and fault details to Geurtsy/GeurtsESOBeastUI. Logs and dumps stay on this PC.");
         UpdateInstalledLabel();
 
         Shown += async (_, _) =>
@@ -44,16 +48,23 @@ internal sealed partial class InstallerForm : Form
                 SetActivity(automatic.Checked ? "Automatic installer and add-on updates are on." : "Automatic updates are off.");
             });
         };
+        crashReports.CheckedChanged += async (_, _) => await RunAsync(async () =>
+        {
+            var preferences = UpdaterSettings.Load() with { ReportCrashes = crashReports.Checked };
+            await Task.Run(preferences.Apply);
+            SetActivity(crashReports.Checked ? "ESO crash reporting is enabled." : "ESO crash reporting is off.");
+        });
         FormClosed += (_, _) =>
         {
             closing.Cancel();
             github.Dispose();
+            crashReportingInfo.Dispose();
         };
     }
 
     private async Task RunAsync(Func<Task> operation)
     {
-        install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = false;
+        install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = crashReports.Enabled = false;
         status.ForeColor = Theme.Text;
         try
         {
@@ -66,7 +77,7 @@ internal sealed partial class InstallerForm : Form
         }
         finally
         {
-            if (!IsDisposed) install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = true;
+            if (!IsDisposed) install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = crashReports.Enabled = true;
         }
     }
 
@@ -89,13 +100,13 @@ internal sealed partial class InstallerForm : Form
         SetActivity("Checking GitHub for updates.", 0);
         var release = await github.GetLatestAsync(closing.Token);
         ShowRelease(release);
-        var preferences = new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder);
+        var preferences = new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder, crashReports.Checked);
         SetActivity("Checking for a new installer.", 20);
         var replacement = await new SelfUpdater(github).StageUpdateAsync(release, closing.Token);
         if (replacement is not null)
         {
             using var next = SelfUpdater.Start(replacement, "--resume-install", path.Text,
-                preferences.AutoUpdate.ToString(), autoDetectFolder.ToString());
+                preferences.AutoUpdate.ToString(), autoDetectFolder.ToString(), preferences.ReportCrashes.ToString());
             Close();
             return;
         }

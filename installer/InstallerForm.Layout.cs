@@ -30,6 +30,12 @@ internal sealed partial class InstallerForm
         ForeColor = Theme.Text, BackColor = Theme.Surface, Margin = Padding.Empty,
         FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, CheckAlign = ContentAlignment.MiddleLeft,
     };
+    private readonly CheckBox crashReports = new()
+    {
+        Name = "CrashReports", Text = "Send ESO crash summaries to public GitHub issues", Dock = DockStyle.Fill,
+        ForeColor = Theme.Text, BackColor = Theme.Surface, Margin = Padding.Empty,
+        FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, CheckAlign = ContentAlignment.MiddleLeft,
+    };
     private readonly Button browse = MakeButton("Browse");
     private readonly Button detect = MakeButton("Auto-detect");
     private readonly Button check = MakeButton("Check for updates");
@@ -57,6 +63,8 @@ internal sealed partial class InstallerForm
         meter.Name = "UpdateProgress";
         automatic.FlatAppearance.BorderColor = Theme.Edge;
         automatic.FlatAppearance.CheckedBackColor = Theme.Green;
+        crashReports.FlatAppearance.BorderColor = Theme.Edge;
+        crashReports.FlatAppearance.CheckedBackColor = Theme.Green;
         SetActivity(status.Text, 0);
 
         var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Background };
@@ -125,7 +133,7 @@ internal sealed partial class InstallerForm
         var details = Columns(new ColumnStyle(SizeType.Percent, 52), new ColumnStyle(SizeType.Absolute, 15),
             new ColumnStyle(SizeType.Percent, 48));
         var folder = Module();
-        var fields = Rows(Fixed(24), Fixed(53), Fixed(43), Fixed(1), Flexible());
+        var fields = Rows(Fixed(24), Fixed(53), Fixed(43), Fixed(1), Flexible(), Flexible());
         fields.Controls.Add(Caption("ESO ADDONS FOLDER", 9, Theme.Green, bold: true), 0, 0);
         var field = new HudPanel { BackColor = Theme.Field, Dock = DockStyle.Fill, Padding = new Padding(10, 7, 10, 5), Margin = Padding.Empty };
         field.Controls.Add(path);
@@ -137,6 +145,7 @@ internal sealed partial class InstallerForm
         fields.Controls.Add(paths, 0, 2);
         fields.Controls.Add(new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Theme.Line }, 0, 3);
         fields.Controls.Add(automatic, 0, 4);
+        fields.Controls.Add(crashReports, 0, 5);
         folder.Controls.Add(fields);
         details.Controls.Add(folder, 0, 0);
 

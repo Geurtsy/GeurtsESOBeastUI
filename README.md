@@ -12,6 +12,12 @@ An Elder Scrolls Online HUD with player and party frames, companion health, weap
 
 Enable **Update installer and add-on automatically** to check for a new installer at Windows sign-in and for both updates when ESO opens. The updater verifies the installer download and switches its installed copy before updating the add-on. If Windows locks the add-on files, the updater retries when ESO closes. With automatic updates off, you can update both through **Install / Update**. Run installer 1.0.5 or later once to upgrade from an older updater. Updating the add-on preserves ESO's SavedVariables.
 
+### Crash reporting
+
+Enable **Send ESO crash summaries to public GitHub issues** in the installer to run crash capture at Windows sign-in, even with automatic updates off. Results come from ESO application errors in the Windows event log or from observing ESO's crash reporter. The summaries include versions and available fault codes, module names and offsets. Game logs, character data, paths, and memory dumps are kept out of the issue. The [official GameLogger](https://help.elderscrollsonline.com/app/answers/detail/a_id/57451/~/how-do-i-use-gamelogger) can collect the separate support bundle on demand.
+
+The watcher uses existing GitHub Git credentials or a user environment variable named `ESO_BEAST_GITHUB_TOKEN`. A fine-grained token needs **Issues** read and write access to this repository. Reports queue locally when GitHub is unavailable and are deduplicated by crash signature. Command-line options include `--enable-crash-reports`, `--disable-crash-reports`, and `--check-crash-reports`.
+
 ## Manual installation
 
 Download the versioned ZIP from the same release and extract **GeurtsWoodlandHUD** into **Documents/Elder Scrolls Online/live/AddOns**. Keep that folder name. Install [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) to open the settings with **/esobeast**. Bandits UI integration is optional.
