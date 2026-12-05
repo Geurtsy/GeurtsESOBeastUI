@@ -134,11 +134,14 @@ end
 function layout:PlaceDrag(target, surface, dx, dy)
     local targets, surfaces = self:VisibleTargets()
     local rect = self:Measure(target, surfaces[target] or {surface}) or Bounds(surface)
-    local occupied = {self:MinimapBounds()}
-    for _, other in ipairs(targets) do
-        if other ~= target and other ~= target.related and other.related ~= target then
-            local box = self:Measure(other, surfaces[other])
-            if box then occupied[#occupied + 1] = box end
+    local occupied = {}
+    if self.settings.autoArrangeHud then
+        occupied[1] = self:MinimapBounds()
+        for _, other in ipairs(targets) do
+            if other ~= target and other ~= target.related and other.related ~= target then
+                local box = self:Measure(other, surfaces[other])
+                if box then occupied[#occupied + 1] = box end
+            end
         end
     end
     local candidate = {left = rect.left + dx, top = rect.top + dy, right = rect.right + dx, bottom = rect.bottom + dy}
@@ -151,7 +154,7 @@ function layout:PlaceDrag(target, surface, dx, dy)
 end
 
 function layout:Arrange(lastTarget)
-    if self.arranging or self.root:IsControlHidden() then return end
+    if not self.settings.autoArrangeHud or self.arranging or self.root:IsControlHidden() then return end
     self.arranging = true
     local targets, surfaces = self:VisibleTargets()
     local viewport, occupied = Bounds(self.root), {self:MinimapBounds()}

@@ -45,7 +45,7 @@ local filterOptions = {
     {"quest", "Tracked quests"},
     {"questTurnIn", "Untracked turn-ins", false},
     {"questInProgress", "Untracked objectives", false},
-    {"questAvailable", "Available quests"},
+    {"questAvailable", "Available quests on map"},
     {"waypoint", "Waypoint on minimap"},
     {"wayshrine", "Wayshrines"},
     {"dungeon", "Dungeons & delves"},
@@ -78,7 +78,7 @@ local defaults = {
     showLocation = true, showZone = true, showObjective = true, showObjectiveDistance = true,
     showNorth = true, showQuestRoute = true, showWorldPinHover = true,
     showZoomControls = true, showMapPinTooltips = true, openMapAtQuest = true,
-    showWorldGuideDistance = true, worldGuideScale = 100,
+    showWorldGuideDistance = true, worldGuideScale = 100, worldTrackedOnly = false, worldQuestLimit = 0,
 }
 local worldTextFilter = {"alwaysShowWorldQuestText", "Always show quest text", false,
     "Show the objective or quest name above each ESO Beast world quest pin."}
@@ -991,7 +991,8 @@ local function ReadData()
     local ping = ZO_WorldMap_GetQuestPingData and ZO_WorldMap_GetQuestPingData()
     questData, poiData, focus = {}, {}, nil
     local includeWorldQuests = questWorldGuides[1] and settings.pinFilters.replaceNativeMarkers
-    local includeUntracked = includeWorldQuests or settings.pinFilters.questTurnIn or settings.pinFilters.questInProgress
+    local includeWorldUntracked = includeWorldQuests and not settings.worldTrackedOnly
+    local includeUntracked = includeWorldUntracked or settings.pinFilters.questTurnIn or settings.pinFilters.questInProgress
     for index = 1, MAX_JOURNAL_QUESTS do
         if IsValidQuestIndex(index) then
             local level = GetTrackingLevel(TRACK_TYPE_QUEST, index, 0)
@@ -1005,7 +1006,7 @@ local function ReadData()
                 local objectives = ReadQuestLocations(index, previous, ping)
                 local primary = objectives and objectives[1]
                 local category = questMarkersStyle.Category(level, ending, primary and primary.pinType)
-                if includeWorldQuests or category == "quest" or settings.pinFilters[category] then
+                if includeWorldUntracked or category == "quest" or settings.pinFilters[category] then
                     primary = primary or {}
                     local title = step and step ~= "" and step or name
                     if override and override ~= "" then title = override end
@@ -1027,7 +1028,7 @@ local function ReadData()
             end
         end
     end
-    if settings.pinFilters.questAvailable then
+    if settings.pinFilters.questAvailable or (includeWorldQuests and settings.worldQuestOffers) then
         for _, offer in ipairs(questOffers.Read(map.id)) do
             questData[#questData + 1] = offer
         end
@@ -1381,7 +1382,9 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
     local candidates = {}
     for _, quest in ipairs(questData or {}) do
         local isOffer = quest.category == "questAvailable"
-        if quest.exact and (not isOffer or settings.pinFilters.questAvailable) then
+        local showGuide = isOffer and settings.worldQuestOffers
+            or not isOffer and (not settings.worldTrackedOnly or quest.category == "quest")
+        if quest.exact and showGuide then
             for _, target in ipairs(quest.objectives or {quest}) do
                 local point = project(target, maxDistance)
                 -- Nearby native markers can identify the actual object inside a search area.
@@ -1403,6 +1406,7 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
     end)
 
     local count, locations = 0, {}
+    local limit = settings.worldQuestLimit
     local alwaysShowText = settings.pinFilters.alwaysShowWorldQuestText
     for _, candidate in ipairs(candidates) do
         local quest, target = candidate.quest, candidate.target
@@ -1419,6 +1423,7 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
                 addonName .. "WorldQuest" .. count, icon, nil, settings)
             questWorldGuides[count](candidate.point, icon, camera, false, considerHover,
                 target.title or quest.name or quest.title, alwaysShowText)
+            if limit > 0 and count >= limit then break end
         end
     end
     HideExtraWorldGuides(count + 1)
@@ -1519,10 +1524,10 @@ local function RegisterSettings()
             setFunc = function(value) SetPinFilter(key, value) end,
         }
     end
-    local function Slider(name, key, minimum, maximum, step, default, setValue, disabled)
+    local function Slider(name, key, minimum, maximum, step, default, setValue, disabled, tooltip)
         return {
             type = "slider", name = name, min = minimum, max = maximum, step = step,
-            default = default, disabled = disabled, getFunc = function() return settings[key] end,
+            default = default, disabled = disabled, tooltip = tooltip, getFunc = function() return settings[key] end,
             setFunc = setValue,
         }
     end
@@ -1540,6 +1545,8 @@ local function RegisterSettings()
         }
     end
 
+    local function InvalidatePins() dataAt = 0 end
+    local function WorldQuestsAreOff() return not settings.pinFilters.replaceNativeMarkers end
     local pins, worldQuests = {}, nil
     for _, option in ipairs(filterOptions) do
         if option[1] == "replaceNativeMarkers" then
@@ -1566,6 +1573,10 @@ local function RegisterSettings()
         end, "Disable moving and resizing by dragging."),
         { type = "header", name = "World guides" },
         worldQuests,
+        Checkbox("Only tracked objectives", "worldTrackedOnly", InvalidatePins,
+            "Filter guides for accepted quests to the ones you track. Available quest givers have a separate setting.", WorldQuestsAreOff),
+        Checkbox("Available quest givers in the world", "worldQuestOffers", InvalidatePins,
+            "Show 3D quest-giver markers independently of available quest pins on the minimap.", WorldQuestsAreOff, true),
         Checkbox("World waypoint guide", "worldWaypointGuide", nil,
             "Show a 3D guide for your waypoint independently of its minimap pin.", nil, true),
         Checkbox("Unlimited distance", "worldPinUnlimited", nil,
@@ -1591,6 +1602,9 @@ local function RegisterSettings()
             Slider("World guide size (%)", "worldGuideScale", 70, 150, 5, defaults.worldGuideScale, function(value)
                 settings.worldGuideScale = ClampInteger(value, 70, 150, defaults.worldGuideScale)
             end),
+            Slider("Maximum world quest guides", "worldQuestLimit", 0, 30, 1, defaults.worldQuestLimit, function(value)
+                settings.worldQuestLimit = ClampInteger(value, 0, 30, defaults.worldQuestLimit)
+            end, WorldQuestsAreOff, "Prioritize the focused quest and nearby guides. Zero shows all eligible guides."),
             Checkbox("Show zoom and pin sliders on minimap", "showZoomControls", Layout),
             Checkbox("Map pin hover tooltips", "showMapPinTooltips"),
             Slider("Frame padding (px)", "padding", minPadding, maxPadding, 1, defaultPadding, function(value)
@@ -1632,6 +1646,7 @@ local function OnLoad(_, name)
     end
     settings.opacity = ClampInteger(settings.opacity, 25, 100, defaults.opacity)
     settings.worldGuideScale = ClampInteger(settings.worldGuideScale, 70, 150, defaults.worldGuideScale)
+    settings.worldQuestLimit = ClampInteger(settings.worldQuestLimit, 0, 30, defaults.worldQuestLimit)
     settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)
     -- Older profiles used separate presets. Seed the shared limit from the tracked quest preset.
     local legacyDistance = legacyWorldQuestRanges[tonumber(settings.worldQuestRangeIndex)]
@@ -1646,6 +1661,9 @@ local function OnLoad(_, name)
     end
     if type(settings.worldWaypointGuide) ~= "boolean" then
         settings.worldWaypointGuide = settings.pinFilters.waypoint
+    end
+    if type(settings.worldQuestOffers) ~= "boolean" then
+        settings.worldQuestOffers = settings.pinFilters.questAvailable
     end
     if type(settings.pinFilters.alwaysShowWorldQuestText) ~= "boolean" then
         settings.pinFilters.alwaysShowWorldQuestText = worldTextFilter[3]

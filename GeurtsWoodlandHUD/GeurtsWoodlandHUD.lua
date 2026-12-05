@@ -134,7 +134,7 @@ local THEMES = {
 
 local DEFAULTS = {
     hudTheme = "matrix",
-    enabled = true, lockHudLayout = false, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
+    enabled = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = true,
     hideDefaultCompanion = true, hideDefaultAttributes = true, hideDefaultBuffs = true,
     hideDefaultSkills = true, hideDefaultQuickslot = true, replaceDefaultCompass = true,
@@ -1638,7 +1638,9 @@ local function RefreshHoveredTooltip(now)
     if slot.cooldownRemaining and slot.cooldownRemaining > 0 then AddTimeLine(tooltip, "Cooldown: ", slot.cooldownRemaining / 1000) end
     if hasItem and slot.itemCount then AddTooltipLine(tooltip, "In inventory: " .. NumberText(slot.itemCount)) end
     if slot.quickslotIndex and slot.selected then AddTooltipLine(tooltip, "Selected quickslot") end
-    if slot.wheelSlot and slot.quickslotIndex then AddTooltipLine(tooltip, "Drag to rearrange") end
+    if settings.allowQuickslotDrag and slot.wheelSlot and slot.quickslotIndex then
+        AddTooltipLine(tooltip, "Drag to rearrange")
+    end
 end
 
 local function AttachHudTooltip(slot)
@@ -4140,6 +4142,14 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         label:SetDrawLayer(DL_TEXT)
         return heading
     end
+    local function AnchorSetting(control, previous)
+        if previous then
+            control:SetAnchor(TOPLEFT, previous, BOTTOMLEFT, 0, 12)
+        else
+            control:SetAnchor(TOPLEFT)
+        end
+    end
+
     local function AddControls(panel, options)
         local previous
         for _, option in ipairs(options) do
@@ -4152,11 +4162,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
                     control.button:SetClickSound(HUD_CLICK_SOUND)
                 end
             end
-            if previous then
-                control:SetAnchor(TOPLEFT, previous, BOTTOMLEFT, 0, 12)
-            else
-                control:SetAnchor(TOPLEFT)
-            end
+            AnchorSetting(control, previous)
             previous = control
         end
     end
@@ -4170,7 +4176,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         local background = Backdrop(window, width, height, 0, 0, COLORS.panel, COLORS.border)
         matrix.RoundPanel(background)
 
-        local title = Label(window, width - 2 * inset, 40, inset, 20, 24, COLORS.text, nil, true)
+        local title = Label(window, contentX - 2 * inset, 40, inset, 20, 24, COLORS.text, nil, true)
         title:SetText(name)
         local rule = matrix.Solid(window, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
         rule:SetDimensions(width - 2 * inset, 1)
@@ -4179,35 +4185,142 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         divider:SetDimensions(1, height - contentY - inset)
         divider:SetAnchor(TOPLEFT, window, TOPLEFT, sidebarWidth + inset + 12, contentY)
 
+        local function CreatePanel(category)
+            local panel = LAMCreateControl.panel(window, {
+                type = "panel", name = category.name, registerForRefresh = true,
+            })
+            panel:SetDimensions(width - contentX - inset, height - contentY - inset)
+            panel:SetAnchor(TOPLEFT, window, TOPLEFT, contentX, contentY)
+            panel.label:SetHidden(true)
+            local heading = CreateHeading(panel, category.name, panel:GetWidth() - 60, true)
+            panel.container:ClearAnchors()
+            panel.container:SetAnchor(TOPLEFT, heading, BOTTOMLEFT, 0, 16)
+            panel.container:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -3, -3)
+            category.panel = panel
+            AddControls(panel, category.controls)
+            return panel
+        end
+
+        local function SetSidebarSelected(category, selected)
+            local nav = category.nav or category
+            if nav.highlight then
+                nav.highlight:SetHidden(not selected)
+                SetThemedColor(nav.label, selected and COLORS.text or COLORS.muted)
+            end
+        end
+
         local function SelectCategory(category)
             if activeCategory == category then return end
             if activeCategory then
-                local oldNav = activeCategory.nav or activeCategory
                 activeCategory.panel:SetHidden(true)
-                oldNav.highlight:SetHidden(true)
-                SetThemedColor(oldNav.label, COLORS.muted)
+                SetSidebarSelected(activeCategory, false)
             end
-            if not category.panel then
-                local panel = LAMCreateControl.panel(window, {
-                    type = "panel", name = category.name, registerForRefresh = true,
-                })
-                panel:SetDimensions(width - contentX - inset, height - contentY - inset)
-                panel:SetAnchor(TOPLEFT, window, TOPLEFT, contentX, contentY)
-                panel.label:SetHidden(true)
-                local heading = CreateHeading(panel, category.name, panel:GetWidth() - 60, true)
-                panel.container:ClearAnchors()
-                panel.container:SetAnchor(TOPLEFT, heading, BOTTOMLEFT, 0, 16)
-                panel.container:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -3, -3)
-                category.panel = panel
-                AddControls(panel, category.controls)
-            end
+            local panel = category.panel or CreatePanel(category)
             activeCategory = category
-            local nav = category.nav or category
-            nav.highlight:SetHidden(false)
-            SetThemedColor(nav.label, COLORS.text)
-            category.panel:SetHidden(false)
-            RefreshControls(category.panel)
+            SetSidebarSelected(category, true)
+            panel:SetHidden(false)
+            RefreshControls(panel)
         end
+
+        local search = WM:CreateControlFromVirtual(ADDON .. "SettingsSearch", window, "ZO_DefaultEdit")
+        local searchWidth = width - contentX - inset - 90
+        local searchBackdrop = Backdrop(window, searchWidth, 32, contentX, 23, COLORS.panel, COLORS.border)
+        search:SetAnchor(LEFT, searchBackdrop, LEFT, 9, 0)
+        search:SetDimensions(searchWidth - 18, 30)
+        search:SetFont("ZoFontEdit20NoShadow")
+        search:SetDefaultText("Search HUD settings")
+
+        local results = {name = "Search results", controls = {}}
+        local previousCategory, emptyLabel
+        local entries, indexed = {}, {}
+        local function IndexSettings(category, prefix)
+            local heading = prefix .. category.name
+            for _, option in ipairs(category.controls) do
+                local key = option.settingKey or option
+                if option.getFunc and option.setFunc and type(option.name) == "string" and not indexed[key] then
+                    local text = heading .. " " .. option.name .. " " .. (option.tooltip or "")
+                    entries[#entries + 1] = {option = option, heading = heading, text = zo_strlower(text)}
+                    indexed[key] = true
+                end
+            end
+        end
+        for _, category in ipairs(features) do IndexSettings(category, "") end
+        for _, group in ipairs(advancedGroups) do IndexSettings(group, "Advanced / ") end
+        IndexSettings(quickSettings, "")
+
+        local clear
+        local function ClearSearch()
+            search:SetText("", true)
+            clear:SetHidden(true)
+            search:LoseFocus()
+            if activeCategory == results then SelectCategory(previousCategory or quickSettings) end
+        end
+        local clearLabel
+        clear, clearLabel = CreateHudButton(window, 78, 32, width - inset - 78, 23, ClearSearch, {rounded = true})
+        clearLabel:SetText("Clear")
+        clear:SetHidden(true)
+
+        local function MatchAllWords(text, words)
+            for _, word in ipairs(words) do
+                if not text:find(word, 1, true) then return false end
+            end
+            return true
+        end
+
+        local headings = {}
+        search:SetHandler("OnTextChanged", function()
+            local words = {}
+            local query = zo_strlower(search:GetText()):match("^%s*(.-)%s*$")
+            for word in query:gmatch("%S+") do words[#words + 1] = word end
+            clear:SetHidden(query == "")
+            if query == "" then
+                if activeCategory == results then SelectCategory(previousCategory or quickSettings) end
+                return
+            end
+            if activeCategory ~= results then previousCategory = activeCategory end
+            SelectCategory(results)
+            local panel, previous, lastHeading = results.panel
+            for _, heading in pairs(headings) do heading:SetHidden(true) end
+            for _, entry in ipairs(entries) do
+                if #query >= 2 and MatchAllWords(entry.text, words) then
+                    if entry.heading ~= lastHeading then
+                        lastHeading = entry.heading
+                        local heading = headings[lastHeading]
+                        if not heading then
+                            heading = CreateHeading(panel.scroll, lastHeading, panel:GetWidth() - 60, false)
+                            headings[lastHeading] = heading
+                        end
+                        heading:ClearAnchors()
+                        AnchorSetting(heading, previous)
+                        heading:SetHidden(false)
+                        previous = heading
+                    end
+                    local control = entry.control
+                    if not control then
+                        local option = {}
+                        for key, value in pairs(entry.option) do option[key] = value end
+                        option.reference = nil
+                        control = LAMCreateControl[option.type](panel, option)
+                        entry.control = control
+                    end
+                    control:ClearAnchors()
+                    AnchorSetting(control, previous)
+                    control:SetHidden(false)
+                    previous = control
+                elseif entry.control then
+                    entry.control:SetHidden(true)
+                end
+            end
+            if not emptyLabel then
+                emptyLabel = Label(panel.scroll, panel:GetWidth() - 60, 28, 0, 0, 15, COLORS.muted, nil, true)
+            end
+            emptyLabel:SetText(#query < 2 and "Type at least two characters." or "No matching settings.")
+            emptyLabel:SetHidden(previous ~= nil)
+            local scrollBar = panel.container:GetNamedChild("ScrollBar")
+            if scrollBar and scrollBar.SetValue then scrollBar:SetValue(0) end
+            RefreshControls(panel)
+        end)
+        search:SetHandler("OnEscape", ClearSearch)
 
         for _, group in ipairs(advancedGroups) do
             group.nav = advanced
@@ -4237,6 +4350,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             category.label:SetMouseEnabled(false)
             button:SetHandler("OnClicked", function(_, mouseButton)
                 if mouseButton ~= MOUSE_BUTTON_INDEX_LEFT then return end
+                if activeCategory == results then ClearSearch() end
                 if category.action then
                     category.action()
                 else
@@ -4295,19 +4409,19 @@ local function RegisterSettings()
 
     local function Checkbox(name, key, tooltip, default)
         if default == nil then default = DEFAULTS[key] end
-        return { type = "checkbox", name = name, tooltip = tooltip, default = default,
+        return { type = "checkbox", name = name, tooltip = tooltip, default = default, settingKey = key,
             getFunc = function() return settings[key] end,
             setFunc = function(value) SetOption(key, value) end }
     end
     local function Slider(name, key, minimum, maximum, tooltip, step, decimals)
-        return { type = "slider", name = name, min = minimum, max = maximum, step = step or 1, decimals = decimals,
+        return { type = "slider", name = name, min = minimum, max = maximum, step = step or 1, decimals = decimals, settingKey = key,
             tooltip = tooltip, default = DEFAULTS[key],
             getFunc = function() return settings[key] end,
             setFunc = function(value) SetOption(key, value) end }
     end
     local function ColorPicker(name, key, tooltip, disabled)
         return {
-            type = "colorpicker", name = name, tooltip = tooltip, default = DEFAULTS[key], disabled = disabled,
+            type = "colorpicker", name = name, tooltip = tooltip, default = DEFAULTS[key], disabled = disabled, settingKey = key,
             getFunc = function()
                 local color = settings[key]
                 return color.r, color.g, color.b
@@ -4338,6 +4452,8 @@ local function RegisterSettings()
         enabled, scale, opacity,
         Checkbox("Lock HUD layout", "lockHudLayout",
             "Prevent accidental panel moves and resizes. QuickSlot assignments use their own drag setting."),
+        Checkbox("Prevent panel overlap", "autoArrangeHud",
+            "Keep HUD panels apart when the layout changes or you drag a panel."),
         { type = "header", name = "Show on HUD" },
         interaction, cursorKey,
         Checkbox("Player attributes", "showAttributes"),
@@ -4566,7 +4682,35 @@ local function RegisterSettings()
         } },
     }
 
+    local panelScales = {}
+    for _, panel in ipairs({
+        {"Player attributes", "attributes"}, {"Player buffs", "buffs"}, {"Ability bars", "abilities"},
+        {"QuickSlots", "quickslots"}, {"Party frames", "group"}, {"Companion frame", "companion"},
+        {"Upkeep panel", "upkeep"}, {"Interaction panel", "interaction"}, {"Cursor Key", "cursor"},
+        {"Loot Log", "loot"}, {"Chat frame", "chat"}, {"Compass", "compass"},
+    }) do
+        local label, key = unpack(panel)
+        panelScales[#panelScales + 1] = {
+            type = "slider", name = label .. " scale (%)", min = 65, max = 175, step = 1,
+            default = math.floor((DEFAULTS.panelScales[key] or 1) * 100 + 0.5),
+            tooltip = "Set this panel's size independently of its neighbours.",
+            getFunc = function() return math.floor(playerLayout.panels:Scale(key) * 100 + 0.5) end,
+            setFunc = function(value)
+                settings.panelScales[key] = value / 100
+                ApplySettings()
+            end,
+        }
+    end
+    panelScales[#panelScales + 1] = {
+        type = "button", name = "Reset individual panel scales",
+        func = function()
+            settings.panelScales = playerLayout.CopyDefault(DEFAULTS.panelScales)
+            ApplySettings()
+        end,
+    }
+
     local advancedGroups = {
+        {name = "Individual panel scales", controls = panelScales},
         { name = "Player attributes and alerts", controls = {
             Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
                 "Widens the center attribute column containing Health and Shield."),
