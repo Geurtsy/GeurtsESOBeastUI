@@ -136,6 +136,7 @@ local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = false, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360,
+    geurtsyPanelPositions = {},
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -306,6 +307,41 @@ end
 
 function playerLayout:IsMode()
     return not not (settings and settings.enabled and settings.geurtsyMode)
+end
+
+function playerLayout:RememberModePosition(key, control, parent, position)
+    if not self:IsMode() then return end
+    local positions = settings.geurtsyPanelPositions
+    if not positions[key] and ticking and not control:IsControlHidden()
+        and control:GetWidth() > 0 and control:GetHeight() > 0 then
+        positions[key] = position and {x = position.x, y = position.y} or {
+            x = control:GetLeft() - parent:GetLeft(),
+            y = control:GetTop() - parent:GetTop(),
+        }
+    end
+    return positions[key]
+end
+
+function playerLayout:AnchorPanelAt(control, parent, position, layout)
+    if position then
+        local anchored, point, relativeTo, relativePoint, x, y = control:GetAnchor(0)
+        if anchored and point == TOPLEFT and relativeTo == parent and relativePoint == TOPLEFT
+            and math.abs(x - position.x) < 0.01 and math.abs(y - position.y) < 0.01
+            and control:GetNumAnchors() == 1 then return end
+        if layout and not layout.originalAnchors then
+            layout.originalAnchors = {}
+            for index = 0, control:GetNumAnchors() - 1 do
+                local anchor = {control:GetAnchor(index)}
+                if anchor[1] then table.insert(layout.originalAnchors, anchor) end
+            end
+        end
+        control:ClearAnchors()
+        control:SetAnchor(TOPLEFT, parent, TOPLEFT, position.x, position.y)
+    elseif layout and layout.originalAnchors then
+        control:ClearAnchors()
+        for _, anchor in ipairs(layout.originalAnchors) do control:SetAnchor(unpack(anchor, 2, 7)) end
+        layout.originalAnchors = nil
+    end
 end
 
 function playerLayout:AbilitiesVisible()
@@ -791,6 +827,7 @@ function matrix.LockChatLayout(container, locked)
     local previous = chat.lockedContainer
     if previous and (not locked or previous ~= container) then
         previous.control:SetResizeHandleSize(chat.chatResizeHandle)
+        playerLayout:AnchorPanelAt(previous.control, GuiRoot, nil, chat)
         chat.lockedContainer = nil
     end
     if not locked or not container or chat.lockedContainer == container then return end
@@ -808,6 +845,14 @@ function matrix.LockChatLayout(container, locked)
     end
 end
 
+function matrix.AnchorModeChat(system, container)
+    if not ticking or not playerLayout:IsMode() or not container
+        or system:IsMinimized() or container:IsMinimizingOrMaximizing() then return end
+    local window = container.control
+    local position = playerLayout:RememberModePosition("chat", window, GuiRoot)
+    if position then playerLayout:AnchorPanelAt(window, GuiRoot, position, matrix.chat) end
+end
+
 function matrix.UpdateChatFrame()
     local chat = matrix.chat
     local system = KEYBOARD_CHAT_SYSTEM
@@ -819,6 +864,7 @@ function matrix.UpdateChatFrame()
         and keyboard and container and editBackdrop
     playerLayout.trace.Sample("matrix-chat", "visible", not not visible)
     if not visible then
+        if keyboard and not chat.active then matrix.AnchorModeChat(system, container) end
         if not chat.active then return end
         chat.active = false
         matrix.RestoreChatText(chat.system, chat.container)
@@ -836,6 +882,7 @@ function matrix.UpdateChatFrame()
         for _, animation in ipairs(chat.animations) do animation:Stop() end
         chat.body:SetHidden(true)
         chat.input:SetHidden(true)
+        if keyboard then matrix.AnchorModeChat(system, container) end
         return
     end
 
@@ -865,6 +912,7 @@ function matrix.UpdateChatFrame()
         end
     end
     matrix.UpdateChatPadding(container)
+    matrix.AnchorModeChat(system, container)
     matrix.UpdateChatOpacity(container)
     matrix.UpdateChatText(system, container)
 
@@ -1464,12 +1512,16 @@ end
 
 local function AnchorIndicators()
     local panel = indicators.control
-    local position = settings.indicatorPosition
-    panel:SetScale(playerLayout.panels:Scale("upkeep"))
-    panel:ClearAnchors()
+    local scale = playerLayout.panels:Scale("upkeep")
+    if panel:GetScale() ~= scale then panel:SetScale(scale) end
+    local position = playerLayout:RememberModePosition("upkeep", panel, root, settings.indicatorPosition)
+    position = position or settings.indicatorPosition
     if position then
-        panel:SetAnchor(TOPLEFT, root, TOPLEFT, position.x, position.y)
-    elseif matrix.compass.active then
+        playerLayout:AnchorPanelAt(panel, root, position)
+        return
+    end
+    panel:ClearAnchors()
+    if matrix.compass.active then
         panel:SetAnchor(TOP, matrix.compass.panel, BOTTOM, 0, settings.playerSectionGap)
     elseif ZO_CompassFrame then
         panel:SetAnchor(TOP, ZO_CompassFrame, BOTTOM, 0, settings.playerSectionGap)
@@ -1480,29 +1532,20 @@ end
 
 function matrix.AnchorCompass()
     local compass, frame = matrix.compass, ZO_CompassFrame
-    local position = compass.active and settings.compassPosition
+    if not frame then return end
     if compass.active then
         compass.defaultScale = compass.defaultScale or frame:GetScale()
-        frame:SetScale(compass.defaultScale * playerLayout.panels:Scale("compass"))
+        local scale = compass.defaultScale * playerLayout.panels:Scale("compass")
+        if frame:GetScale() ~= scale then frame:SetScale(scale) end
     elseif compass.defaultScale then
         frame:SetScale(compass.defaultScale)
         compass.defaultScale = nil
     end
-    if position then
-        if not compass.defaultAnchors then
-            compass.defaultAnchors = {}
-            for index = 0, frame:GetNumAnchors() - 1 do
-                local anchor = {frame:GetAnchor(index)}
-                if anchor[1] then compass.defaultAnchors[#compass.defaultAnchors + 1] = anchor end
-            end
-        end
-        frame:ClearAnchors()
-        frame:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, position.x, position.y)
-    elseif compass.defaultAnchors then
-        frame:ClearAnchors()
-        for _, anchor in ipairs(compass.defaultAnchors) do frame:SetAnchor(unpack(anchor, 2, 7)) end
-        compass.defaultAnchors = nil
+    local position = compass.active and settings.compassPosition
+    if compass.available then
+        position = playerLayout:RememberModePosition("compass", frame, GuiRoot, position) or position
     end
+    playerLayout:AnchorPanelAt(frame, GuiRoot, position, compass)
 end
 
 function matrix.CreateCompass(native)
@@ -1561,10 +1604,12 @@ end
 function matrix.UpdateCompass(refreshLayout)
     local compass = matrix.compass
     local native = ZO_Compass
-    local active = ticking and settings.replaceDefaultCompass and activePalette == THEMES.matrix
-        and native ~= nil and ZO_CompassFrame ~= nil
+    local available = not not (ticking and native and ZO_CompassFrame
         and not native:IsControlHidden() and not ZO_CompassFrame:IsControlHidden()
-        and not (COMPASS_FRAME and COMPASS_FRAME:GetBossBarActive())
+        and not (COMPASS_FRAME and COMPASS_FRAME:GetBossBarActive()))
+    local availabilityChanged = compass.available ~= available
+    compass.available = available
+    local active = available and settings.replaceDefaultCompass and activePalette == THEMES.matrix
     if active ~= compass.active then
         if active and not compass.panel then matrix.CreateCompass(native) end
         compass.active = active
@@ -1572,7 +1617,7 @@ function matrix.UpdateCompass(refreshLayout)
         matrix.SetCompassChromeHidden(active)
         matrix.AnchorCompass()
         AnchorIndicators()
-    elseif active and refreshLayout then
+    elseif availabilityChanged or refreshLayout then
         matrix.AnchorCompass()
     end
     playerLayout:FadeModeCompass()
@@ -4619,6 +4664,10 @@ local function Refresh()
         playerLayout.trace.Sample("panels-update", "player", not playerWindow:IsHidden(), "group", not groupWindow:IsHidden(),
             "skills", settings.showSkills, "quickslots", settings.showQuickslots, "indicators", settings.showIndicators)
         UpdateIndicators()
+        if playerLayout:IsMode() then
+            matrix.AnchorCompass()
+            AnchorIndicators()
+        end
         playerLayout:UpdatePerformanceMonitor()
         matrix.UpdateChatFrame()
         RefreshHoveredTooltip(now)
@@ -5066,6 +5115,9 @@ end
 local function SetOption(key, value)
     playerLayout.trace.Event("setting", key, value)
     settings[key] = value
+    if (key == "geurtsyMode" or key == "enabled") and not playerLayout:IsMode() then
+        settings.geurtsyPanelPositions = {}
+    end
     if key == "skillExpiryAlertScope" or key == "skillExpiryCombatVisibility"
         or key == "showSkillAlertHotkey" or key == "showSkillAlertElapsed" then
         skillMotion.StopFloats()
