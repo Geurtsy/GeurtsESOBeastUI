@@ -4333,13 +4333,35 @@ function playerLayout:PositionStandaloneInteraction()
     end
 end
 
+function playerLayout:InactiveSkillBar(activeBar, hasBackup)
+    if not hasBackup then return end
+    if self:IsMode() then
+        if self.mode.target == 0 and self.mode.progress == 0 then return end
+        if not skillMotion.IsWeaponBar(activeBar) then
+            local pair = GetActiveWeaponPairInfo()
+            if pair == ACTIVE_WEAPON_PAIR_MAIN then
+                activeBar = HOTBAR_CATEGORY_PRIMARY
+            elseif pair == ACTIVE_WEAPON_PAIR_BACKUP then
+                activeBar = HOTBAR_CATEGORY_BACKUP
+            else
+                return
+            end
+        end
+    elseif not settings.bothSkills or not skillMotion.IsWeaponBar(activeBar) then
+        return
+    end
+    return activeBar == HOTBAR_CATEGORY_PRIMARY and HOTBAR_CATEGORY_BACKUP or HOTBAR_CATEGORY_PRIMARY
+end
+
 function playerLayout:SkillPanelMetrics()
     local isMatrix = activePalette == THEMES.matrix
     local paddingX = isMatrix and matrix.skillPaddingX or SKILL_PANEL_PADDING
     local paddingY = isMatrix and matrix.skillPaddingY or SKILL_PANEL_PADDING
     local activeY, width = paddingY, skillBars.active.width
     if self.showBackupSkillRow then
-        activeY = activeY + skillBars.back.height + 5
+        -- Expand the frame before fading in the smaller row so the tiles have room.
+        local expansion = self:IsMode() and math.min(1, self.mode.progress / 0.75) or 1
+        activeY = activeY + (skillBars.back.height + 5) * expansion
         width = math.max(width, skillBars.back.width)
     end
     width = width + 2 * paddingX
@@ -4356,7 +4378,11 @@ function playerLayout:PlaceSkillPanel(x, top, scale, activeY, paddingY)
     AnchorControl(skillPanel, TOP, playerWindow, x, top)
     AnchorControl(skillBars.active.control, TOP, playerWindow, x, top + activeY * scale)
     if self.showBackupSkillRow then
-        AnchorControl(skillBars.back.control, TOP, playerWindow, x, top + paddingY * scale)
+        local backup = skillBars.back.control
+        local opacity = self:IsMode() and alertResize.Ease(Clamp((self.mode.progress - 0.75) / 0.25, 0, 1)) or 1
+        backup:SetAlpha(opacity)
+        backup:SetHidden(opacity == 0 or skillPanel:IsHidden())
+        AnchorControl(backup, TOP, playerWindow, x, top + paddingY * scale)
     end
 end
 
@@ -4389,8 +4415,9 @@ function playerLayout:PositionModePanels()
     local gapX = gap / self.widthRatio
     local skillWidth, skillHeight, activeY, skillPadding = self:SkillPanelMetrics()
     local paddingX, paddingY = self:AttributePadding()
-    local attributesWidth = ResizeAttributeLayout(resources, progress, skillWidth, skillHeight)
-    local meterHeight = mix(skillHeight - 2 * paddingY, resources.alertHeight, progress)
+    local explorationSkillHeight = skillBars.active.height + 2 * skillPadding
+    local attributesWidth = ResizeAttributeLayout(resources, progress, skillWidth, explorationSkillHeight)
+    local meterHeight = mix(explorationSkillHeight - 2 * paddingY, resources.alertHeight, progress)
     resources.card:SetHeight(meterHeight)
     resources.control:SetHeight(meterHeight)
     resources.background:SetHeight(meterHeight + 2 * paddingY)
@@ -4564,11 +4591,9 @@ local function UpdatePlayer(now, refreshDetails)
 
     local hasBackup = level >= GetWeaponSwapUnlockedLevel()
     local activeBar = GetActiveHotbarCategory()
-    local weaponBar = skillMotion.IsWeaponBar(activeBar)
-    local showBackup = not mode and skillsVisible and settings.bothSkills and hasBackup and weaponBar
-    playerLayout.showBackupSkillRow = showBackup
+    local shownBackup = skillsVisible and playerLayout:InactiveSkillBar(activeBar, hasBackup)
+    playerLayout.showBackupSkillRow = not not shownBackup
     local shownBar = skillsVisible and activeBar
-    local shownBackup = showBackup and (activeBar == HOTBAR_CATEGORY_PRIMARY and HOTBAR_CATEGORY_BACKUP or HOTBAR_CATEGORY_PRIMARY)
     local actionRow = skillBars.active
     local keyHeight = skillsVisible and settings.showSkillHotkeys and SKILL_KEY_HEIGHT or 0
     quickslots.control:SetHidden(not quickslotsVisible)
@@ -4580,12 +4605,12 @@ local function UpdatePlayer(now, refreshDetails)
         GeurtsWoodlandQuickslotPicker:Close()
     end
     skillPanel:SetHidden(hideAbilities)
-    if showBackup then
+    if shownBackup then
         UpdateSkillRow(skillBars.back, shownBackup, activeBar, settings.showBackBarHotkeys and keyHeight or 0, now)
     else
         skillBars.back.animating = false
+        skillBars.back.control:SetHidden(true)
     end
-    skillBars.back.control:SetHidden(not showBackup or hideAbilities)
     if skillsVisible then
         if skillMotion.panelWeaponCategory ~= activeBar then
             skillMotion.SetWeaponBackdrop(skillPanel, nil, skillMotion.panelWeaponCategory, activeBar, COLORS.border, now)
