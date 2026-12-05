@@ -3257,7 +3257,8 @@ end
 function groupLayout:PositionFrames()
     local firstY = self.size > 0 and GROUP_HEADING_HEIGHT or 0
     local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
-    local rowCount = self.size + (self.companionVisible and 1 or 0)
+    local companionRows = self.companionVisible and 1 or 0
+    local rowCount = self.size + companionRows
     local paddingX, paddingY = self.FramePadding()
     local rowGap = settings.playerSectionGap / groupWindow:GetScale()
     local columnGap = rowGap / self.widthRatio
@@ -3266,7 +3267,8 @@ function groupLayout:PositionFrames()
             columnX = columnX + columnWidth
             columnWidth, rowY = 0, firstY
         end
-        local row = index <= self.size and groupRows[index] or self.companion
+        local partyIndex = index - companionRows
+        local row = partyIndex == 0 and self.companion or groupRows[partyIndex]
         local scale = row.alertScale
         if row == self.companion then
             local companionScale = playerLayout.panels:Scale("companion")
