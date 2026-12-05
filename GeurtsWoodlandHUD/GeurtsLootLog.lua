@@ -4,6 +4,7 @@ local log = GeurtsWoodlandLootLog
 local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 100, 10, 500, 10
 local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 346, 12, 34, 22, 7
+local MIN_DOCK_WIDTH = 275
 local FOOTER_HEIGHT, FOOTER_GAP = 29, 6
 local LIST_HEIGHT = ROW_HEIGHT * DEFAULT_ROWS
 local HEIGHT = LIST_TOP + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
@@ -160,7 +161,7 @@ function log:StopPulse()
 end
 
 function log:UpdateEffects(now)
-    if self.pulseStarted and not self.style.Pulse(self.face, now - self.pulseStarted, PULSE_BEATS, true) then
+    if self.pulseStarted and not self.style.Pulse(self.face, now - self.pulseStarted, PULSE_BEATS, not self.dock) then
         self.pulseStarted = nil
     end
     if not self:HighlightRecent() and not self.pulseStarted then
@@ -338,9 +339,9 @@ end
 function log:CreateRow(index)
     local style = self.style
     local colors = style.colors
-    local width = WIDTH - 2 * INSET - 17
+    local width = self.width - 2 * INSET - 17
     local control = style.Control(self.face, CT_CONTROL, width, ROW_HEIGHT, INSET, LIST_TOP + (index - 1) * ROW_HEIGHT)
-    style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.counterBackground, colors.counterBackground)
+    local background = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.counterBackground, colors.counterBackground)
     local highlight = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.green, colors.green)
     highlight:SetDrawLevel(1)
     highlight:SetAlpha(0)
@@ -353,31 +354,57 @@ function log:CreateRow(index)
     control:SetHidden(true)
     control:SetMouseEnabled(true)
     control:SetHandler("OnMouseWheel", self.onWheel)
-    local row = {control = control, icon = icon, name = name, amount = amount, highlight = highlight}
+    local row = {control = control, icon = icon, name = name, amount = amount, highlight = highlight, background = background}
     BindTooltip(control, function(owner)
         if row.entry and self.settings.showLootTooltips then ShowEntryTooltip(owner, row.entry, self.settings) end
     end)
     return row
 end
 
+function log:LayoutWidth(width)
+    self.panel:SetWidth(width * (self.dock and 1 or self.style.pulseScale))
+    if width == self.width then return end
+    self.width = width
+    local panel = self.face
+    local anchor = self.style.Anchor
+    panel:SetWidth(width)
+    self.empty:SetWidth(width - 2 * INSET)
+    self.filterButton:SetWidth(math.min(142, width - 2 * INSET - 109 - 61 - 6))
+    anchor(self.clear, TOPLEFT, panel, width - INSET - 61, 8)
+    anchor(self.scrollTrack, TOPLEFT, panel, width - INSET - 6, LIST_TOP + 2)
+    anchor(self.scroll, TOPLEFT, panel, width - INSET - 11, LIST_TOP + 2)
+    local capacityWidth = width - 2 * INSET - 95
+    self.limitTrack:SetWidth(capacityWidth)
+    self.capacity:SetWidth(capacityWidth)
+    local rowWidth = width - 2 * INSET - 17
+    for _, row in ipairs(self.rows) do
+        row.control:SetWidth(rowWidth)
+        row.background:SetWidth(rowWidth)
+        row.highlight:SetWidth(rowWidth)
+        row.name:SetWidth(rowWidth - 72 - (self.settings.showLootIcons and 28 or 5))
+        anchor(row.amount, TOPLEFT, row.control, rowWidth - 72, 0)
+    end
+end
+
 function log:HeightScale()
-    return self.panel:GetScale() * self.style.pulseScale
+    return self.panel:GetScale() * (self.dock and 1 or self.style.pulseScale)
 end
 
 function log:MaximumHeight()
-    return math.max(MIN_HEIGHT, self.parent:GetHeight() / self:HeightScale())
+    local available = self.dockHeight or self.parent:GetHeight()
+    return math.max(MIN_HEIGHT, available / self:HeightScale())
 end
 
 function log:LayoutHeight()
     local requested = tonumber(self.settings.lootLogHeight) or HEIGHT
     if requested ~= requested then requested = HEIGHT end
     local height = math.max(MIN_HEIGHT, math.min(self:MaximumHeight(), requested))
+    self.panel:SetHeight(height * (self.dock and 1 or self.style.pulseScale))
     if height == self.height then return end
     self.height = height
     local listHeight = height - LIST_TOP - FOOTER_GAP - FOOTER_HEIGHT
     self.visibleRows = math.floor(listHeight / ROW_HEIGHT + 1e-6)
 
-    self.panel:SetHeight(height * self.style.pulseScale)
     self.face:SetHeight(height)
     self.empty:SetHeight(listHeight)
     self.scrollTrack:SetHeight(listHeight - 4)
@@ -404,12 +431,17 @@ end
 function log:Anchor()
     local panel, parent = self.panel, self.parent
     local position = self.settings.lootLogPosition
-    local minimap = self.minimap or _G.GeurtsESOBeastMinimapWindow
-    local panels = GeurtsWoodlandPanelLayout
-    if panels.settings then panel:SetScale(panels:Scale("loot")) end
+    local minimap = _G.GeurtsESOBeastMinimapWindow
+    local scale = GeurtsWoodlandPanelLayout:Scale("loot")
+    local dockWidth = self.dockWidth
+    if dockWidth then scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH) end
+    panel:SetScale(scale)
+    self:LayoutWidth(dockWidth and dockWidth / scale or WIDTH)
     self:LayoutHeight()
     panel:ClearAnchors()
-    if position then
+    if self.dock then
+        panel:SetAnchor(TOPLEFT, self.dock, BOTTOMLEFT, 0, self.settings.playerSectionGap)
+    elseif position then
         panel:SetAnchor(TOPLEFT, parent, TOPLEFT, position.x, position.y)
     elseif minimap then
         panel:SetAnchor(TOPRIGHT, minimap, BOTTOMRIGHT, 0, self.settings.playerSectionGap or 12)
@@ -418,9 +450,18 @@ function log:Anchor()
     end
 end
 
+function log:DockTo(minimap, width, height)
+    if self.dock ~= minimap then
+        self.face:SetScale(1)
+        self.panel:SetClampedToScreen(not minimap)
+    end
+    self.dock, self.dockWidth, self.dockHeight = minimap, width, height
+    self:Anchor()
+end
+
 function log:Initialize(parent, settings, style)
     self.settings, self.style, self.rows, self.offset = settings, style, {}, 0
-    self.visibleRows, self.height, self.viewEntries = DEFAULT_ROWS, nil, {}
+    self.width, self.visibleRows, self.height, self.viewEntries = WIDTH, DEFAULT_ROWS, nil, {}
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
     if type(settings.lootLogEntries) ~= "table" then settings.lootLogEntries = {} end
     self.entries = settings.lootLogEntries
@@ -436,10 +477,6 @@ function log:Initialize(parent, settings, style)
     panel:SetAnchor(CENTER, holder, CENTER)
     style.RoundPanel(panel)
     self.updateEffects = function(_, now) self:UpdateEffects(now) end
-    CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastMinimapAvailable", function(minimap)
-        self.minimap = minimap
-        self:Anchor()
-    end)
     holder:SetClampedToScreen(true)
     panel:SetMouseEnabled(true)
     holder:SetHidden(true)
@@ -511,8 +548,8 @@ function log:Initialize(parent, settings, style)
     self.limitLabel:SetDrawLayer(DL_TEXT)
     local sliderX = INSET + 95
     local sliderWidth = WIDTH - sliderX - INSET
-    local limitTrack = style.Backdrop(panel, sliderWidth, 2, 0, 0, colors.border, colors.border)
-    AnchorFooter(limitTrack, sliderX, 8)
+    self.limitTrack = style.Backdrop(panel, sliderWidth, 2, 0, 0, colors.border, colors.border)
+    AnchorFooter(self.limitTrack, sliderX, 8)
     local capacity = CreateSlider(style, panel, sliderWidth, 18, 0, 0, ORIENTATION_HORIZONTAL)
     self.capacity = capacity
     AnchorFooter(capacity, sliderX, 0)

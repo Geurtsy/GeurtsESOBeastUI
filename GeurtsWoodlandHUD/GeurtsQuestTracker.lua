@@ -299,7 +299,9 @@ function tracker:Anchor(position)
     local panel = self.panel
     position = position or self.settings.questTrackerPosition
     panel:ClearAnchors()
-    if position then
+    if self.dock then
+        panel:SetAnchor(TOPLEFT, self.dock, BOTTOMLEFT, 0, self.settings.playerSectionGap)
+    elseif position then
         panel:SetAnchor(TOPLEFT, self.parent, TOPLEFT, position.x, position.y)
     else
         panel:SetAnchor(BOTTOMRIGHT, self.parent, BOTTOMRIGHT, -16, -42)
@@ -557,6 +559,25 @@ local function FooterHeight(markerToggle, viewToggle, hasPages)
         + (hasPages and NAV_HEIGHT or 0) + math.max(0, controls - 1) * FOOTER_GAP
 end
 
+function tracker:DockScale(width)
+    local scale = self.settings.questTrackerScale / 100
+    return width and math.min(scale, width / MIN_WIDTH) or scale
+end
+
+function tracker:MinimumDockHeight(width)
+    local settings = self.settings
+    local footer = FooterHeight(settings.showQuestMarkerFilterButton, settings.showQuestViewButton, true)
+    return (2 * INSET + ReadLayout(settings).rowHeight + footer) * self:DockScale(width)
+end
+
+function tracker:DockTo(anchor, width, height)
+    if self.dock == anchor and self.dockWidth == width and self.dockHeight == height then return end
+    self.dock, self.dockWidth, self.dockHeight = anchor, width, height
+    self.panel:SetClampedToScreen(not anchor)
+    self:Anchor()
+    if self.hasCharacter and self.quests then self:Render(self.quests, self.renderVisible, self.filterWorldMap) end
+end
+
 function tracker:LayoutRow(row, index, layout, location)
     local style, settings = self.style, self.settings
     local width = self.layoutWidth - 2 * INSET
@@ -666,13 +687,15 @@ function tracker:Render(quests, visible, global)
     local pagedFooter = FooterHeight(markerToggle, viewToggle, true)
     local minimumContentHeight = showEmpty and EMPTY_HEIGHT or layout.rowHeight
     self.minimumHeight = 2 * INSET + minimumContentHeight + (questCount > 1 and pagedFooter or simpleFooter)
-    local scale = settings.questTrackerScale / 100
+    local dockWidth = self.dockWidth
+    local scale = self:DockScale(dockWidth)
     panel:SetScale(scale)
     local dimensions = self.resizeDrag or settings.questTrackerDimensions
-    local width = math.max(MIN_WIDTH, math.min(dimensions and dimensions.width or DEFAULT_WIDTH, self.parent:GetWidth() / scale))
+    local width = dockWidth and dockWidth / scale
+        or math.max(MIN_WIDTH, math.min(dimensions and dimensions.width or DEFAULT_WIDTH, self.parent:GetWidth() / scale))
     self:ResizeWidth(width)
 
-    local maximumHeight = self.parent:GetHeight() / scale
+    local maximumHeight = (self.dockHeight or self.parent:GetHeight()) / scale
     local height = dimensions and math.max(self.minimumHeight, math.min(dimensions.height, maximumHeight))
     local availableHeight = (height or maximumHeight) - 2 * INSET
     local pageLimit = settings.questTrackerPageLimit

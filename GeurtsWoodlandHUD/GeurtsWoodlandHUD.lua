@@ -4465,6 +4465,22 @@ local function ResizeWindow(window, layout, baseWidth, scale, width, height)
     end
 end
 
+function playerLayout:LayoutMinimapStack()
+    local minimap = self:IsMode() and _G.GeurtsESOBeastMinimapWindow
+    local width = minimap and minimap:GetWidth()
+    local lootLog = self.lootLog
+    if not width or width <= 0 then
+        lootLog:DockTo()
+        questTracker:DockTo()
+        return
+    end
+
+    local available = root:GetBottom() - minimap:GetBottom() - 2 * settings.playerSectionGap
+    lootLog:DockTo(minimap, width, math.max(0, available - questTracker:MinimumDockHeight(width)))
+    local lootHeight = lootLog.panel:GetHeight() * lootLog.panel:GetScale()
+    questTracker:DockTo(lootLog.panel, width, math.max(0, available - lootHeight))
+end
+
 local function ApplySettings()
     playerLayout.trace.Event("apply-settings", "enabled", settings.enabled, "scale", settings.scale, "opacity", settings.opacity)
     ApplyTheme()
@@ -4497,6 +4513,7 @@ local function ApplySettings()
     playerLayout:PositionPerformanceMonitor()
     matrix.UpdateCompass()
     matrix.UpdateChatFrame()
+    playerLayout:LayoutMinimapStack()
     questTracker:Refresh()
     playerLayout.lootLog:ApplyAppearance(opacity)
     cursorHotkey:Anchor()
@@ -4752,6 +4769,10 @@ function playerLayout:BindPanelPositions()
     panels:EnableResize(performance, "performanceMonitor", AnchorMonitor)
     panels:Bind(monitor, performance)
     panels:AddCorners(monitor)
+
+    local function LayoutMinimapStack() self:LayoutMinimapStack() end
+    CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastMinimapAvailable", LayoutMinimapStack)
+    CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastMinimapLayoutChanged", LayoutMinimapStack)
 end
 
 local function CreateUI()
@@ -4849,7 +4870,7 @@ local function CreateUI()
     }, DEFAULTS)
     playerLayout.lootLog:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
-        RoundPanel = matrix.RoundPanel, Color = SetThemedColor, colors = COLORS,
+        RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     })
     playerLayout:BindPanelPositions()
