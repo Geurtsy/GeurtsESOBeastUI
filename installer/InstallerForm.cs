@@ -89,8 +89,9 @@ internal sealed partial class InstallerForm : Form
         var version = ShowRelease(release);
         SetActivity(path.Text.Length == 0 ? MissingFolder
             : version is null || version < release.Version ? $"v{release.Version} is available."
+            : AddonInstaller.NeedsAddonUpdate(path.Text, release) ? "Use Install / Update to install or repair the ESO Beast add-ons."
             : AddonInstaller.NeedsSettingsLibrary(path.Text) ? "Use Install / Update to set up LibAddonMenu-2.0."
-            : "You have the latest add-on version.");
+            : "Your ESO Beast add-ons are current.");
     }
 
     private async Task InstallAsync()
@@ -110,7 +111,7 @@ internal sealed partial class InstallerForm : Form
             Close();
             return;
         }
-        SetActivity("Checking and installing the add-on.", 40);
+        SetActivity("Checking and installing the ESO Beast add-ons.", 40);
         var result = await new AddonInstaller(github).UpdateAsync(path.Text, release, closing.Token);
         UpdateInstalledLabel();
         SetActivity("Saving update preferences.", 85);
@@ -124,7 +125,7 @@ internal sealed partial class InstallerForm : Form
             throw new InvalidOperationException($"ESOBeast v{result.Installed} is installed. Windows blocked saving the updater settings. {error.Message}", error);
         }
         SetActivity(result.InstallMessage is { } message ? $"{message} Use /reloadui if already in ESO."
-            : $"v{result.Installed} is current. Automatic updates are {(automatic.Checked ? "on" : "off")}.", 100);
+            : $"{result.CurrentMessage} Automatic updates are {(automatic.Checked ? "on" : "off")}.", 100);
         UpdaterSettings.Log(status.Text);
     }
 

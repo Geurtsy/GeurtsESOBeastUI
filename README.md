@@ -6,9 +6,9 @@ An Elder Scrolls Online HUD with player and party frames, companion health, weap
 
 1. Download [**GeurtsESOBeastUISetup.exe**](https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest/download/GeurtsESOBeastUISetup.exe).
 2. Run it and click **Install / Update**. The installer finds the AddOns folder in your active ESO profile, including Documents redirected to OneDrive. If it finds no profile, open ESO once or select the folder with **Browse**.
-3. Enable **! Geurts ESO Beast UI** in ESO's Add-Ons menu. Use **/reloadui** if you installed or updated while already in game.
+3. Enable **! Geurts ESO Beast UI**, **! Geurts ESOBeast Minimap**, and **! Geurts Build Snapshot** in ESO's Add-Ons menu. Use **/reloadui** if you installed or updated while already in game.
 
-**Check for updates** shows the latest release and notes from GitHub. **Install / Update** verifies the add-on package and sets up [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) for the in-game settings. It downloads the verified library from ESOUI and installs it in its own folder when needed. A complete r43 or newer installation is kept in place. The Windows installer includes the .NET runtime.
+**Check for updates** shows the latest release and notes from GitHub. **Install / Update** verifies and installs the HUD, Minimap, and Build Snapshot, including any missing companion add-ons on existing installs. It also sets up [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) for the in-game settings. It downloads the verified library from ESOUI and installs it in its own folder when needed. A complete r43 or newer installation is kept in place. The Windows installer includes the .NET runtime.
 
 Enable **Update installer and add-on automatically** to check for a new installer at Windows sign-in and for both updates when ESO opens. The updater verifies the installer download and switches its installed copy before updating the add-on. If Windows locks the add-on files, the updater retries when ESO closes. With automatic updates off, you can update both through **Install / Update**. Run installer 1.0.5 or later once to upgrade from an older updater. Updating the add-on preserves ESO's SavedVariables.
 
@@ -22,7 +22,7 @@ The watcher uses existing GitHub Git credentials or a user environment variable 
 
 Download the versioned ZIP from the same release and extract **GeurtsWoodlandHUD** into **Documents/Elder Scrolls Online/live/AddOns**. Keep that folder name. Install [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) to open the settings with **/esobeast**. Bandits UI integration is optional.
 
-The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBuildSnapshot** ZIPs. Extract each add-on folder you want into **AddOns**. The HUD and minimap use the published defaults on new profiles and keep existing saved preferences. The HUD's **Reset ESO Beast UI settings** button restores the published HUD defaults.
+The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBuildSnapshot** ZIPs. Extract each add-on folder you want into **AddOns**. The minimap uses Quest Map's **LibQuestData** for available quest-giver pins. Install Quest Map and its dependencies to use those pins. The HUD and minimap use the published defaults on new profiles and keep existing saved preferences. The HUD's **Reset ESO Beast UI settings** button restores the published HUD defaults.
 
 ## QuickSlots
 
@@ -36,6 +36,6 @@ Drag **Move** on the left side of the QuickSlot frame to reposition the whole ba
 
 ## Publishing an update
 
-Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow publishes all three add-on ZIPs, the Windows x64 HUD installer, and installer version metadata.
+Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow verifies all three add-on ZIPs with the Windows installer before publishing them with the installer and its version metadata.
 
 To build locally on Windows with the .NET 10 SDK, run **./scripts/Build-Release.ps1**. The release files appear in **artifacts**.

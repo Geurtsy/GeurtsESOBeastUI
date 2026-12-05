@@ -84,7 +84,7 @@ internal static class EsoWatcher
                     var result = await installer.UpdateAsync(addOnsPath, release, CancellationToken.None);
                     UpdaterSettings.Log(result.InstallMessage is { } message
                         ? $"Automatic ESO update. {message} Reload ESO's UI if already in game."
-                        : $"Add-on v{result.Installed} and its settings library are current.");
+                        : result.CurrentMessage);
                     break;
                 }
                 catch (AddonAccessException error) when (running.Count != 0)

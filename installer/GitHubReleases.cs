@@ -47,13 +47,36 @@ internal sealed class GitHubReleases : IDisposable
 
         var fileName = $"GeurtsESOBeastUI-{version}.zip";
         var assets = data.Assets ?? [];
-        var package = ReadAsset(assets, version, fileName, MaxDownloadBytes);
+        var packages = new List<AddonPackage>
+        {
+            new(AddonInstaller.Folder, version, ReadAsset(assets, version, fileName, MaxDownloadBytes)),
+        };
+        foreach (var folder in new[] { AddonInstaller.Minimap, AddonInstaller.BuildSnapshot })
+        {
+            var package = ReadCompanion(assets, version, folder);
+            if (package is not null) packages.Add(package);
+        }
         var title = string.IsNullOrWhiteSpace(data.Title) ? $"Geurts ESO Beast UI {version}" : data.Title;
-        return new Release(version, title, data.Notes ?? "", package, assets);
+        return new Release(version, title, data.Notes ?? "", packages, assets);
     }
 
-    internal Task<byte[]> DownloadAsync(Release release, CancellationToken cancellationToken) =>
-        DownloadVerifiedAsync(release.Package.Url, release.Package.Digest, release.Package.Size, cancellationToken);
+    private static AddonPackage? ReadCompanion(ReleaseAsset[] assets, Version release, string folder)
+    {
+        var prefix = folder + "-";
+        var matches = assets.Where(asset => asset.Name?.StartsWith(prefix, StringComparison.Ordinal) == true &&
+            asset.Name.EndsWith(".zip", StringComparison.Ordinal)).ToArray();
+        // Older releases published only the HUD.
+        if (matches.Length == 0) return null;
+        if (matches is not [{ Name: string name }] ||
+            !Version.TryParse(name[prefix.Length..^4], out var version) ||
+            version.Build < 0 || version.Revision != -1 || name != $"{prefix}{version}.zip")
+            throw new InvalidDataException($"GitHub release v{release} has invalid package metadata for {folder}.");
+
+        return new AddonPackage(folder, version, ReadAsset(assets, release, name, MaxDownloadBytes));
+    }
+
+    internal Task<byte[]> DownloadAsync(VerifiedAsset asset, CancellationToken cancellationToken) =>
+        DownloadVerifiedAsync(asset.Url, asset.Digest, asset.Size, cancellationToken);
 
     internal async Task<InstallerRelease?> GetInstallerUpdateAsync(
         Release release, Version installedVersion, CancellationToken cancellationToken)
@@ -151,4 +174,5 @@ internal sealed class GitHubReleases : IDisposable
 
 internal sealed record VerifiedAsset(Uri Url, int Size, byte[] Digest);
 internal sealed record InstallerRelease(Version Version, VerifiedAsset Executable);
-internal sealed record Release(Version Version, string Title, string Notes, VerifiedAsset Package, GitHubReleases.ReleaseAsset[] Assets);
+internal sealed record AddonPackage(string Folder, Version Version, VerifiedAsset Asset);
+internal sealed record Release(Version Version, string Title, string Notes, IReadOnlyList<AddonPackage> Packages, GitHubReleases.ReleaseAsset[] Assets);

@@ -73,8 +73,15 @@ dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSi
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed with exit code $LASTEXITCODE." }
 
 $installer = Join-Path $publish 'GeurtsESOBeastUISetup.exe'
-$verification = Start-Process -FilePath $installer -ArgumentList '--verify-package', "`"$archive`"", $version -WindowStyle Hidden -Wait -PassThru
-if ($verification.ExitCode -ne 0) { throw "The installer rejected the packaged add-on (exit code $($verification.ExitCode))." }
+$packages = @(
+    @{ Path = $archive; Version = $version; Folder = 'GeurtsWoodlandHUD' },
+    @{ Path = $minimapArchive; Version = $minimapVersion; Folder = 'GeurtsESOBeastMinimap' },
+    @{ Path = $snapshotArchive; Version = $snapshotVersion; Folder = 'GeurtsBuildSnapshot' }
+)
+foreach ($package in $packages) {
+    $verification = Start-Process -FilePath $installer -ArgumentList '--verify-package', ('"{0}"' -f $package.Path), $package.Version, $package.Folder -WindowStyle Hidden -Wait -PassThru
+    if ($verification.ExitCode -ne 0) { throw "The installer rejected the $($package.Folder) package (exit code $($verification.ExitCode))." }
+}
 
 Copy-Item -LiteralPath $installer -Destination $artifacts -Force
 $installerVersion = (Get-Item -LiteralPath $installer).VersionInfo.FileVersion

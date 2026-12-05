@@ -5,6 +5,8 @@ namespace GeurtsESOBeastUI;
 internal sealed class AddonInstaller(GitHubReleases releases)
 {
     internal const string Folder = "GeurtsWoodlandHUD";
+    internal const string Minimap = "GeurtsESOBeastMinimap";
+    internal const string BuildSnapshot = "GeurtsBuildSnapshot";
     internal const string SettingsLibrary = "LibAddonMenu-2.0";
     private const string Manifest = Folder + ".addon";
     private const int LibraryVersion = 43;
@@ -22,6 +24,19 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt",
         "MatrixPanel.dds", "README.txt",
     ];
+    private static readonly string[] MinimapFiles =
+    [
+        Minimap + ".addon", Minimap + ".lua", "MinimapFrame.lua", "QuestMarkers.lua", "QuestOffers.lua",
+        "QuestWorldGuide.lua", "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt", "MapCornerCutouts.dds",
+        "MatrixPanel.dds", "POIFrame.dds", "PlayerChevron.dds", "QuestAvailable.dds", "QuestAvailableBlue.dds",
+        "QuestDiamond.dds", "QuestDoorGreen.dds", "QuestDoorRed.dds", "QuestDoorYellow.dds", "QuestReticleGreen.dds",
+        "QuestReticleRed.dds", "QuestReticleYellow.dds", "QuestWorldGreen.dds", "QuestWorldRed.dds",
+        "QuestWorldYellow.dds", "WaypointDiamond.dds", "WaypointSquare.dds",
+    ];
+    private static readonly string[] SnapshotFiles =
+    [
+        BuildSnapshot + ".addon", BuildSnapshot + ".lua", "GeurtsSettingsMenu.lua",
+    ];
     private static readonly string[] LibraryFiles =
     [
         SettingsLibrary + ".addon", "LibAddonMenu-2.0.lua", "LICENSE", "exampleoptions.lua",
@@ -37,6 +52,18 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     internal static bool NeedsSettingsLibrary(string addOnsPath) =>
         ReadLibraryVersion(Path.Combine(addOnsPath, SettingsLibrary)) < LibraryVersion;
 
+    internal static bool NeedsAddonUpdate(string addOnsPath, Release release) =>
+        release.Packages.Any(package => NeedsAddonUpdate(addOnsPath, package));
+
+    private static bool NeedsAddonUpdate(string addOnsPath, AddonPackage package)
+    {
+        var directory = Path.Combine(addOnsPath, package.Folder);
+        var manifest = Path.Combine(directory, package.Folder + ".addon");
+        var installed = ReadVersion(manifest);
+        return installed is null || installed < package.Version || installed == package.Version &&
+            (!HasManifestFiles(directory, manifest) || GetRequiredFiles(package.Folder).Any(file => !File.Exists(Path.Combine(directory, file))));
+    }
+
     internal async Task<UpdateResult> UpdateAsync(
         string addOnsPath, Release? release, CancellationToken cancellationToken)
     {
@@ -49,22 +76,32 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         {
             Directory.CreateDirectory(parent);
             await using var updateLock = await AcquireLockAsync(parent, cancellationToken);
-            await RetryFileAccessAsync(() => RecoverPackage(parent, Folder), cancellationToken);
-            var installed = GetInstalledVersion(parent);
-            if (installed is not null && installed >= release.Version)
+            var installedAddons = new List<string>();
+            if (await EnsureSettingsLibraryAsync(parent, cancellationToken))
+                installedAddons.Add(SettingsLibrary);
+
+            foreach (var package in release.Packages)
             {
-                var dependenciesInstalled = await EnsureSettingsLibraryAsync(parent, cancellationToken);
-                return new UpdateResult(release, installed, false, dependenciesInstalled);
+                await RetryFileAccessAsync(() => RecoverPackage(parent, package.Folder), cancellationToken);
+                if (!NeedsAddonUpdate(parent, package)) continue;
+
+                var data = await releases.DownloadAsync(package.Asset, cancellationToken);
+                await ReplacePackageAsync(parent, package.Folder, stage =>
+                {
+                    ExtractAddon(data, stage, package.Folder, package.Version);
+                    return Task.CompletedTask;
+                }, cancellationToken);
+                var name = package.Folder switch
+                {
+                    Folder => "ESO Beast UI",
+                    Minimap => "Minimap",
+                    BuildSnapshot => "Build Snapshot",
+                    _ => package.Folder,
+                };
+                installedAddons.Add($"{name} v{package.Version}");
             }
 
-            var data = await releases.DownloadAsync(release, cancellationToken);
-            var installedLibrary = false;
-            await ReplacePackageAsync(parent, Folder, async stage =>
-            {
-                ExtractAddon(data, stage, release.Version);
-                installedLibrary = await EnsureSettingsLibraryAsync(parent, cancellationToken);
-            }, cancellationToken);
-            return new UpdateResult(release, release.Version, true, installedLibrary);
+            return new UpdateResult(GetInstalledVersion(parent) ?? release.Version, installedAddons);
         }
         catch (Exception error) when (IsFileAccessError(error))
         {
@@ -72,13 +109,13 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         }
     }
 
-    internal static void VerifyPackage(string archive, Version version)
+    internal static void VerifyPackage(string archive, Version version, string folder = Folder)
     {
         var data = File.ReadAllBytes(archive);
         var stage = Directory.CreateTempSubdirectory("GeurtsESOBeastUI-");
         try
         {
-            ExtractAddon(data, stage.FullName, version);
+            ExtractAddon(data, stage.FullName, folder, version);
         }
         finally
         {
@@ -86,14 +123,22 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         }
     }
 
-    private static void ExtractAddon(byte[] data, string stage, Version version)
+    private static string[] GetRequiredFiles(string folder) => folder switch
     {
-        ExtractFiles(data, stage, Folder, RequiredFiles, AdditionalFiles);
-        var manifest = Path.Combine(stage, Manifest);
+        Folder => RequiredFiles,
+        Minimap => MinimapFiles,
+        BuildSnapshot => SnapshotFiles,
+        _ => throw new InvalidDataException($"Unknown add-on package: {folder}"),
+    };
+
+    private static void ExtractAddon(byte[] data, string stage, string folder, Version version)
+    {
+        ExtractFiles(data, stage, folder, GetRequiredFiles(folder), folder == Folder ? AdditionalFiles : null);
+        var manifest = Path.Combine(stage, folder + ".addon");
         if (ReadVersion(manifest) != version)
-            throw new InvalidDataException($"The version in the packaged manifest does not match v{version}.");
+            throw new InvalidDataException($"The {folder} manifest does not match v{version}.");
         if (!HasManifestFiles(stage, manifest))
-            throw new InvalidDataException("The package is missing files listed in its add-on manifest.");
+            throw new InvalidDataException($"The {folder} package is missing files listed in its manifest.");
     }
 
     private async Task<bool> EnsureSettingsLibraryAsync(string parent, CancellationToken cancellationToken)
@@ -356,13 +401,11 @@ internal sealed class AddonInstaller(GitHubReleases releases)
 internal sealed class AddonAccessException(string folder, Exception inner) : IOException(
     $"Windows blocked access to {folder}. Close ESO or another app using the folder, or choose a writable AddOns folder. {inner.Message}", inner);
 
-internal sealed record UpdateResult(Release Release, Version Installed, bool Changed, bool DependencyInstalled)
+internal sealed record UpdateResult(Version Installed, IReadOnlyList<string> InstalledAddons)
 {
-    internal string? InstallMessage => (Changed, DependencyInstalled) switch
-    {
-        (true, true) => $"Installed v{Installed} and LibAddonMenu-2.0.",
-        (true, false) => $"Installed v{Installed}.",
-        (false, true) => "Installed LibAddonMenu-2.0.",
-        _ => null,
-    };
+    internal string? InstallMessage => InstalledAddons.Count == 0
+        ? null
+        : $"Installed {string.Join(", ", InstalledAddons)}.";
+
+    internal string CurrentMessage => $"ESO Beast add-ons are current (HUD v{Installed}).";
 }

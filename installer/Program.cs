@@ -12,8 +12,9 @@ internal static class Program
 
             switch (args[0])
             {
-                case "--verify-package" when args.Length == 3:
-                    AddonInstaller.VerifyPackage(args[1], Version.Parse(args[2]));
+                case "--verify-package" when args.Length is 3 or 4:
+                    AddonInstaller.VerifyPackage(args[1], Version.Parse(args[2]),
+                        args.Length == 4 ? args[3] : AddonInstaller.Folder);
                     return 0;
                 case "--watch" when args.Length == 1:
                     EsoWatcher.Run();
@@ -70,7 +71,10 @@ internal static class Program
         if (args[0] == "--check")
         {
             var installed = AddonInstaller.GetInstalledVersion(path)?.ToString() ?? "not installed";
-            UpdaterSettings.Log($"{release.Title}. GitHub v{release.Version}. Local {installed}.");
+            var status = AddonInstaller.NeedsAddonUpdate(path, release) ? "Add-on updates or repairs are available."
+                : AddonInstaller.NeedsSettingsLibrary(path) ? "LibAddonMenu-2.0 needs to be installed."
+                : "ESO Beast add-ons are current.";
+            UpdaterSettings.Log($"{release.Title}. GitHub v{release.Version}. Local HUD {installed}. {status}");
         }
         else
         {
@@ -82,7 +86,7 @@ internal static class Program
                 return next.ExitCode;
             }
             var result = await new AddonInstaller(github).UpdateAsync(path, release, CancellationToken.None);
-            UpdaterSettings.Log(result.InstallMessage ?? $"Add-on v{result.Installed} and its settings library are current.");
+            UpdaterSettings.Log(result.InstallMessage ?? result.CurrentMessage);
         }
         return 0;
     }
