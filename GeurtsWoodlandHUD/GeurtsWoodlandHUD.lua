@@ -1332,7 +1332,7 @@ function matrix.SetCompassChromeHidden(hidden)
     end
 end
 
-function matrix.UpdateCompass()
+function matrix.UpdateCompass(refreshLayout)
     local compass = matrix.compass
     local native = ZO_Compass
     local active = ticking and settings.replaceDefaultCompass and activePalette == THEMES.matrix
@@ -1346,6 +1346,8 @@ function matrix.UpdateCompass()
         matrix.SetCompassChromeHidden(active)
         matrix.AnchorCompass()
         AnchorIndicators()
+    elseif active and refreshLayout then
+        matrix.AnchorCompass()
     end
     if not active then return end
 
@@ -1374,14 +1376,20 @@ function matrix.UpdateCompass()
         local x = delta * pixelsPerDegree
         local inside = math.abs(delta) <= compass.halfSpan
         local cardinal = number % 90 == 0
-        local major = number % 15 == 0
-        tick.mark:SetHidden(not inside or math.abs(x) < 7)
-        if inside then
-            tick.mark:SetDimensions(cardinal and 2 or 1, major and 7 or 4)
+        local showMark = inside and math.abs(x) >= 7
+        if showMark then
+            local markWidth, markHeight = cardinal and 2 or 1, number % 15 == 0 and 7 or 4
+            if tick.markWidth ~= markWidth or tick.markHeight ~= markHeight then
+                tick.mark:SetDimensions(markWidth, markHeight)
+                tick.markWidth, tick.markHeight = markWidth, markHeight
+            end
             AnchorControl(tick.mark, TOP, compass.panel, x, 7)
         end
+        if showMark ~= tick.showMark then
+            tick.mark:SetHidden(not showMark)
+            tick.showMark = showMark
+        end
         local showLabel = inside and math.abs(x) >= headingClearance and (cardinal or number % 30 == 0)
-        tick.label:SetHidden(not showLabel)
         if showLabel then
             AnchorControl(tick.label, BOTTOM, compass.panel, x, -5)
             if tick.number ~= number then
@@ -1389,6 +1397,10 @@ function matrix.UpdateCompass()
                 tick.label:SetText(text)
                 tick.number = number
             end
+        end
+        if showLabel ~= tick.showLabel then
+            tick.label:SetHidden(not showLabel)
+            tick.showLabel = showLabel
         end
     end
 end
@@ -3821,7 +3833,7 @@ local function ApplySettings()
     cursorHotkey.control:SetAlpha(opacity)
     matrix.PositionIndicators()
     AnchorIndicators()
-    matrix.UpdateCompass()
+    matrix.UpdateCompass(true)
     matrix.UpdateChatFrame()
     questTracker:Refresh()
     cursorHotkey:Anchor()
@@ -4068,7 +4080,7 @@ local function CreateUI()
         Backdrop = Backdrop, Button = CreateHudButton, RoundPanel = matrix.RoundPanel, colors = COLORS,
     }, DEFAULTS)
     playerLayout:BindPanelPositions()
-    root:SetHandler("OnUpdate", matrix.UpdateCompass)
+    root:SetHandler("OnUpdate", function() matrix.UpdateCompass() end)
     skillMotion.CreateFloatLane()
     local fragment = ZO_HUDFadeSceneFragment:New(root)
     fragment:RegisterCallback("StateChange", function(_, newState)
@@ -4087,6 +4099,16 @@ local function SetOption(key, value)
     UpdateGroupPreview()
     UpdateSkillPreview()
     UpdatePlayerAlertPreview()
+end
+
+function playerLayout:ResetSettings()
+    for key, value in pairs(DEFAULTS) do
+        settings[key] = self.CopyDefault(value)
+    end
+    settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
+    settings.interactionPosition, settings.cursorKeyPosition, settings.compassPosition = nil, nil, nil
+    questTracker:Anchor()
+    SetOption("enabled", DEFAULTS.enabled)
 end
 
 function playerLayout:OpenSettings()
@@ -4504,15 +4526,7 @@ local function RegisterSettings()
             {
                 type = "button", name = "Reset ESO Beast UI settings", isDangerous = true,
                 warning = "Restore the default ESO Beast UI settings and positions?",
-                func = function()
-                    for key, value in pairs(DEFAULTS) do
-                        settings[key] = playerLayout.CopyDefault(value)
-                    end
-                    settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
-                    settings.interactionPosition, settings.cursorKeyPosition = nil, nil
-                    questTracker:Anchor()
-                    SetOption("enabled", DEFAULTS.enabled)
-                end,
+                func = function() playerLayout:ResetSettings() end,
             },
         } },
     }
