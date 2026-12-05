@@ -160,15 +160,19 @@ function drag:Attach(bar, slots, onStart)
     preview:SetMouseEnabled(false)
     preview:SetHidden(true)
     local function PositionPreview()
+        local left, top, right, bottom = GuiRoot:GetScreenRect()
+        if right <= left or bottom <= top then return end
         local x, y = GetUIMousePosition()
+        x = (x - left) * GuiRoot:GetWidth() / (right - left)
+        y = (y - top) * GuiRoot:GetHeight() / (bottom - top)
         preview:ClearAnchors()
         preview:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, x + 12, y + 12)
     end
-    preview:SetHandler("OnUpdate", PositionPreview)
 
     local source, assignment
     local function CancelDrag()
         source, assignment = nil, nil
+        preview:SetHandler("OnUpdate", nil)
         preview:SetHidden(true)
     end
     local destinations = {}
@@ -185,6 +189,7 @@ function drag:Attach(bar, slots, onStart)
             onStart()
             preview:SetTexture(GetSlotTexture(source, CATEGORY))
             PositionPreview()
+            preview:SetHandler("OnUpdate", PositionPreview)
             preview:SetHidden(false)
         end)
     end

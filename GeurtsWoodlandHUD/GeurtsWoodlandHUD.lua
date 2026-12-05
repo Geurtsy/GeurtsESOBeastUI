@@ -2475,44 +2475,70 @@ local function RefreshQuickslotBindings()
             slot.key:SetText(binding)
         end
     end
-    quickslots.active.key:SetText(ReadQuickslotBinding("ACTION_BUTTON_9") or "")
+    local activeKey = ReadQuickslotBinding("ACTION_BUTTON_9") or ""
+    if quickslots.active.key:GetText() ~= activeKey then quickslots.active.key:SetText(activeKey) end
 end
 
-local function UpdateQuickslot(slot, index, selected)
-    local used = index and index > 0 and IsSlotUsed(index, QUICKSLOT_CATEGORY)
-    local showKey = settings.showQuickslotHotkeys and slot.key:GetText() ~= ""
-    slot.key:SetHidden(not showKey)
-    if slot.keyBackground then slot.keyBackground:SetHidden(not showKey) end
-    slot.icon:SetHidden(not used)
+local function UpdateQuickslot(slot, index, selected, source)
+    local used
+    if source then
+        used = source.quickslotIndex ~= nil
+    else
+        used = index ~= nil and index > 0 and IsSlotUsed(index, QUICKSLOT_CATEGORY)
+    end
+    local showKey = settings.showQuickslotHotkeys and slot.key:GetText() ~= "" or false
+    if slot.quickslotKeyVisible ~= showKey then
+        slot.quickslotKeyVisible = showKey
+        slot.key:SetHidden(not showKey)
+        if slot.keyBackground then slot.keyBackground:SetHidden(not showKey) end
+    end
+    if slot.quickslotUsed ~= used then
+        slot.quickslotUsed = used
+        slot.icon:SetHidden(not used)
+    end
     local border = selected and COLORS.gold or COLORS.border
-    themedBackdrops[slot.backdrop].edge = border
-    slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
-    slot.bevel:SetAlpha(selected and 1 or 0.8)
-    if not used then
-        slot.quickslotIndex, slot.itemCount, slot.cooldownRemaining, slot.selected = nil, nil, nil, nil
-        slot.frame.tooltip = "Empty quickslot. Click to assign."
-        slot.text:SetText("+")
-        return
+    local backdrop = themedBackdrops[slot.backdrop]
+    if backdrop.edge ~= border then
+        backdrop.edge = border
+        slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
+        slot.bevel:SetAlpha(selected and 1 or 0.8)
     end
 
-    SetIconTexture(slot, GetSlotTexture(index, QUICKSLOT_CATEGORY))
-    slot.quickslotIndex, slot.selected = index, selected
-    slot.itemCount = GetSlotItemCount(index, QUICKSLOT_CATEGORY)
-    slot.cooldownRemaining = ReadSlotCooldown(index, QUICKSLOT_CATEGORY)
-    slot.frame.tooltip = GetSlotName(index, QUICKSLOT_CATEGORY)
-    local status = ""
-    if settings.showQuickslotCooldowns and slot.cooldownRemaining > 0 then
-        status = math.ceil(slot.cooldownRemaining / 1000) .. "s"
-    elseif settings.showQuickslotCount and slot.itemCount and slot.itemCount > 0 then
-        status = NumberText(slot.itemCount)
+    local status = "+"
+    if used then
+        slot.quickslotIndex, slot.selected = index, selected
+        if source then
+            SetIconTexture(slot, source.iconTexture)
+            slot.itemCount, slot.cooldownRemaining = source.itemCount, source.cooldownRemaining
+            slot.frame.tooltip = source.frame.tooltip
+            status = source.quickslotStatus
+        else
+            SetIconTexture(slot, GetSlotTexture(index, QUICKSLOT_CATEGORY))
+            slot.itemCount = GetSlotItemCount(index, QUICKSLOT_CATEGORY)
+            slot.cooldownRemaining = ReadSlotCooldown(index, QUICKSLOT_CATEGORY)
+            slot.frame.tooltip = GetSlotName(index, QUICKSLOT_CATEGORY)
+            status = ""
+            if settings.showQuickslotCooldowns and slot.cooldownRemaining > 0 then
+                status = math.ceil(slot.cooldownRemaining / 1000) .. "s"
+            elseif settings.showQuickslotCount and slot.itemCount and slot.itemCount > 0 then
+                status = NumberText(slot.itemCount)
+            end
+        end
+    else
+        slot.quickslotIndex, slot.itemCount, slot.cooldownRemaining, slot.selected = nil, nil, nil, nil
+        slot.frame.tooltip = "Empty quickslot. Click to assign."
     end
-    slot.text:SetText(status)
+    if slot.quickslotStatus ~= status then
+        slot.quickslotStatus = status
+        slot.text:SetText(status)
+    end
 end
 
 local function UpdateQuickslots(refreshBindings)
-    if refreshBindings then
-        RefreshQuickslotBindings()
-        local wheel, active = settings.showQuickslotWheel, settings.showActiveQuickslot
+    if refreshBindings then RefreshQuickslotBindings() end
+    local wheel, active = settings.showQuickslotWheel, settings.showActiveQuickslot
+    if quickslots.wheelVisible ~= wheel or quickslots.activeVisible ~= active then
+        quickslots.wheelVisible, quickslots.activeVisible = wheel, active
         local activeX = wheel and quickslots.wheelWidth + QUICK_GAP or 0
         local width = active and activeX + quickslots.height or quickslots.wheelWidth
         SetLayoutWidth(quickslots.control, width)
@@ -2521,12 +2547,15 @@ local function UpdateQuickslots(refreshBindings)
         for _, slot in ipairs(quickslots.slots) do slot.cell:SetHidden(not wheel) end
     end
     local current = GetCurrentQuickslot()
-    if settings.showQuickslotWheel then
+    local selectedSlot
+    if wheel then
         for _, slot in ipairs(quickslots.slots) do
-            UpdateQuickslot(slot, slot.wheelSlot, slot.wheelSlot == current)
+            local selected = slot.wheelSlot == current
+            UpdateQuickslot(slot, slot.wheelSlot, selected)
+            if selected then selectedSlot = slot end
         end
     end
-    if settings.showActiveQuickslot then UpdateQuickslot(quickslots.active, current, true) end
+    if active then UpdateQuickslot(quickslots.active, current, true, selectedSlot) end
 end
 
 local function ReadPower(unit, power)
