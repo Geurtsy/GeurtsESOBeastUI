@@ -195,7 +195,7 @@ local DEFAULTS = {
     buffTooltips = true, skillTooltips = true, quickslotTooltips = true, showBuffAbilityIds = false,
     attributeMax = false, attributePercent = false, groupMax = false, groupPercent = true,
     healthSectionWidth = 100,
-    showPerformanceMonitor = true,
+    showPerformanceMonitor = true, performanceMonitorExpanded = false,
     showIndicators = true, showUpkeepFood = true, showUpkeepGear = true, showUpkeepBackpack = true, showUpkeepBank = true,
     showFoodCountdown = true, foodExpiryWarningMinutes = 0, warnMissingFood = true, upkeepFoodTimerFormat = "clock",
     repairWarningPercent = 20, upkeepGearFormat = "theme",
@@ -1717,11 +1717,14 @@ function indicatorLayout.OpenInventory(filter)
 end
 
 function playerLayout:CreatePerformanceMonitor()
-    local width, height = 216, 30
+    local width, height, detailHeight = 248, 30, 84
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     panel:SetClampedToScreen(true)
     panel:SetHidden(true)
-    matrix.RoundPanel(Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border))
+    local background = Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
+    background:ClearAnchors()
+    background:SetAnchorFill(panel)
+    matrix.RoundPanel(background)
 
     local fpsTitle = Label(panel, 30, height, 14, 0, 13, COLORS.gold, nil, true, true)
     local pingTitle = Label(panel, 36, height, 102, 0, 13, COLORS.gold, nil, true, true)
@@ -1731,11 +1734,108 @@ function playerLayout:CreatePerformanceMonitor()
     divider:SetDimensions(1, 14)
     AnchorControl(divider, TOPLEFT, panel, 91, 8)
 
-    self.performanceMonitor = {
+    local details = Control(panel, CT_CONTROL, width, detailHeight, 0, height)
+    local monitor = {
         control = panel,
         fps = Label(panel, 42, height, 42, 0, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
         ping = Label(panel, 68, height, 134, 0, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+        details = details, collapsedHeight = height, expandedHeight = height + detailHeight,
+        history = {}, bars = {}, graphHeight = 38, maxFrameMs = 50,
     }
+    self.performanceMonitor = monitor
+
+    local toggle, toggleLabel = CreateHudButton(panel, 22, 18, width - 34, 6, function()
+        settings.performanceMonitorExpanded = not settings.performanceMonitorExpanded
+        self:ApplyPerformanceMonitorExpansion()
+        self.panels:Arrange()
+    end, {rounded = true, text = COLORS.gold})
+    monitor.toggleLabel = toggleLabel
+    toggle:SetHandler("OnMouseEnter", function(control)
+        local hint = settings.performanceMonitorExpanded and "Hide performance history" or "Show 30-second performance history"
+        ZO_Tooltips_ShowTextTooltip(control, BOTTOM, hint)
+    end)
+    toggle:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
+    toggle:SetHandler("OnEffectivelyHidden", ZO_Tooltips_HideTextTooltip)
+
+    local rule = matrix.Solid(details, DL_BACKGROUND, 0.17, 0.36, 0.24, 1)
+    rule:SetDimensions(width - 28, 1)
+    AnchorControl(rule, TOPLEFT, details, 14, 0)
+    matrix.Caption(Label(details, 142, 16, 14, 4, 12, COLORS.gold, nil, true, true), "Frame time")
+    Label(details, 42, 16, width - 56, 4, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true):SetText("30 s")
+
+    local bucketCount, barStep = 60, 3 -- One column per half-second over 30 seconds.
+    local graphWidth = bucketCount * barStep
+    local graph = Backdrop(details, graphWidth, monitor.graphHeight, 14, 24, COLORS.counterBackground, COLORS.border)
+    local guideY = monitor.graphHeight * (1 - (1000 / 60) / monitor.maxFrameMs)
+    local guide = matrix.Solid(graph, DL_BACKGROUND, 0.28, 0.48, 0.35, 0.65)
+    guide:SetDimensions(graphWidth, 1)
+    AnchorControl(guide, TOPLEFT, graph, 0, guideY)
+    Label(details, 40, 13, 200, 18, 10, COLORS.muted, nil, false, true):SetText("50+ ms")
+    Label(details, 40, 13, 200, 18 + guideY, 10, COLORS.muted, nil, false, true):SetText("16.7")
+    for index = 1, bucketCount do
+        local bar = matrix.Solid(graph, DL_CONTROLS, 0, 0, 0, 0)
+        bar:SetWidth(barStep - 1)
+        bar:SetAnchor(BOTTOMLEFT, graph, BOTTOMLEFT, (index - 1) * barStep, 0)
+        bar:SetHidden(true)
+        monitor.bars[index] = bar
+        monitor.history[index] = {frameMs = 0, ping = 0}
+    end
+    matrix.Caption(Label(details, 110, 16, 14, 65, 12, COLORS.gold, nil, true, true), "Peak ping")
+    monitor.peakPing = Label(details, 78, 16, width - 92, 65, 13, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    self:ApplyPerformanceMonitorExpansion()
+
+    panel:SetHandler("OnUpdate", function(_, now) self:SamplePerformanceFrame(now) end)
+    panel:SetHandler("OnEffectivelyHidden", function() monitor.hasPreviousFrame = false end)
+end
+
+function playerLayout:GetPerformanceSample(bucket)
+    local history = self.performanceMonitor.history
+    local sample = history[bucket % #history + 1]
+    if sample.bucket ~= bucket then
+        sample.bucket, sample.frameMs, sample.ping = bucket, 0, 0
+    end
+    return sample
+end
+
+function playerLayout:DrawPerformanceHistory(bucket)
+    local monitor = self.performanceMonitor
+    local history, peak = monitor.history, 0
+    for index, bar in ipairs(monitor.bars) do
+        local columnBucket = bucket - #history + index
+        local sample = history[columnBucket % #history + 1]
+        local frameMs = sample.bucket == columnBucket and sample.frameMs or 0
+        bar:SetHidden(frameMs <= 0)
+        if frameMs > 0 then
+            bar:SetHeight(math.max(1, math.min(frameMs / monitor.maxFrameMs, 1) * monitor.graphHeight))
+            local color = frameMs >= monitor.maxFrameMs and COLORS.red or frameMs >= 1000 / 30 and COLORS.yellow or COLORS.green
+            bar:SetCenterColor(unpack(ThemeColor(color)))
+        end
+        if sample.bucket == columnBucket then peak = math.max(peak, sample.ping) end
+    end
+    monitor.peakPing:SetText(peak > 0 and string.format("%.0f ms", peak) or "--")
+    monitor.lastDrawnBucket = bucket
+end
+
+function playerLayout:SamplePerformanceFrame(now)
+    local monitor = self.performanceMonitor
+    local bucket = math.floor(now * 2)
+    if monitor.hasPreviousFrame then
+        local sample = self:GetPerformanceSample(bucket)
+        sample.frameMs = math.max(sample.frameMs, GetFrameDeltaTimeSeconds() * 1000)
+    end
+    monitor.hasPreviousFrame = true
+    if not monitor.details:IsHidden() and monitor.lastDrawnBucket ~= bucket then
+        self:DrawPerformanceHistory(bucket)
+    end
+end
+
+function playerLayout:ApplyPerformanceMonitorExpansion()
+    local monitor = self.performanceMonitor
+    local expanded = settings.performanceMonitorExpanded
+    monitor.control:SetHeight(expanded and monitor.expandedHeight or monitor.collapsedHeight)
+    monitor.details:SetHidden(not expanded)
+    monitor.toggleLabel:SetText(expanded and "-" or "+")
+    if expanded then self:DrawPerformanceHistory(math.floor(GetFrameTimeSeconds() * 2)) end
 end
 
 function playerLayout:PositionPerformanceMonitor()
@@ -1751,6 +1851,10 @@ function playerLayout:UpdatePerformanceMonitor()
     local fps, ping = GetFramerate(), GetLatency()
     monitor.fps:SetText(fps and fps > 0 and string.format("%.0f", fps) or "--")
     monitor.ping:SetText(ping and ping > 0 and string.format("%.0f ms", ping) or "--")
+    if ping and ping > 0 then
+        local sample = self:GetPerformanceSample(math.floor(GetFrameTimeSeconds() * 2))
+        sample.ping = math.max(sample.ping, ping)
+    end
 end
 
 local function CreateIndicators()
