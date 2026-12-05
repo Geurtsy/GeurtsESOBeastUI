@@ -872,10 +872,14 @@ local function SetMap(mapId)
     end
     for index = cols * rows + 1, #tiles do tiles[index]:SetHidden(true) end
     questData, dataAt = nil, 0
+    return true
 end
 
 local function RenderTiles(px, py)
     local side = map.tileSize
+    if map.renderedX == px and map.renderedY == py and map.renderedTileSize == side
+        and map.renderedViewportSize == size then return end
+
     local left, top = size / 2 - px * map.cols * side, size / 2 - py * map.rows * side
     for index = 1, map.cols * map.rows do
         local tile = tiles[index]
@@ -891,6 +895,8 @@ local function RenderTiles(px, py)
             tile:SetTextureCoords((x1 - x) / side, (x2 - x) / side, (y1 - y) / side, (y2 - y) / side)
         end
     end
+    map.renderedX, map.renderedY = px, py
+    map.renderedTileSize, map.renderedViewportSize = side, size
 end
 
 local function ConvertPoint(x, y, sourceId, targetId)
@@ -1366,8 +1372,10 @@ local function UpdateMinimap(worldReady)
         viewport:SetHidden(true)
         return
     end
-    if not map or map.id ~= mapId then SetMap(mapId) end
-    if not map or map.id ~= mapId then return end
+    if (not map or map.id ~= mapId) and not SetMap(mapId) then
+        viewport:SetHidden(true)
+        return
+    end
     viewport:SetHidden(false)
     if now >= dataAt then
         dataAt = now + dataMs
