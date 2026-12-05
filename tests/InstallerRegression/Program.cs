@@ -19,6 +19,8 @@ await CheckFailedUpdateAsync("Download is cancelled", Fault.Cancel, typeof(Opera
 await CheckFailedUpdateAsync("Companion is locked during upgrade", Fault.Lock, typeof(AddonAccessException));
 await CheckFailedUpdateAsync("Companion is locked during fresh install", Fault.Lock, typeof(AddonAccessException), fresh: true);
 await CheckCurrentPackagesAsync();
+await CheckDamagedHudAsync("MatrixPanel.dds", missing: true);
+await CheckDamagedHudAsync("IBMPlexMono-Medium.slug", missing: false);
 await CheckBackupRecoveryAsync(useLegacy: false);
 await CheckBackupRecoveryAsync(useLegacy: true);
 
@@ -91,6 +93,34 @@ async Task CheckCurrentPackagesAsync()
     Console.WriteLine("Passed: download only the outdated package");
 }
 
+async Task CheckDamagedHudAsync(string file, bool missing)
+{
+    using var fixture = new Fixture();
+    foreach (var archive in archives)
+        fixture.Install(archive, archive.Version);
+
+    var hud = archives[0];
+    var damaged = Path.Combine(fixture.AddOns, hud.Folder, file);
+    if (missing)
+        File.Delete(damaged);
+    else
+        File.WriteAllBytes(damaged, []);
+
+    var transport = new FixtureTransport(archives, fixture, null);
+    using var releases = new GitHubReleases(transport);
+    var release = transport.GetRelease();
+    Require(AddonInstaller.NeedsAddonUpdate(fixture.AddOns, release), $"The damaged {file} was reported as current.");
+    var result = await new AddonInstaller(releases).UpdateAsync(fixture.AddOns, release, CancellationToken.None);
+    Require(result.InstalledAddons.Count == 1 && transport.Downloads.SequenceEqual([hud.FileName]),
+        "Repair should download only the damaged HUD package.");
+    Require(new FileInfo(damaged).Length > 0 && !AddonInstaller.NeedsAddonUpdate(fixture.AddOns, release),
+        $"Repair did not restore {file}.");
+    foreach (var archive in archives[1..])
+        fixture.CheckInstalled(archive, archive.Version, expectOriginalDirectory: true);
+    fixture.CheckNoStagingDirectories();
+    Console.WriteLine($"Passed: repair {(missing ? "missing" : "empty")} {file} at the current version");
+}
+
 async Task CheckBackupRecoveryAsync(bool useLegacy)
 {
     using var fixture = new Fixture();
@@ -110,6 +140,13 @@ async Task CheckBackupRecoveryAsync(bool useLegacy)
     File.WriteAllText(Path.Combine(incomplete.FullName, hud.Folder + ".addon"),
         $"## Version: {hud.Version}\n{hud.Folder}.lua\n");
 
+    fixture.Install(hud, hud.Version);
+    var missingArt = Path.Combine(fixture.AddOns, $"{prefix}-{3:D19}-{Guid.NewGuid():N}");
+    Require(Path.GetDirectoryName(Path.GetFullPath(missingArt)) == fixture.AddOns,
+        "Backup fixture paths must stay inside the temporary AddOns directory.");
+    Directory.Move(destination, missingArt);
+    File.Delete(Path.Combine(missingArt, "MatrixPanel.dds"));
+
     var transport = new FixtureTransport(archives, fixture, null) { Offline = true };
     using var releases = new GitHubReleases(transport);
     var result = await new AddonInstaller(releases).UpdateAsync(fixture.AddOns, transport.GetRelease(), CancellationToken.None);
@@ -119,6 +156,8 @@ async Task CheckBackupRecoveryAsync(bool useLegacy)
         "Recovery should restore the intact backup without a download.");
     Require(incomplete.Exists && File.Exists(Path.Combine(incomplete.FullName, hud.Folder + ".addon")),
         "Recovery should preserve the skipped backup.");
+    Require(Directory.Exists(missingArt) && File.Exists(Path.Combine(destination, "MatrixPanel.dds")),
+        "Recovery should skip the newer backup with missing Matrix art.");
     Console.WriteLine($"Passed: recover the {(useLegacy ? "legacy" : "older versioned")} backup while offline");
 }
 

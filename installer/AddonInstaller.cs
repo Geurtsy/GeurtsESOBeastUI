@@ -10,20 +10,25 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     internal const string SettingsLibrary = "LibAddonMenu-2.0";
     private const string Manifest = Folder + ".addon";
     private const string DiagnosticsFile = "GeurtsESOBeastLog.lua";
+    private const string MatrixFont = "IBMPlexMono-Medium.slug";
+    private const string MatrixTexture = "MatrixPanel.dds";
     private const int LibraryVersion = 43;
     private const int MaxUncompressedBytes = 32 * 1024 * 1024;
     private const string LibrarySha256 = "3EF4870617B588784C0509C458577862E885E510D2A6683206C290DBD4F28C95";
     private static readonly Uri LibraryArchive = new("https://cdn.esoui.com/downloads/file7/LibAddonMenu-2.0r43.zip");
-    private static readonly string[] RequiredFiles =
+    private static readonly Version MatrixFontVersion = new(1, 0, 62);
+    private static readonly Version MatrixTextureVersion = new(1, 0, 67);
+    private static readonly string[] HudFiles =
     [
         Manifest, "GeurtsWoodlandHUD.lua", "GeurtsSettingsMenu.lua", "Bindings.xml",
         "AttributeBars.dds", "ButtonBevel.dds",
     ];
+    private static readonly string[] HudFilesWithFont = [.. HudFiles, MatrixFont];
+    private static readonly string[] HudFilesWithMatrix = [.. HudFilesWithFont, MatrixTexture];
     private static readonly string[] AdditionalFiles =
     [
         "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua", "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua", "GeurtsQuickslots.lua",
-        "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt",
-        "MatrixPanel.dds", "README.txt", DiagnosticsFile,
+        MatrixFont, "IBMPlexMono-OFL.txt", MatrixTexture, "README.txt", DiagnosticsFile,
     ];
     private static readonly string[] MinimapFiles =
     [
@@ -62,8 +67,9 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         var directory = Path.Combine(addOnsPath, package.Folder);
         var manifest = Path.Combine(directory, package.Folder + ".addon");
         var installed = ReadVersion(manifest);
-        return installed is null || installed < package.Version || installed == package.Version &&
-            (!HasManifestFiles(directory, manifest) || GetRequiredFiles(package.Folder).Any(file => !File.Exists(Path.Combine(directory, file))));
+        if (installed is null || installed < package.Version) return true;
+        return installed == package.Version &&
+            (!HasManifestFiles(directory, manifest) || !HasRequiredFiles(directory, package.Folder, installed));
     }
 
     internal async Task<UpdateResult> UpdateAsync(
@@ -152,9 +158,11 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         }
     }
 
-    private static string[] GetRequiredFiles(string folder) => folder switch
+    private static string[] GetRequiredFiles(string folder, Version version) => folder switch
     {
-        Folder => RequiredFiles,
+        Folder when version >= MatrixTextureVersion => HudFilesWithMatrix,
+        Folder when version >= MatrixFontVersion => HudFilesWithFont,
+        Folder => HudFiles,
         Minimap => MinimapFiles,
         BuildSnapshot => SnapshotFiles,
         _ => throw new InvalidDataException($"Unknown add-on package: {folder}"),
@@ -162,7 +170,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
 
     private static void ExtractAddon(byte[] data, string stage, string folder, Version version)
     {
-        ExtractFiles(data, stage, folder, GetRequiredFiles(folder), folder == Folder ? AdditionalFiles : CompanionAdditionalFiles);
+        ExtractFiles(data, stage, folder, GetRequiredFiles(folder, version), folder == Folder ? AdditionalFiles : CompanionAdditionalFiles);
         var manifest = Path.Combine(stage, folder + ".addon");
         if (ReadVersion(manifest) != version)
             throw new InvalidDataException($"The {folder} manifest does not match v{version}.");
@@ -235,9 +243,11 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     {
         if (folder == SettingsLibrary) return ReadLibraryVersion(directory) > 0;
         var manifest = Path.Combine(directory, folder + ".addon");
-        return ReadVersion(manifest) is not null
+        var version = ReadVersion(manifest);
+        return version is not null
             && File.Exists(Path.Combine(directory, folder + ".lua"))
-            && HasManifestFiles(directory, manifest);
+            && HasManifestFiles(directory, manifest)
+            && (folder != Folder || version < MatrixFontVersion || HasRequiredFiles(directory, folder, version));
     }
 
     private sealed record StagedPackage(string Folder, string Label, string Stage, string Destination, string Previous);
@@ -389,6 +399,13 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             .Where(line => line.Length > 0 && line[0] is not ('#' or ';')).ToArray();
         return files.Length > 0 && files.All(file => IsPresentInFolder(folder, file));
     }
+
+    private static bool HasRequiredFiles(string directory, string folder, Version version) =>
+        GetRequiredFiles(folder, version).All(file =>
+        {
+            var info = new FileInfo(Path.Combine(directory, file));
+            return info.Exists && info.Length > 0;
+        });
 
     private static bool IsPresentInFolder(string folder, string file)
     {
