@@ -295,6 +295,16 @@ function tracker:Anchor(position)
     end
 end
 
+function tracker:SetPosition(position)
+    local drag = self.resizeDrag
+    if drag then
+        drag.position = position
+    else
+        self.settings.questTrackerPosition = position
+    end
+    self:Anchor(position)
+end
+
 local function BindTooltip(control, text)
     control:SetHandler("OnMouseEnter", function(button) ZO_Tooltips_ShowTextTooltip(button, TOP, text) end)
     control:SetHandler("OnMouseExit", function(button)
@@ -333,6 +343,8 @@ function tracker:FinishResize(save)
     if save and (drag.width ~= drag.startWidth or drag.height ~= drag.startHeight) then
         self.settings.questTrackerDimensions = {width = drag.width, height = drag.height}
         self.settings.questTrackerPosition = drag.position
+    else
+        self.page, self.pageSize = drag.startPage, drag.startPageSize
     end
     self:Anchor()
     if save then
@@ -366,6 +378,7 @@ function tracker:StartResize(horizontal, vertical)
         maxWidth = (horizontal < 0 and right - parentLeft or parentRight - left) / scaleX,
         maxHeight = (vertical < 0 and bottom - parentTop or parentBottom - top) / scaleY,
         startWidth = self.layoutWidth, startHeight = self.layoutHeight,
+        startPage = self.page, startPageSize = self.pageSize,
         width = self.layoutWidth, height = self.layoutHeight,
     }
     self:HideQuestTooltip()

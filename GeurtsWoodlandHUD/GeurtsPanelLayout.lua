@@ -187,15 +187,18 @@ function layout:Arrange(lastTarget)
     self.arranging = false
 end
 
-function layout:PositionTarget(control, key, redraw)
+function layout:PositionTarget(control, key, redraw, moveTo)
+    moveTo = moveTo or function(position)
+        self.settings[key] = position
+        redraw()
+    end
     return {
         control = control,
         move = function(dx, dy)
-            self.settings[key] = {
+            moveTo({
                 x = control:GetLeft() - self.root:GetLeft() + dx,
                 y = control:GetTop() - self.root:GetTop() + dy,
-            }
-            redraw()
+            })
         end,
         reset = function()
             local position = self.defaults[key]

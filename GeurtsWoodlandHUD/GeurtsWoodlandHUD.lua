@@ -3910,7 +3910,8 @@ function playerLayout:BindPanelPositions()
     panels:Bind(cursorHotkey.control, cursor)
     panels:AddCorners(cursorHotkey.control)
 
-    local tracker = panels:PositionTarget(questTracker.panel, "questTrackerPosition", function() questTracker:Anchor() end)
+    local tracker = panels:PositionTarget(questTracker.panel, "questTrackerPosition",
+        function() questTracker:Anchor() end, function(position) questTracker:SetPosition(position) end)
     tracker.resetSize = function()
         settings.questTrackerDimensions = self.CopyDefault(DEFAULTS.questTrackerDimensions)
         questTracker:Refresh()
