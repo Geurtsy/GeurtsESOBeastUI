@@ -899,25 +899,39 @@ local function RenderTiles(px, py)
     map.renderedTileSize, map.renderedViewportSize = side, size
 end
 
-local function ConvertPoint(x, y, sourceId, targetId)
-    if sourceId == targetId then return x, y end
-    if not sourceId or sourceId <= 0 then return end
-    local sx, sy, sw, sh = GetUniversallyNormalizedMapInfo(sourceId)
-    local tx, ty, tw, th = GetUniversallyNormalizedMapInfo(targetId)
-    if not sw or not tw or sw <= 0 or sh <= 0 or tw <= 0 or th <= 0 then return end
-    return (sx + x * sw - tx) / tw, (sy + y * sh - ty) / th
-end
-
-local function ReadWaypoint()
-    local x, y = GetMapPlayerWaypoint()
-    if x and y and (x ~= 0 or y ~= 0) then
-        waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
-    end
-end
-
 local function IsFinitePoint(x, y)
     return type(x) == "number" and x > -math.huge and x < math.huge
         and type(y) == "number" and y > -math.huge and y < math.huge
+end
+
+local function ConvertPoint(x, y, sourceId, targetId)
+    if sourceId == targetId then return x, y end
+    local sx, sy, sw, sh = GetUniversallyNormalizedMapInfo(sourceId)
+    local tx, ty, tw, th = GetUniversallyNormalizedMapInfo(targetId)
+    if not IsFinitePoint(sx, sy) or not IsFinitePoint(tx, ty)
+        or not IsFinitePoint(sw, sh) or not IsFinitePoint(tw, th)
+        or sw <= 0 or sh <= 0 or tw <= 0 or th <= 0 then return end
+    return (sx + x * sw - tx) / tw, (sy + y * sh - ty) / th
+end
+
+local function RememberWaypoint(x, y)
+    if not IsFinitePoint(x, y) or (x == 0 and y == 0) then return false end
+    local mapId = GetCurrentMapId()
+    if not mapId or mapId <= 0 then return false end
+    if not waypoint or waypoint.x ~= x or waypoint.y ~= y or waypoint.mapId ~= mapId then
+        waypoint = {x = x, y = y, mapId = mapId}
+    end
+    return true
+end
+
+local function IsMeasuringMap()
+    return LibGPS3 and LibGPS3.IsMeasuring and LibGPS3:IsMeasuring()
+end
+
+local function ReadWaypoint()
+    if IsMeasuringMap() then return end
+    -- A waypoint on another map may have no coordinates on the current map.
+    RememberWaypoint(GetMapPlayerWaypoint())
 end
 
 local function ReadQuestConditionPoint(condition)
@@ -1270,15 +1284,17 @@ end
 local function RenderNavigation(px, py, project)
     local occupied, targetX, targetY = {}, nil, nil
     local pins, target, edgeCount = CollectQuestNavigation(px, py)
-    local showWaypoint = waypoint and settings.pinFilters.waypoint
-    waypointMarker:SetHidden(not showWaypoint)
     local wx, wy, waypointAtEdge
-    if showWaypoint then
-        wx, wy = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
-        if wx and wy then wx, wy = Project(wx, wy, px, py) end
-        waypointAtEdge = IsAtEdge(wx, wy, false, edge)
-        if waypointAtEdge then edgeCount = edgeCount + 1 end
+    if waypoint and settings.pinFilters.waypoint then
+        local x, y = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
+        if x then
+            wx, wy = Project(x, y, px, py)
+            waypointAtEdge = IsAtEdge(wx, wy, false, edge)
+            if waypointAtEdge then edgeCount = edgeCount + 1 end
+        end
     end
+    local showWaypoint = wx ~= nil
+    waypointMarker:SetHidden(not showWaypoint)
     local edgeScale = EdgeScale(edgeCount)
 
     for index, pin in ipairs(pins) do
@@ -1504,12 +1520,11 @@ local function ResumeRendering()
 end
 
 local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
-    if not renderingReady or pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner then return end
+    if pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner or IsMeasuringMap() then return end
     if eventType == PING_EVENT_REMOVED then
         waypoint = nil
         trace.Event("waypoint-removed")
-    elseif eventType == PING_EVENT_ADDED then
-        waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
+    elseif eventType == PING_EVENT_ADDED and RememberWaypoint(x, y) then
         trace.Event("waypoint-added", waypoint.mapId)
     end
 end
