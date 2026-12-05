@@ -81,7 +81,7 @@ local map, focus, waypoint, questData, poiData
 local settings
 local pinScale, edge
 local dataAt, syncAt, pauseUntil = 0, 0, 0
-local markerCount, dotCount = 0, 0
+local poiCount, markerCount, dotCount = 0, 0, 0
 local playerActive = false
 
 local function Texture(parent, width, height, color, level, path)
@@ -1070,7 +1070,7 @@ local function ReadData()
     if map.zone and map.zone > 0 then
         for index = 1, GetNumPOIs(map.zone) do
             local x, y, _, icon, shown, _, discovered, nearby = GetPOIMapInfo(map.zone, index)
-            if shown and (discovered or nearby) and icon and icon ~= "" then
+            if shown and (discovered or nearby) and icon and icon ~= "" and IsFinitePoint(x, y) then
                 poiData[#poiData + 1] = {
                     x = x, y = y, icon = icon, zone = map.zone, index = index, discovered = discovered,
                     filter = POIFilter(map.zone, index),
@@ -1190,40 +1190,52 @@ local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale)
     return x, y
 end
 
+local function ReadPOITooltip(control)
+    local poi = control.poi
+    if not poi then return end
+    local name, _, description = GetPOIInfo(poi.zone, poi.index)
+    return name, poi.discovered and description or nil
+end
+
 local function MakePOIMarker()
     -- Keep location pins above the route dots and below the navigation markers.
     local marker = MapPin(25, 29, colors.text, 8, poiFrame)
     marker.glyph = Texture(marker, poiGlyphSize * pinScale, poiGlyphSize * pinScale, {1, 1, 1, 1}, 9)
     marker.glyph:SetAnchor(CENTER, marker, CENTER, 0, 0)
-    BindTooltip(marker, function(control)
-        local poi = control.poi
-        if not poi then return end
-        local name, _, description = GetPOIInfo(poi.zone, poi.index)
-        return name, poi.discovered and description or nil
-    end)
+    BindTooltip(marker, ReadPOITooltip)
     return marker
 end
 
 local function RenderPOIs(px, py)
     local count = 0
     for _, poi in ipairs(poiData or {}) do
-        local x, y = Project(poi.x, poi.y, px, py)
-        if settings.pinFilters[poi.filter] and math.abs(x) < edge and math.abs(y) < edge then
+        local x, y
+        if settings.pinFilters[poi.filter] then x, y = Project(poi.x, poi.y, px, py) end
+        if x and math.abs(x) < edge and math.abs(y) < edge then
             count = count + 1
             local control = pois[count] or MakePOIMarker()
             pois[count] = control
             local oldPOI = control.poi
-            if oldPOI and (oldPOI.zone ~= poi.zone or oldPOI.index ~= poi.index) then ClearOwnedTooltip(control) end
+            local samePOI = oldPOI and oldPOI.zone == poi.zone and oldPOI.index == poi.index
+            if oldPOI and not samePOI then ClearOwnedTooltip(control) end
             control.poi = poi
             if control.icon ~= poi.icon then
                 control.icon = poi.icon
                 control.glyph:SetTexture(poi.icon)
             end
-            Position(control, CENTER, viewport, CENTER, x, y)
-            control:SetHidden(false)
+            if control.renderedX ~= x or control.renderedY ~= y then
+                Position(control, CENTER, viewport, CENTER, x, y)
+                control.renderedX, control.renderedY = x, y
+            end
+            if count > poiCount then control:SetHidden(false) end
+            if samePOI and oldPOI.discovered ~= poi.discovered and InformationTooltip:GetOwner() == control then
+                ClearOwnedTooltip(control)
+                ShowTooltip(control, ReadPOITooltip(control))
+            end
         end
     end
-    for index = count + 1, #pois do pois[index]:SetHidden(true) end
+    for index = count + 1, poiCount do pois[index]:SetHidden(true) end
+    poiCount = count
 end
 
 local function CollectQuestNavigation(px, py)
@@ -1384,7 +1396,7 @@ local function UpdateMinimap(worldReady)
     end
     local px, py, heading, shown = GetMapPlayerPosition("player")
     local mapId = GetCurrentMapId()
-    if not shown or mapId == 0 then
+    if not shown or mapId == 0 or not IsFinitePoint(px, py) then
         viewport:SetHidden(true)
         return
     end
