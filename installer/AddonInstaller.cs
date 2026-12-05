@@ -79,13 +79,26 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         {
             Directory.CreateDirectory(parent);
             await using var updateLock = await AcquireLockAsync(parent, cancellationToken);
-            var installedAddons = new List<string>();
-            if (await EnsureSettingsLibraryAsync(parent, cancellationToken))
-                installedAddons.Add(SettingsLibrary);
+            return await InstallReleaseAsync(parent, release, cancellationToken);
+        }
+        catch (Exception error) when (IsFileAccessError(error))
+        {
+            throw new AddonAccessException(parent, error);
+        }
+    }
 
+    private async Task<UpdateResult> InstallReleaseAsync(
+        string parent, Release release, CancellationToken cancellationToken)
+    {
+        var staged = new List<StagedPackage>();
+        try
+        {
+            foreach (var package in release.Packages)
+                await RetryFileAccessAsync(() => RecoverPackage(parent, package.Folder), cancellationToken);
+
+            await StageSettingsLibraryAsync(parent, staged, cancellationToken);
             foreach (var package in release.Packages)
             {
-                await RetryFileAccessAsync(() => RecoverPackage(parent, package.Folder), cancellationToken);
                 if (!NeedsAddonUpdate(parent, package))
                 {
                     UpdaterSettings.Log($"Package {package.Folder} v{package.Version} is current.");
@@ -94,13 +107,6 @@ internal sealed class AddonInstaller(GitHubReleases releases)
 
                 UpdaterSettings.Log($"Downloading package {package.Folder} v{package.Version}.");
                 var data = await releases.DownloadAsync(package.Asset, cancellationToken);
-                await ReplacePackageAsync(parent, package.Folder, stage =>
-                {
-                    ExtractAddon(data, stage, package.Folder, package.Version);
-                    UpdaterSettings.Log($"Verified package {package.Folder} v{package.Version}.");
-                    return Task.CompletedTask;
-                }, cancellationToken);
-                UpdaterSettings.Log($"Installed package {package.Folder} v{package.Version}.");
                 var name = package.Folder switch
                 {
                     Folder => "ESO Beast UI",
@@ -108,14 +114,31 @@ internal sealed class AddonInstaller(GitHubReleases releases)
                     BuildSnapshot => "Build Snapshot",
                     _ => package.Folder,
                 };
-                installedAddons.Add($"{name} v{package.Version}");
+                StagePackage(parent, package.Folder, $"{name} v{package.Version}", staged,
+                    stage => ExtractAddon(data, stage, package.Folder, package.Version));
+                UpdaterSettings.Log($"Verified package {package.Folder} v{package.Version}.");
             }
 
-            return new UpdateResult(GetInstalledVersion(parent) ?? release.Version, installedAddons);
+            // Finish verifying the suite before replacing any installed files.
+            foreach (var package in staged)
+            {
+                await InstallStagedPackageAsync(parent, package, cancellationToken);
+                UpdaterSettings.Log($"Installed {package.Label}.");
+            }
+
+            return new UpdateResult(GetInstalledVersion(parent) ?? release.Version,
+                staged.Select(package => package.Label).ToArray());
         }
-        catch (Exception error) when (IsFileAccessError(error))
+        finally
         {
-            throw new AddonAccessException(parent, error);
+            foreach (var package in staged)
+            {
+                try { DeleteOwnedDirectory(parent, package.Stage, package.Folder); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    UpdaterSettings.Log($"Could not clean up the {package.Folder} staging folder. {error.Message}");
+                }
+            }
         }
     }
 
@@ -151,22 +174,21 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             throw new InvalidDataException($"The {folder} package is missing files listed in its manifest.");
     }
 
-    private async Task<bool> EnsureSettingsLibraryAsync(string parent, CancellationToken cancellationToken)
+    private async Task StageSettingsLibraryAsync(
+        string parent, List<StagedPackage> staged, CancellationToken cancellationToken)
     {
-        if (!NeedsSettingsLibrary(parent)) return false;
+        if (!NeedsSettingsLibrary(parent)) return;
         await RetryFileAccessAsync(() => RecoverPackage(parent, SettingsLibrary), cancellationToken);
-        if (!NeedsSettingsLibrary(parent)) return false;
+        if (!NeedsSettingsLibrary(parent)) return;
 
         var data = await releases.DownloadVerifiedAsync(
             LibraryArchive, Convert.FromHexString(LibrarySha256), null, cancellationToken);
-        await ReplacePackageAsync(parent, SettingsLibrary, stage =>
+        StagePackage(parent, SettingsLibrary, SettingsLibrary, staged, stage =>
         {
             ExtractFiles(data, stage, SettingsLibrary, LibraryFiles);
             if (ReadLibraryVersion(stage) != LibraryVersion)
                 throw new InvalidDataException("The settings library archive is incomplete or has an unexpected version.");
-            return Task.CompletedTask;
-        }, cancellationToken);
-        return true;
+        });
     }
 
     private static string PreviousFolder(string folder) => "." + folder + ".previous";
@@ -204,24 +226,26 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         }
     }
 
-    private static async Task ReplacePackageAsync(
-        string parent, string folder, Func<string, Task> prepare, CancellationToken cancellationToken)
+    private sealed record StagedPackage(string Folder, string Label, string Stage);
+
+    private static void StagePackage(
+        string parent, string folder, string label, List<StagedPackage> staged, Action<string> prepare)
     {
-        var destination = Path.Combine(parent, folder);
-        var previous = Path.Combine(parent, $"{PreviousFolder(folder)}-{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid():N}");
         var stage = Path.Combine(parent, $".{folder}.stage-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stage);
-        try
-        {
-            await prepare(stage);
-            await RetryFileAccessAsync(() => CommitPackage(parent, folder, stage, destination, previous), cancellationToken);
-            if (Directory.Exists(previous))
-                PruneBackups(parent, folder, previous);
-        }
-        finally
-        {
-            DeleteOwnedDirectory(parent, stage, folder);
-        }
+        staged.Add(new StagedPackage(folder, label, stage));
+        prepare(stage);
+    }
+
+    private static async Task InstallStagedPackageAsync(
+        string parent, StagedPackage package, CancellationToken cancellationToken)
+    {
+        var folder = package.Folder;
+        var destination = Path.Combine(parent, folder);
+        var previous = Path.Combine(parent, $"{PreviousFolder(folder)}-{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid():N}");
+        await RetryFileAccessAsync(() => CommitPackage(parent, folder, package.Stage, destination, previous), cancellationToken);
+        if (Directory.Exists(previous))
+            PruneBackups(parent, folder, previous);
     }
 
     private static void CommitPackage(string parent, string folder, string stage, string destination, string previous)
