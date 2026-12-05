@@ -13,8 +13,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -27,6 +25,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = $env:GITHUB_REF_NAME.Substring(1)
-          $notes = if ((git cat-file -t "refs/tags/$env:GITHUB_REF_NAME") -eq 'tag') { '--notes-from-tag' } else { '--generate-notes' }
-          gh release create $env:GITHUB_REF_NAME "artifacts/GeurtsESOBeastUI-$version.zip" "artifacts/GeurtsESOBeastUISetup.exe" "artifacts/GeurtsESOBeastUISetup.version.txt" --verify-tag --latest --title "Geurts ESO Beast UI $version" $notes
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:GITHUB_REF_NAME" | ConvertFrom-Json
+          $notes = @('--generate-notes')
+          if ($tag.object.type -eq 'tag') {
+            $notesFile = 'artifacts/release-notes.md'
+            gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$($tag.object.sha)" --jq '.message' | Set-Content -LiteralPath $notesFile -Encoding utf8
+            $notes = @('--notes-file', $notesFile)
+          }
+          gh release create $env:GITHUB_REF_NAME "artifacts/GeurtsESOBeastUI-$version.zip" "artifacts/GeurtsESOBeastUISetup.exe" "artifacts/GeurtsESOBeastUISetup.version.txt" --verify-tag --latest --title "Geurts ESO Beast UI $version" @notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
