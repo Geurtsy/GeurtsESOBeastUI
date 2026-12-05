@@ -1281,7 +1281,7 @@ local function UpdateQuestDirection(marker, pin, x, y)
     arrow:SetHidden(false)
 end
 
-local function RenderNavigation(px, py, project)
+local function RenderNavigation(px, py, measureDistance)
     local occupied, targetX, targetY = {}, nil, nil
     local pins, target, edgeCount = CollectQuestNavigation(px, py)
     local wx, wy, waypointAtEdge
@@ -1331,13 +1331,13 @@ local function RenderNavigation(px, py, project)
     end
     for index = countDots + 1, dotCount do dots[index]:SetHidden(true) end
     dotCount = countDots
-    local point, objective
+    local objective
     if target then
         objective = (target.symbolic or (target.position and target.position.isBreadcrumb)) and "QUEST ROUTE"
             or (target.searchArea and "SEARCH AREA" or "TRACKED OBJECTIVE")
-        if project and target.exact then point = project(target) end
         local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
-        local meters = compassMeters or (point and point.distance)
+        local meters = compassMeters
+        if not meters and measureDistance and target.exact then meters = measureDistance(target) end
         local distanceText = worldGuide.FormatDistance(meters)
         if distanceText then
             objective = objective .. "  " .. (compassMeters and "" or "~") .. distanceText
@@ -1401,8 +1401,9 @@ local function UpdateMinimap(worldReady)
     RenderPOIs(px, py)
     player:SetHidden(not settings.pinFilters.player)
     if settings.pinFilters.player then player:SetTextureRotation(GetPlayerCameraHeading() or heading or 0) end
-    local project = worldReady and worldGuide.CreateProjector(px, py)
-    RenderNavigation(px, py, project)
+    local project, measureDistance
+    if worldReady then project, measureDistance = worldGuide.CreateProjector(px, py) end
+    RenderNavigation(px, py, measureDistance)
     return project
 end
 
@@ -1419,10 +1420,10 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
     for _, quest in ipairs(questData or {}) do
         local isOffer = quest.category == "questAvailable"
         if quest.exact and (not isOffer or settings.pinFilters.questAvailable) then
+            local nativeRange = not isOffer and nativeQuestMarkerRange or nil
             for _, target in ipairs(quest.objectives or {quest}) do
-                local point = project(target, maxDistance)
-                -- Nearby native markers can identify the actual object inside a search area.
-                if point and (isOffer or point.distance > math.max(nativeQuestMarkerRange, point.areaRadius or 0)) then
+                local point = project(target, maxDistance, nativeRange)
+                if point then
                     candidates[#candidates + 1] = {quest = quest, target = target, point = point}
                 end
             end
