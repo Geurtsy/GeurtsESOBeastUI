@@ -188,8 +188,10 @@ local function FrameCorners(panel)
     end
 end
 
-local function LayoutFooter()
-    local textHeight = math.ceil(objectiveLabel:GetTextHeight())
+local objectiveTextHeight
+local function LayoutFooter(textHeight)
+    textHeight = textHeight or math.ceil(objectiveLabel:GetTextHeight())
+    objectiveTextHeight = textHeight
     local rowHeight = math.max(21, textHeight)
     footerHeight = rowHeight + 2 * padding
     Position(objectiveLabel, BOTTOMLEFT, root, BOTTOMLEFT, contentInset,
@@ -202,7 +204,8 @@ end
 local function SetObjectiveText(text)
     if objectiveLabel:GetText() == text then return end
     objectiveLabel:SetText(text)
-    LayoutFooter()
+    local textHeight = math.ceil(objectiveLabel:GetTextHeight())
+    if textHeight ~= objectiveTextHeight then LayoutFooter(textHeight) end
 end
 
 local function ClampInteger(value, minimum, maximum, fallback)

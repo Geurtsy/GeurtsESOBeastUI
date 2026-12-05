@@ -40,29 +40,45 @@ function markers.Color(level, category)
     return unpack(Style(level, category).color)
 end
 
+local function SetCompassDescriptions(descriptions, questIndex, objective, ending, value)
+    local description = GetJournalQuestConditionInfo(questIndex, objective.stepIndex, objective.conditionIndex, false)
+    if description and description ~= "" then descriptions[description] = value end
+    description = GetJournalQuestConditionInfo(questIndex, objective.stepIndex, objective.conditionIndex, true)
+    if description and description ~= "" then descriptions[description] = value end
+    if ending then
+        description = GetJournalQuestEnding(questIndex)
+        if description and description ~= "" then descriptions[description] = value end
+    end
+end
+
 function markers.GetFocusedCompassDistance(quest)
     local compass = ZO_CompassContainer
     if not compass or not compass.GetCenterOveredPinInfo or quest.level ~= TRACKING_LEVEL_ASSISTED
         or not quest.pinType or not quest.stepIndex or not quest.conditionIndex then return end
     local pinType = GetQuestPinTypeForTrackingLevel(quest.pinType, quest.level)
-    if not compassDrawLevels[pinType] or compass:GetNumCenterOveredPins() == 0 then return end
+    if not compassDrawLevels[pinType] then return end
+    local pinCount = compass:GetNumCenterOveredPins()
+    if pinCount == 0 then return end
 
     local descriptions = quest.compassDescriptions
     if not descriptions then
-        local function AddDescription(text)
-            if text and text ~= "" then descriptions[text] = true end
-        end
-
         descriptions = {}
-        AddDescription(GetJournalQuestConditionInfo(quest.index, quest.stepIndex, quest.conditionIndex, false))
-        AddDescription(GetJournalQuestConditionInfo(quest.index, quest.stepIndex, quest.conditionIndex, true))
-        if endingPinTypes[pinType] then AddDescription(GetJournalQuestEnding(quest.index)) end
+        local ending = endingPinTypes[pinType]
+        SetCompassDescriptions(descriptions, quest.index, quest, ending, true)
+        for _, objective in ipairs(quest.objectives or {}) do
+            if objective.pinType and objective.stepIndex and objective.conditionIndex
+                and (objective.stepIndex ~= quest.stepIndex or objective.conditionIndex ~= quest.conditionIndex)
+                and GetQuestPinTypeForTrackingLevel(objective.pinType, quest.level) == pinType then
+                SetCompassDescriptions(descriptions, quest.index, objective, ending, nil)
+            end
+        end
         quest.compassDescriptions = descriptions
     end
+    if not next(descriptions) then return end
 
     -- Centered pins expose a type and description, without a quest or condition index.
     local distance
-    for index = 1, compass:GetNumCenterOveredPins() do
+    for index = 1, pinCount do
         local description, candidateType, centimeters, _, _, suppressed = compass:GetCenterOveredPinInfo(index)
         if not suppressed and candidateType == pinType and descriptions[description]
             and type(centimeters) == "number" and centimeters >= 0 and centimeters < math.huge then
