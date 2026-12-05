@@ -266,6 +266,7 @@ local playerLayout = {
 }
 local groupLayout = {
     widthRatio = 1, controls = {}, size = 0, members = {},
+    explorationHeight = 178, combatHeight = 110,
     roleOrder = { [LFG_ROLE_TANK] = 1, [LFG_ROLE_HEAL] = 2, [LFG_ROLE_DPS] = 3 },
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
 }
@@ -1834,7 +1835,8 @@ local function RefreshHoveredTooltip(now)
         hoveredSlot = nil
         return
     end
-    if not settings[slot.tooltipSetting] or not slot.frame.tooltip then
+    local showTooltip = settings[slot.tooltipSetting] or slot.showInGeurtsyMode and playerLayout:IsMode()
+    if not showTooltip or not slot.frame.tooltip then
         CloseHoveredTooltip()
         return
     end
@@ -3274,7 +3276,9 @@ function groupLayout.ShieldSpace()
 end
 
 function groupLayout.CardHeight(action)
-    if action and playerLayout:IsMode() then return 110 end
+    if action and playerLayout:IsMode() then
+        return playerLayout.mode.Mix(groupLayout.explorationHeight, groupLayout.combatHeight, playerLayout.mode.progress)
+    end
     local showRoleRow = settings.showGroupRoles or action and (action.mode or action.travelTarget)
     return GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + (showRoleRow and 16 or 0)
 end
@@ -3310,29 +3314,71 @@ function groupLayout.CreateCombatMeters(card)
     }
 end
 
+function groupLayout.CreatePlayerDetails(card)
+    local control = Control(card, CT_CONTROL, 200, 127, 8, 24)
+    local function Field(width, x, y, color, alignment)
+        return Label(control, width, 15, x, y, 12, color, alignment, false, true)
+    end
+    control:SetHidden(true)
+    return {
+        control = control, effects = {},
+        secondaryName = Field(122, 0, 0, COLORS.text),
+        membership = Field(76, 124, 0, COLORS.gold, TEXT_ALIGN_RIGHT),
+        className = Field(94, 0, 16, COLORS.gold),
+        role = Field(103, 97, 16, COLORS.text, TEXT_ALIGN_RIGHT),
+        race = Field(83, 0, 32, COLORS.text),
+        alliance = Field(114, 86, 32, COLORS.text, TEXT_ALIGN_RIGHT),
+        level = Field(75, 0, 48, COLORS.text),
+        champion = Field(122, 78, 48, COLORS.text, TEXT_ALIGN_RIGHT),
+        zone = Field(200, 0, 64, COLORS.magicka),
+        title = Field(200, 0, 80, COLORS.muted),
+        status = Field(88, 0, 96, COLORS.text),
+        condition = Field(109, 91, 96, COLORS.text, TEXT_ALIGN_RIGHT),
+        buffs = Field(200, 0, 112, COLORS.muted),
+    }
+end
+
 function groupLayout.FadeModeContent(row)
     if not row or not row.combatMeters then return end
     local progress = playerLayout.mode.progress
-    local control = row.combatMeters.control
-    control:SetHidden(progress == 0)
-    control:SetAlpha(alertResize.Ease(Clamp((progress - 0.25) / 0.75, 0, 1)))
-    local action = row.action
-    if action then
-        local alpha = 1 - progress
-        action.button:SetAlpha(alpha)
-        action.travelButton:SetAlpha(alpha)
-        action.button:SetHidden(progress == 1 or not action.mode)
-        action.travelButton:SetHidden(progress == 1 or not action.travelTarget)
+    local combatAlpha = alertResize.Ease(Clamp((progress - 0.45) / 0.55, 0, 1))
+    local meters = row.combatMeters.control
+    meters:SetHidden(combatAlpha == 0)
+    meters:SetAlpha(combatAlpha)
+    if row.playerDetails then
+        local detailAlpha = 1 - alertResize.Ease(Clamp(progress / 0.45, 0, 1))
+        local details = row.playerDetails.control
+        details:SetHidden(detailAlpha == 0)
+        details:SetAlpha(detailAlpha)
+        row.className:SetHidden(combatAlpha == 0)
+        row.className:SetAlpha(combatAlpha)
+        row.roleName:SetHidden(combatAlpha == 0)
+        row.roleName:SetAlpha(combatAlpha)
+
+        local action = row.action
+        local actionY = row.cardHeight - (row.detailsAt or 25) - 24
+        local travelX = action.mode and 54 or 142
+        local travelBounds, buttonBounds = controlLayout[action.travelButton], controlLayout[action.button]
+        if travelBounds.x ~= travelX or travelBounds.y ~= actionY then
+            AnchorControl(action.travelButton, TOPLEFT, row.details, travelX, actionY)
+        end
+        if buttonBounds.y ~= actionY then AnchorControl(action.button, TOPLEFT, row.details, 116, actionY) end
+        action.button:SetAlpha(detailAlpha)
+        action.travelButton:SetAlpha(detailAlpha)
+        action.button:SetHidden(detailAlpha == 0 or not action.mode)
+        action.travelButton:SetHidden(detailAlpha == 0 or not action.travelTarget)
     end
 end
 
 function groupLayout.UpdateCombatMeters(row, unit, current, maximum, status)
     local meters = row.combatMeters
-    groupLayout.FadeModeContent(row)
     local ratio = Ratio(current, maximum)
-    meters.healthValue:SetText(unit and (NumberText(current) .. "  " .. PercentText(ratio)) or status)
+    local percent = NumberText(math.floor(ratio * 100 + 0.5)) .. " percent"
+    meters.healthValue:SetText(unit and (NumberText(current) .. "  " .. percent) or status)
     SetMeter(meters.health, ratio, HealthColor(ratio))
     SetShield(meters.shield, unit and ReadShield(unit) or nil, maximum)
+    if not unit then meters.shield.value:SetText("Unavailable") end
+    groupLayout.FadeModeContent(row)
 end
 
 function groupLayout.SetRowMode(row, mode)
@@ -3353,8 +3399,16 @@ function groupLayout.SetRowMode(row, mode)
         SetFontForWidth(label, bounds.font, size, bounds.layout.widthRatio)
     end
     row.detailsAt = nil
-    if mode and not row.combatMeters then row.combatMeters = groupLayout.CreateCombatMeters(row.card) end
-    if not mode and row.combatMeters then row.combatMeters.control:SetHidden(true) end
+    if mode and not row.combatMeters then
+        row.combatMeters = groupLayout.CreateCombatMeters(row.card)
+        row.playerDetails = groupLayout.CreatePlayerDetails(row.card)
+    elseif not mode and row.combatMeters then
+        row.combatMeters.control:SetHidden(true)
+        row.playerDetails.control:SetHidden(true)
+        row.className:SetHidden(false)
+        row.className:SetAlpha(1)
+        row.roleName:SetAlpha(1)
+    end
     if not mode and action then
         action.button:SetAlpha(1)
         action.travelButton:SetAlpha(1)
@@ -3374,7 +3428,7 @@ local function CreateGroupRow(parent)
     local background = Backdrop(card, GROUP_CARD_WIDTH, height, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(background)
     local name = Label(card, 147, 17, 8, 4, 13, COLORS.text, nil, true)
-    AttachHudTooltip({ frame = name, tooltipSetting = "showGroupRoles" })
+    AttachHudTooltip({ frame = name, tooltipSetting = "showGroupRoles", showInGeurtsyMode = true })
     local percent = Label(card, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT)
     local buffs = CreateBuffs(card, 7, 23, 200, 8, 22)
     local health = CreateMeter(card, 200, 7, 8, 49)
@@ -3414,9 +3468,11 @@ local function SetGroupMemberName(row, name, role, levelText, mode)
         local roleName = role and role ~= LFG_ROLE_INVALID and GetString("SI_LFGROLE", role)
         if roleName and roleName ~= "" then
             roleText = roleName
-            row.name.tooltip = "Role: " .. roleName
-            local icon = ZO_GetRoleIcon(role)
-            if icon and not mode then name = zo_iconFormat(icon, 14, 14) .. " " .. name end
+            row.name.tooltip = mode and roleName or "Role: " .. roleName
+            if not mode then
+                local icon = ZO_GetRoleIcon(role)
+                if icon then name = zo_iconFormat(icon, 14, 14) .. " " .. name end
+            end
         else
             roleText = "Role unassigned"
             row.name.tooltip = roleText
@@ -3467,11 +3523,7 @@ function alertResize.UpdatePanel(view, active, now, growth, flashSpeed, color, i
     return scale
 end
 
-local function UpdateGroupHealthAlert(row, lowHealth, now, instant)
-    local previousScale = row.alertScale
-    local mode = row.action and playerLayout:IsMode()
-    local scale = alertResize.UpdatePanel(row, lowHealth, now,
-        mode and 0 or settings.groupHealthAlertGrowth, settings.groupHealthAlertFlashSpeed, settings.groupHealthAlertColor, instant)
+function groupLayout.SizePlayerCard(row, mode, scaleChanged)
     local height = groupLayout.CardHeight(row.action)
     local heightChanged = height ~= row.cardHeight
     local _, paddingY = groupLayout.FramePadding()
@@ -3487,10 +3539,17 @@ local function UpdateGroupHealthAlert(row, lowHealth, now, instant)
         row.details:SetHeight(height - detailsY)
         AnchorControl(row.details, TOPLEFT, row.card, 8, detailsY)
     end
-    if heightChanged or scale ~= previousScale then row.control:SetHeight(height * scale) end
-    if scale ~= previousScale then
-        SetLayoutWidth(row.control, GROUP_CARD_WIDTH * scale)
-    end
+    if heightChanged or scaleChanged then row.control:SetHeight(height * row.alertScale) end
+end
+
+local function UpdateGroupHealthAlert(row, lowHealth, now, instant)
+    local previousScale = row.alertScale
+    local mode = row.action and playerLayout:IsMode()
+    local scale = alertResize.UpdatePanel(row, lowHealth, now,
+        mode and 0 or settings.groupHealthAlertGrowth, settings.groupHealthAlertFlashSpeed, settings.groupHealthAlertColor, instant)
+    local scaleChanged = scale ~= previousScale
+    groupLayout.SizePlayerCard(row, mode, scaleChanged)
+    if scaleChanged then SetLayoutWidth(row.control, GROUP_CARD_WIDTH * scale) end
     return scale
 end
 
@@ -3921,6 +3980,70 @@ function groupLayout:ReadMembers(rosterSize, ownTag)
     end)
 end
 
+function groupLayout.PlainAccountName(name)
+    return (name or ""):gsub("^@", "")
+end
+
+function groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, className, now)
+    local details, unit = row.playerDetails, member.unit
+    account = groupLayout.PlainAccountName(account)
+    if account == "" and unit == PLAYER then account = groupLayout.PlainAccountName(GetDisplayName()) end
+    local character = UnitName(unit)
+    local shownName = row.name:GetText()
+    local alternateName = shownName == account and character or account
+    local alliance = GetUnitAlliance(unit)
+    local level, points = GetUnitLevel(unit), GetUnitChampionPoints(unit)
+    local race = GetUnitRace(unit)
+    local zone = GetUnitZone(unit)
+    local title = GetUnitTitle(unit)
+    local isLeader = settings.showGroupLeaderMark and member.leader
+    local membership = isLeader and (unit == PLAYER and "You lead" or "Party leader")
+        or (unit == PLAYER and "You" or (online and IsUnitFriend(unit) and "Friend" or ""))
+    local status = nearby and "Nearby" or online and "Online away" or "Offline"
+    local condition = ""
+    if nearby then
+        if IsUnitDead(unit) then
+            condition = "Defeated"
+        elseif IsUnitInCombat(unit) then
+            condition = "In combat"
+        elseif unit ~= PLAYER then
+            condition = IsUnitInGroupSupportRange(unit) and "In support range" or "Out of range"
+        end
+    end
+
+    details.secondaryName:SetText(alternateName ~= shownName and alternateName or "")
+    details.membership:SetText(membership)
+    details.className:SetText(className)
+    details.role:SetText(row.roleName:GetText())
+    details.race:SetText(race and race ~= "" and zo_strformat("<<C:1>>", race) or "")
+    details.alliance:SetText(alliance and alliance > 0 and GetAllianceName(alliance) or "")
+    details.level:SetText(settings.showGroupLevels and level and level > 0 and "Level " .. NumberText(level) or "")
+    details.champion:SetText(settings.showGroupLevels and points and points > 0 and "Champion " .. NumberText(points) or "")
+    details.zone:SetText(zone and zone ~= "" and zo_strformat(SI_UNIT_NAME, zone) or "")
+    details.title:SetText(title and title ~= "" and zo_strformat(SI_UNIT_NAME, title) or "")
+    details.status:SetText(status)
+    details.condition:SetText(condition)
+
+    local tooltip = {shownName}
+    for _, label in ipairs({details.secondaryName, details.membership, details.className, details.role, details.race,
+            details.alliance, details.level, details.champion, details.zone, details.title, details.status, details.condition}) do
+        local value = label:GetText()
+        if value ~= "" then tooltip[#tooltip + 1] = value end
+    end
+    local buffText = ""
+    if nearby and settings.showGroupBuffs then
+        ReadBuffs(details.effects, unit, now, false)
+        local first = details.effects[1]
+        if first then
+            buffText = "Buffs " .. #details.effects .. "   " .. first.name
+            tooltip[#tooltip + 1] = "Active buffs"
+            for _, effect in ipairs(details.effects) do tooltip[#tooltip + 1] = effect.name end
+        end
+    end
+    details.buffs:SetText(buffText)
+    row.detailsTooltip = table.concat(tooltip, "\n")
+end
+
 local function UpdateGroup(now, refreshBuffs)
     local mode = playerLayout:IsMode() == true
     local inCombat = mode and playerLayout.mode.target == 1
@@ -3937,7 +4060,7 @@ local function UpdateGroup(now, refreshBuffs)
         local row = groupRows[index]
         row.control:SetHidden(true)
         groupActions.Update(row)
-        row.unit, row.account, row.character, row.nearby = nil, nil, nil, nil
+        row.unit, row.account, row.character, row.nearby, row.detailsTooltip = nil, nil, nil, nil, nil
         UpdateGroupHealthAlert(row, false, now, true)
     end
     groupLayout.size = size
@@ -3947,8 +4070,8 @@ local function UpdateGroup(now, refreshBuffs)
     groupWindow:SetHidden(not visible)
     if not visible then return end
     groupHeading:SetHidden(size == 0 or not settings.showGroupHeading)
-    groupHeading:SetText(size < rosterSize and string.format("GROUP   %d / %d", size, rosterSize)
-        or string.format("GROUP   %d", size))
+    local countFormat = mode and "GROUP   %d OF %d" or "GROUP   %d / %d"
+    groupHeading:SetText(size < rosterSize and string.format(countFormat, size, rosterSize) or string.format("GROUP   %d", size))
     local removalMode = size > 0 and ownTag and groupActions.RemovalMode()
     local alertThreshold = settings.groupHealthAlertThreshold / 100
     for index = 1, size do
@@ -3968,12 +4091,7 @@ local function UpdateGroup(now, refreshBuffs)
         local actionMode = removalMode
         if tag == ownTag then actionMode = settings.showGroupManagement and "Leave Group" or nil end
         groupActions.Update(row, tag, actionMode, ownTag, character, account)
-        if mode then
-            local travelX = row.action.mode and 54 or 142
-            AnchorControl(row.action.travelButton, TOPLEFT, row.details, travelX, 38)
-            AnchorControl(row.action.button, TOPLEFT, row.details, 116, 38)
-            if controlLayout[row.roleName].width ~= 200 then SetLayoutWidth(row.roleName, 200) end
-        end
+        if mode and controlLayout[row.roleName].width ~= 200 then SetLayoutWidth(row.roleName, 200) end
         local isLocal = unit == PLAYER
         local online = isLocal or IsUnitOnline(tag)
         local nearby = online and (isLocal or IsGroupMemberInSameWorldAsPlayer(tag))
@@ -3984,18 +4102,25 @@ local function UpdateGroup(now, refreshBuffs)
         local lowHealth = (not mode or inCombat) and settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
             and (current > 0 or settings.alertDefeatedGroupMembers)
         local name = settings.groupNameFormat == "account" and account ~= "" and account or UnitName(unit)
-        if not inCombat and settings.showGroupLeaderMark and member.leader then name = "◆ " .. name end
-        local level = not inCombat and settings.showGroupLevels and GroupMemberLevelText(unit)
-        SetGroupMemberName(row, name, member.role, level, mode)
-        local className = (mode or settings.showGroupClasses) and GetUnitClass(unit)
-        row.className:SetText(className and className ~= "" and zo_strformat("<<C:1>>", className) or "")
         if mode then
-            local status = not inCombat and not hasHealth and (online and "Away" or "Offline")
-            local nameWidth = status and 145 or 200
-            if controlLayout[row.name].width ~= nameWidth then SetLayoutWidth(row.name, nameWidth) end
-            row.percent:SetText(status or "")
-            row.percent:SetHidden(not status)
+            name = groupLayout.PlainAccountName(name)
+        elseif settings.showGroupLeaderMark and member.leader then
+            name = "◆ " .. name
+        end
+        local level = not mode and settings.showGroupLevels and GroupMemberLevelText(unit)
+        SetGroupMemberName(row, name, member.role, level, mode)
+        local unitClass = (mode or settings.showGroupClasses) and GetUnitClass(unit)
+        local className = unitClass and unitClass ~= "" and zo_strformat("<<C:1>>", unitClass) or ""
+        row.className:SetText(className)
+        UpdateGroupHealthAlert(row, lowHealth, now)
+        if mode then
+            row.percent:SetHidden(true)
             row.buffs.control:SetHidden(true)
+            local updateDetails = changedMember or refreshBuffs or row.nearby ~= nearby or not row.detailsTooltip
+            if (not inCombat or playerLayout.mode.progress < 0.45) and updateDetails then
+                groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, className, now)
+            end
+            if not inCombat then row.name.tooltip = row.detailsTooltip end
             groupLayout.UpdateCombatMeters(row, hasHealth and unit, current, maximum, online and "Away" or "Offline")
         else
             row.percent:SetHidden(false)
@@ -4009,7 +4134,6 @@ local function UpdateGroup(now, refreshBuffs)
             end
         end
         row.unit, row.account, row.character, row.nearby = unit, account, character, nearby
-        UpdateGroupHealthAlert(row, lowHealth, now)
     end
     groupLayout:PositionFrames()
 end
@@ -4643,13 +4767,15 @@ function playerLayout:SyncMode(animate, inCombat)
         mode.progress = mode.Mix(from, target, alertResize.Ease(fraction))
         self:PositionModePanels()
         for index = 1, groupLayout.size do
-            groupLayout.FadeModeContent(groupRows[index])
+            local row = groupRows[index]
+            groupLayout.SizePlayerCard(row, true)
+            groupLayout.FadeModeContent(row)
         end
         if groupLayout.companionVisible then
             groupLayout:SizeCompanion(groupLayout.companion)
             groupLayout.FadeModeContent(groupLayout.companion)
-            groupLayout:PositionFrames()
         end
+        if groupLayout.size > 0 or groupLayout.companionVisible then groupLayout:PositionFrames() end
         self:ApplyModeVisibility()
         if fraction == 1 then EVENT_MANAGER:UnregisterForUpdate(mode.updateName) end
     end)
