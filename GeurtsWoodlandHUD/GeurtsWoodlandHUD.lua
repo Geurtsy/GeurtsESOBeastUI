@@ -1931,7 +1931,7 @@ local function CreateSkillRow(parent, size)
             "GAMEPAD_ACTION_BUTTON_" .. slot.actionSlot, nil, nil, nil, 100)
         slots[index] = slot
     end
-    return { control = row, slots = slots, height = height, iconSize = size }
+    return { control = row, slots = slots, width = width, height = height, iconSize = size }
 end
 
 local function ReadSlotCooldown(index, category)
