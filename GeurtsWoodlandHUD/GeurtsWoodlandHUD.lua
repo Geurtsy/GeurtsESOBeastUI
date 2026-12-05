@@ -1935,12 +1935,22 @@ local function CreateSkillDurationBar(frame, size)
     fill:SetDrawLayer(DL_OVERLAY)
     fill:SetDrawLevel(2)
     fill:SetMouseEnabled(false)
-    return { track = track, fill = fill, height = height - 2 }
+    return { track = track, fill = fill, height = height - 2, fillHeight = height - 2, visible = false }
 end
 
 local function SetSkillDurationBar(bar, ratio)
-    bar.track:SetHidden(ratio <= 0)
-    if ratio > 0 then bar.fill:SetHeight(math.max(1, bar.height * ratio)) end
+    local visible = ratio > 0
+    if bar.visible ~= visible then
+        bar.track:SetHidden(not visible)
+        bar.visible = visible
+    end
+    if visible then
+        local height = math.max(1, bar.height * ratio)
+        if bar.fillHeight ~= height then
+            bar.fill:SetHeight(height)
+            bar.fillHeight = height
+        end
+    end
 end
 
 local function UpdateSkillTimers(slot, durationText, cooldownText, ratio)
@@ -2354,19 +2364,20 @@ function skillMotion.TrackSlot(category, actionSlot, now, activeBar, fromEffectE
         states[actionSlot] = state
     end
     local remaining = GetActionSlotEffectTimeRemaining(actionSlot, category) or 0
-    local total = 0
+    local duration = 0
     if remaining > 0 then
         if settings.showSkillDurationBars or settings.showSkillExpiryAlerts then
-            total = GetActionSlotEffectDuration(actionSlot, category) or 0
+            duration = GetActionSlotEffectDuration(actionSlot, category) or 0
         end
         if not state.active then state.duration = nil end
-        state.duration = total > 0 and total or math.max(state.duration or 0, remaining)
+        if duration <= 0 then duration = math.max(state.duration or 0, remaining) end
+        state.duration = duration
     elseif settings.showSkillExpiryAlerts and skillMotion.IsWeaponBar(category) and actionId and actionId > 0
         and state.active and (fromEffectEvent or now - state.seen <= 0.5) then
         skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
     end
     skillMotion.Observe(state, remaining > 0, now)
-    return true, actionId, remaining, total, state
+    return true, actionId, remaining, duration, state
 end
 
 function skillMotion.TrackHiddenBar(category, now, activeBar)
@@ -2381,10 +2392,14 @@ function skillMotion.OnEffectUpdate(_, category, actionSlot)
     end
 end
 
-function skillMotion.Reset()
+function skillMotion.ClearEffects()
     skillMotion.states = {}
     skillMotion.floats.sources = {}
     skillMotion.StopFloats()
+end
+
+function skillMotion.Reset()
+    skillMotion.ClearEffects()
     skillMotion.AdvanceWeaponFades(math.huge)
     skillBars.active.animating, skillBars.back.animating = false, false
 end
@@ -2395,7 +2410,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
     row.keyHeight = keyHeight
     for _, slot in ipairs(row.slots) do
         local actionSlot = slot.actionSlot
-        local used, actionId, remaining, total, state = skillMotion.TrackSlot(category, actionSlot, now, activeBar)
+        local used, actionId, remaining, duration, state = skillMotion.TrackSlot(category, actionSlot, now, activeBar)
         if slot.press then
             if used and active and slot.press.category == category and slot.press.actionId == actionId then
                 SetSkillPressed(slot, true)
@@ -2420,7 +2435,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
             if slot.effectRemaining > 0 then
                 if settings.showSkillDurations then durationText = math.ceil(slot.effectRemaining / 1000) .. "s" end
                 if settings.showSkillDurationBars then
-                    durationRatio = Ratio(slot.effectRemaining, total)
+                    durationRatio = Ratio(slot.effectRemaining, duration)
                 end
             end
             if settings.showSkillCooldowns and slot.cooldownRemaining > 0 then
@@ -3102,7 +3117,8 @@ local function UpdateSkillPreview()
     local elapsed = (now - preview.started) % cycle
     local remaining = math.max(0, skillMotion.previewSeconds - elapsed)
     local durationText = settings.showSkillDurations and remaining > 0 and math.ceil(remaining) .. "s" or ""
-    UpdateSkillTimers(preview.slot, durationText, "", remaining / skillMotion.previewSeconds)
+    local durationRatio = settings.showSkillDurationBars and remaining / skillMotion.previewSeconds or 0
+    UpdateSkillTimers(preview.slot, durationText, "", durationRatio)
     skillMotion.Observe(preview.motion, remaining > 0, now)
     skillMotion.SetScale(preview.slot, skillMotion.ScaleAt(preview.motion, now))
 
@@ -4648,6 +4664,10 @@ local function OnLoaded(_, addonName)
         if IsInGamepadPreferredMode() then OnSkillPressed(actionSlot) end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECT_UPDATE, skillMotion.OnEffectUpdate)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECTS_CLEARED, function()
+        skillMotion.ClearEffects()
+        if ticking and settings.showSkills then Refresh() end
+    end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAMEPAD_PREFERRED_MODE_CHANGED, UpdateRunning)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
     EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
