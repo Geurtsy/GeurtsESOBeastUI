@@ -126,6 +126,31 @@ local function ConfirmTravel(node, name, questName, origin, session)
     return ZO_Dialogs_FindDialog(dialogName) ~= nil
 end
 
+local function ClearLookup()
+    local request = pending
+    pending = nil
+    if not request then return end
+    if request.timer then zo_removeCallLater(request.timer) end
+    if not request.origin then return end
+    if request.task then CancelRequestJournalQuestConditionAssistance(request.task) end
+    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return end
+    if request.mapId ~= GetCurrentMapId() then return end
+    if request.mapId ~= request.previousMap and SetMapToMapId(request.previousMap) == SET_MAP_RESULT_FAILED then
+        CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
+        return
+    end
+    if request.previousFloor and request.previousFloor > 0 and GetMapFloorInfo() ~= request.previousFloor then
+        SetMapFloor(request.previousFloor)
+    end
+end
+
+local function ScheduleLookup(request, resolve, delay)
+    request.timer = zo_callLater(function()
+        request.timer = nil
+        resolve(request)
+    end, delay)
+end
+
 local function ResolveDestination(request)
     if pending ~= request then return end
     local ping = ZO_WorldMap_GetQuestPingData()
@@ -133,18 +158,18 @@ local function ResolveDestination(request)
     if not IsPlayerActivated() or not IsValidQuestIndex(request.index) or GetJournalQuestId(request.index) ~= request.id
         or GetCurrentMapId() ~= request.mapId or not ping or ping.questIndex ~= request.index
         or (request.sawMap and not mapShowing) or ZO_Dialogs_IsShowingDialog() then
-        pending = nil
+        ClearLookup()
         return
     end
     request.sawMap = mapShowing
     local expired = GetFrameTimeMilliseconds() >= request.deadline
     local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
     if not expired and (not mapShowing or (breadcrumbs and breadcrumbs:DoesQuestHavePendingTasks(request.index))) then
-        zo_callLater(function() ResolveDestination(request) end, LOOKUP_INTERVAL_MS)
+        ScheduleLookup(request, ResolveDestination, LOOKUP_INTERVAL_MS)
         return
     end
 
-    pending = nil
+    ClearLookup()
     if not mapShowing or not WORLD_MAP_MANAGER:IsMapChangingAllowed() then return end
     local x, y = ReadObjectivePoint(request.index)
     if not x then
@@ -161,7 +186,6 @@ end
 
 local function OpenRecall(questIndex, questId)
     trace.Event("recall-lookup")
-    pending = nil
     ZO_WorldMap_ShowQuestOnMap(questIndex)
     local ping = ZO_WorldMap_GetQuestPingData()
     if not ping or ping.questIndex ~= questIndex then return end
@@ -170,7 +194,7 @@ local function OpenRecall(questIndex, questId)
         deadline = GetFrameTimeMilliseconds() + LOOKUP_TIMEOUT_MS,
     }
     pending = request
-    zo_callLater(function() ResolveDestination(request) end, LOOKUP_INTERVAL_MS)
+    ScheduleLookup(request, ResolveDestination, LOOKUP_INTERVAL_MS)
 end
 
 local function SetMapToObjective(questIndex)
@@ -189,22 +213,6 @@ local function SetMapToObjective(questIndex)
         end
     end
     return SetMapToQuestZone(questIndex) ~= SET_MAP_RESULT_FAILED
-end
-
-local function ClearLookup()
-    local request = pending
-    pending = nil
-    if not request or not request.origin then return end
-    if request.task then CancelRequestJournalQuestConditionAssistance(request.task) end
-    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return end
-    if request.mapId ~= GetCurrentMapId() then return end
-    if request.mapId ~= request.previousMap and SetMapToMapId(request.previousMap) == SET_MAP_RESULT_FAILED then
-        CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
-        return
-    end
-    if request.previousFloor and request.previousFloor > 0 and GetMapFloorInfo() ~= request.previousFloor then
-        SetMapFloor(request.previousFloor)
-    end
 end
 
 function travel.IsLookingUpShrineQuest()
@@ -232,8 +240,8 @@ local function ReturnToPicker(session)
 end
 
 local function FinishShrineLookup(request, x, y)
-    trace.Event("wayshrine-lookup-finished", "has-location", x ~= nil and y ~= nil)
     if pending ~= request then return end
+    trace.Event("wayshrine-lookup-finished", "has-location", x ~= nil and y ~= nil)
     local validQuest = IsValidQuestIndex(request.index) and GetJournalQuestId(request.index) == request.id
     local canResolve = validQuest and ActiveWayshrine() == request.origin and CanTravel()
         and GetCurrentMapId() == request.mapId and not ZO_Dialogs_IsShowingDialog()
@@ -276,7 +284,7 @@ local function OpenFromWayshrine(questIndex, questId, origin, session)
     if not request.task then
         FinishShrineLookup(request)
     else
-        zo_callLater(function() FinishShrineLookup(request) end, LOOKUP_TIMEOUT_MS)
+        ScheduleLookup(request, FinishShrineLookup, LOOKUP_TIMEOUT_MS)
     end
 end
 
@@ -292,7 +300,8 @@ end
 
 function travel.Open(questIndex, questId, session)
     trace.Event("travel-request", "wayshrine", session ~= nil)
-    if ZO_Dialogs_IsShowingDialog() then return end
+    if ZO_Dialogs_IsShowingDialog()
+        or (session and (shrineSession ~= session or ActiveWayshrine() ~= session.origin)) then return end
     if not IsValidQuestIndex(questIndex) or GetJournalQuestId(questIndex) ~= questId then
         ReturnToPicker(session)
         return
