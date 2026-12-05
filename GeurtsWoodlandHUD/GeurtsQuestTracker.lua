@@ -1,3 +1,4 @@
+local trace = GeurtsESOBeastLog.For("HUD", "QuestTracker")
 GeurtsWoodlandQuestTracker = {}
 local tracker = GeurtsWoodlandQuestTracker
 local NAME = "GeurtsWoodlandHUDQuestTracker"
@@ -103,6 +104,7 @@ function tracker:ShouldHide(quest, global)
 end
 
 function tracker:ToggleQuestPins(quest)
+    trace.Event("toggle-pins")
     local index = FindQuest(quest.id)
     if not index then return end
     local level = GetTrackingLevel(TRACK_TYPE_QUEST, index)
@@ -263,6 +265,7 @@ function tracker:SyncWorldMap()
 end
 
 function tracker:ToggleTrack(quest)
+    trace.Event("toggle-tracking")
     local index = FindQuest(quest.id)
     if not index then return end
     if GetIsTracked(TRACK_TYPE_QUEST, index) then
@@ -274,6 +277,7 @@ function tracker:ToggleTrack(quest)
 end
 
 function tracker:ConfirmAbandon(quest)
+    trace.Event("abandon-quest-prompt")
     local index = FindQuest(quest.id)
     if index and CanAbandonJournalQuest(index) then
         ZO_Dialogs_ShowPlatformDialog(ABANDON_DIALOG, {id = quest.id, name = quest.name, character = self.character})
@@ -339,6 +343,7 @@ function tracker:FinishResize(save)
 end
 
 function tracker:StartResize(horizontal, vertical)
+    trace.Event("resize-started", horizontal, vertical)
     if self.resizeDrag then return end
     local left, top, right, bottom = self.panel:GetScreenRect()
     local parentLeft, parentTop, parentRight, parentBottom = self.parent:GetScreenRect()
@@ -446,6 +451,7 @@ function tracker:ShowQuestTooltip(row)
 end
 
 function tracker:OpenQuestJournal(quest)
+    trace.Event("open-journal")
     local index = FindQuest(quest.id)
     if not index then return end
     local journal = SYSTEMS:GetObject("questJournal")
@@ -455,6 +461,7 @@ function tracker:OpenQuestJournal(quest)
 end
 
 function tracker:TravelToQuest(quest)
+    trace.Event("travel-to-quest")
     local index = FindQuest(quest.id)
     if not index then return end
     self:HideQuestTooltip()
@@ -662,6 +669,7 @@ function tracker:Refresh()
     local global = enabled and self.settings.hideUnfinishedQuests
     local quests = ReadJournal()
     self.quests = quests
+    trace.Sample("refresh", "quests", #quests, "visible", self.hudVisible, "filter-unfinished", global)
     self.filterWorldMap = global
     self.mapHiddenQuests = {}
     local colorMarkers = self.settings.enabled

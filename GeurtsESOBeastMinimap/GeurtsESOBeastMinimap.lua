@@ -1,4 +1,5 @@
 local addonName = "GeurtsESOBeastMinimap"
+local trace = GeurtsESOBeastLog.For("Minimap", "Map")
 local questMarkersStyle = GeurtsESOBeastQuestMarkers
 local questOffers = GeurtsESOBeastQuestOffers
 local worldGuide = GeurtsESOBeastWorldGuide
@@ -211,6 +212,7 @@ end
 
 local function SetWorldPinDistance(value)
     settings.worldPinDistance = ClampInteger(value, minWorldPinDistance, maxWorldPinDistance, defaultWorldPinDistance)
+    trace.Event("world-pin-distance", settings.worldPinDistance)
 end
 
 local function RegisterWorldPinSettings()
@@ -229,7 +231,10 @@ local function RegisterWorldPinSettings()
             name = "Unlimited distance",
             tooltip = "Show eligible ESOBeast world quest pins and player waypoints at any distance.",
             getFunc = function() return settings.worldPinUnlimited end,
-            setFunc = function(enabled) settings.worldPinUnlimited = enabled end,
+            setFunc = function(enabled)
+                settings.worldPinUnlimited = enabled
+                trace.Event("world-pin-unlimited", enabled)
+            end,
         },
         {
             type = "slider",
@@ -363,6 +368,7 @@ local function CreateOptions(mapControl)
             function() return settings.pinFilters[key] end,
             function(enabled)
                 settings.pinFilters[key] = enabled
+                trace.Event("pin-filter", key, enabled)
                 dataAt = 0
             end)
     end
@@ -478,12 +484,14 @@ local function RefreshPinScale()
 end
 
 local function SetZoomStep(step)
+    trace.Event("zoom", step)
     settings.zoomStep = SliderStep(step, 0)
     if map then map.tileSize = map.baseTileSize * SliderMultiplier(settings.zoomStep, maxZoomMultiplier) end
     RefreshPinScale()
 end
 
 local function SetPinSizeStep(step)
+    trace.Event("pin-size", step)
     settings.pinSizeStep = SliderStep(step, minPinSizeStep)
     RefreshPinScale()
 end
@@ -545,6 +553,7 @@ local function CreateSlider(column, caption, setting, minimum, setStep, getToolt
 end
 
 local function OpenMap(questIndex)
+    trace.Event("open-map", "quest", questIndex ~= nil)
     if not renderingReady then return end
     pauseUntil = GetFrameTimeMilliseconds() + 900
     if questIndex and IsValidQuestIndex(questIndex) then
@@ -629,6 +638,7 @@ end
 local function FinishLayoutDrag(save)
     local drag = layoutDrag
     if not drag then return end
+    trace.Event("layout-drag-ended", "save", save)
     if save then UpdateLayoutDrag() end
     layoutDrag = nil
     EVENT_MANAGER:UnregisterForUpdate(layoutDragUpdate)
@@ -836,7 +846,11 @@ end
 
 local function SetMap(mapId)
     local cols, rows = GetMapNumTiles()
-    if cols < 1 or rows < 1 then return end
+    if cols < 1 or rows < 1 then
+        trace.Sample("map-tiles-unavailable", mapId)
+        return
+    end
+    trace.Event("map-change", mapId, "tiles", cols * rows)
     local zoom = GetMapType() == MAPTYPE_SUBZONE and 1.7 or 3.8
     if GetMapContentType() == MAP_CONTENT_DUNGEON then zoom = 1.35 end
     local zoneIndex = GetCurrentMapZoneIndex()
@@ -983,6 +997,7 @@ local function POIFilter(zone, index)
 end
 
 local function ReadData()
+    trace.Sample("refresh-pois-and-quests", map and map.id or 0)
     local previousByIndex = {}
     for _, quest in ipairs(questData or {}) do
         if quest.index then previousByIndex[quest.index] = quest end
@@ -1329,7 +1344,8 @@ local function UpdateMinimap(worldReady)
 
     if now >= syncAt then
         syncAt = now + 350
-        if not DoesCurrentMapMatchMapForPlayerLocation() and WORLD_MAP_MANAGER:IsMapChangingAllowed() then
+        if worldReady and not DoesCurrentMapMatchMapForPlayerLocation() and WORLD_MAP_MANAGER:IsMapChangingAllowed() then
+            trace.Sample("sync-world-map")
             local result = SetMapToPlayerLocation()
             if result == SET_MAP_RESULT_MAP_CHANGED then
                 CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
@@ -1422,20 +1438,25 @@ end
 local function Update()
     if not playerActive or jumpPending then return end
     if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then
+        trace.Sample("waiting-for-world")
         worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
         return
     end
     if GetFrameTimeMilliseconds() < worldResumeAt then return end
     if not renderingReady then
         renderingReady = true
+        trace.Event("render-resumed")
         minimapFragment:Refresh()
     end
-    questMarkersStyle.ApplyNativeStyles()
     local worldReady = IsWorldReady()
+    if worldReady then questMarkersStyle.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
     local camera = project and readWorldCamera and readWorldCamera()
     local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(camera)
     local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
+    trace.Sample("render-world", "projector", project ~= nil, "camera", camera ~= nil,
+        "quests", settings.pinFilters.replaceNativeMarkers, "waypoint", settings.pinFilters.waypoint,
+        "distance", maxDistance or "unlimited")
     RenderWorldQuestGuides(project, settings.pinFilters.replaceNativeMarkers, camera, considerHover, maxDistance)
 
     if updateWaypointWorldGuide then
@@ -1448,6 +1469,7 @@ local function Update()
 end
 
 local function ResetWorldGuides()
+    trace.Event("reset-world-guides")
     map, questData, poiData, focus, dataAt, syncAt = nil, nil, nil, nil, 0, 0
     worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
     HideExtraWorldGuides(1, true)
@@ -1475,14 +1497,18 @@ local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
     if not renderingReady or pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner then return end
     if eventType == PING_EVENT_REMOVED then
         waypoint = nil
+        trace.Event("waypoint-removed")
     elseif eventType == PING_EVENT_ADDED then
         waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
+        trace.Event("waypoint-added", waypoint.mapId)
     end
 end
 
 local function OnLoad(_, name)
     if name ~= addonName then return end
     EVENT_MANAGER:UnregisterForEvent(addonName, EVENT_ADD_ON_LOADED)
+    GeurtsESOBeastLog.Attach("Minimap", "GeurtsESOBeastMinimapVerboseLog")
+    trace.Event("initialize", GetAPIVersion())
     settings = ZO_SavedVars:NewAccountWide("GeurtsESOBeastMinimapSavedVariables", 1, nil, {
         zoomStep = defaultZoomStep,
         pinSizeStep = defaultPinSizeStep,
@@ -1540,23 +1566,28 @@ local function OnLoad(_, name)
         WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)
     end
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
+        trace.Event("player-activated")
         questOffers.Invalidate()
         playerActive, jumpPending = true, false
         ResumeRendering()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_DEACTIVATED, function()
+        trace.Event("player-deactivated")
         playerActive = false
         SuspendRendering()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PREPARE_FOR_JUMP, function()
+        trace.Event("prepare-for-jump")
         jumpPending = true
         SuspendRendering()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_JUMP_FAILED, function()
+        trace.Event("jump-failed", "active", playerActive)
         jumpPending = false
         if playerActive then ResumeRendering() end
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_LINKED_WORLD_POSITION_CHANGED, function()
+        trace.Event("linked-world-position-changed", "active", playerActive, "jump-pending", jumpPending)
         if playerActive and not jumpPending then ResetWorldGuides() end
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_SCREEN_RESIZED, function()

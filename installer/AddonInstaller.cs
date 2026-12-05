@@ -9,6 +9,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     internal const string BuildSnapshot = "GeurtsBuildSnapshot";
     internal const string SettingsLibrary = "LibAddonMenu-2.0";
     private const string Manifest = Folder + ".addon";
+    private const string DiagnosticsFile = "GeurtsESOBeastLog.lua";
     private const int LibraryVersion = 43;
     private const int MaxUncompressedBytes = 32 * 1024 * 1024;
     private const string LibrarySha256 = "3EF4870617B588784C0509C458577862E885E510D2A6683206C290DBD4F28C95";
@@ -22,7 +23,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     [
         "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua", "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua", "GeurtsQuickslots.lua",
         "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt",
-        "MatrixPanel.dds", "README.txt",
+        "MatrixPanel.dds", "README.txt", DiagnosticsFile,
     ];
     private static readonly string[] MinimapFiles =
     [
@@ -37,6 +38,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     [
         BuildSnapshot + ".addon", BuildSnapshot + ".lua", "GeurtsSettingsMenu.lua",
     ];
+    private static readonly string[] CompanionAdditionalFiles = [DiagnosticsFile];
     private static readonly string[] LibraryFiles =
     [
         SettingsLibrary + ".addon", "LibAddonMenu-2.0.lua", "LICENSE", "exampleoptions.lua",
@@ -72,6 +74,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             throw new InvalidOperationException("Select ESO's live AddOns folder.");
 
         release ??= await releases.GetLatestAsync(cancellationToken);
+        UpdaterSettings.Log($"Installer update requested for suite v{release.Version}.");
         try
         {
             Directory.CreateDirectory(parent);
@@ -83,14 +86,21 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             foreach (var package in release.Packages)
             {
                 await RetryFileAccessAsync(() => RecoverPackage(parent, package.Folder), cancellationToken);
-                if (!NeedsAddonUpdate(parent, package)) continue;
+                if (!NeedsAddonUpdate(parent, package))
+                {
+                    UpdaterSettings.Log($"Package {package.Folder} v{package.Version} is current.");
+                    continue;
+                }
 
+                UpdaterSettings.Log($"Downloading package {package.Folder} v{package.Version}.");
                 var data = await releases.DownloadAsync(package.Asset, cancellationToken);
                 await ReplacePackageAsync(parent, package.Folder, stage =>
                 {
                     ExtractAddon(data, stage, package.Folder, package.Version);
+                    UpdaterSettings.Log($"Verified package {package.Folder} v{package.Version}.");
                     return Task.CompletedTask;
                 }, cancellationToken);
+                UpdaterSettings.Log($"Installed package {package.Folder} v{package.Version}.");
                 var name = package.Folder switch
                 {
                     Folder => "ESO Beast UI",
@@ -133,7 +143,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
 
     private static void ExtractAddon(byte[] data, string stage, string folder, Version version)
     {
-        ExtractFiles(data, stage, folder, GetRequiredFiles(folder), folder == Folder ? AdditionalFiles : null);
+        ExtractFiles(data, stage, folder, GetRequiredFiles(folder), folder == Folder ? AdditionalFiles : CompanionAdditionalFiles);
         var manifest = Path.Combine(stage, folder + ".addon");
         if (ReadVersion(manifest) != version)
             throw new InvalidDataException($"The {folder} manifest does not match v{version}.");

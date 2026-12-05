@@ -1,3 +1,4 @@
+local trace = GeurtsESOBeastLog.For("Minimap", "QuestOffers")
 GeurtsESOBeastQuestOffers = {}
 local questOffers = GeurtsESOBeastQuestOffers
 local cachedMap, cachedRows
@@ -24,11 +25,13 @@ function questOffers.Read(mapId)
     if not index or not library.get_quest_list then return {} end
 
     if not cachedRows or cachedMap ~= mapId then
+        trace.Sample("read-offers", mapId)
         -- Quest Map keys its quest-giver data by the first tile's path relative to /maps/.
         local tile = GetMapTileTextureForMapId(mapId, 1)
         if not tile or tile == "" then return {} end
         local texture = tile:lower():gsub("^.*/maps/", ""):gsub("%.dds$", "")
         local success, rows = pcall(library.get_quest_list, library, texture)
+        trace.Sample("read-offers-result", "success", success and type(rows) == "table")
         if not success or type(rows) ~= "table" then return {} end
         cachedMap, cachedRows = mapId, rows
     end

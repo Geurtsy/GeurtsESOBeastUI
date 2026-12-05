@@ -42,7 +42,7 @@ function New-AddonArchive([string]$Folder, [string]$ArchiveName, [string[]]$File
 $version = Get-AddonVersion 'GeurtsWoodlandHUD'
 if ($Tag -and $Tag -cne "v$version") { throw "Tag $Tag must match the HUD manifest version v$version." }
 $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" @(
-    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsInteractionPanel.lua', 'GeurtsPanelLayout.lua',
+    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsESOBeastLog.lua', 'GeurtsInteractionPanel.lua', 'GeurtsPanelLayout.lua',
     'GeurtsQuestTracker.lua', 'GeurtsQuestTravel.lua', 'GeurtsQuickslots.lua', 'GeurtsSettingsMenu.lua',
     'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
     'MatrixPanel.dds'
@@ -55,7 +55,7 @@ $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" 
 
 $minimapVersion = Get-AddonVersion 'GeurtsESOBeastMinimap'
 $minimapArchive = New-AddonArchive 'GeurtsESOBeastMinimap' "GeurtsESOBeastMinimap-$minimapVersion.zip" @(
-    'GeurtsESOBeastMinimap.addon', 'GeurtsESOBeastMinimap.lua', 'MinimapFrame.lua', 'QuestMarkers.lua',
+    'GeurtsESOBeastLog.lua', 'GeurtsESOBeastMinimap.addon', 'GeurtsESOBeastMinimap.lua', 'MinimapFrame.lua', 'QuestMarkers.lua',
     'QuestOffers.lua', 'QuestWorldGuide.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
     'MapCornerCutouts.dds', 'MatrixPanel.dds', 'POIFrame.dds', 'PlayerChevron.dds', 'QuestAvailable.dds',
     'QuestAvailableBlue.dds', 'QuestDiamond.dds', 'QuestDoorGreen.dds', 'QuestDoorRed.dds', 'QuestDoorYellow.dds',
@@ -65,7 +65,7 @@ $minimapArchive = New-AddonArchive 'GeurtsESOBeastMinimap' "GeurtsESOBeastMinima
 
 $snapshotVersion = Get-AddonVersion 'GeurtsBuildSnapshot'
 $snapshotArchive = New-AddonArchive 'GeurtsBuildSnapshot' "GeurtsBuildSnapshot-$snapshotVersion.zip" @(
-    'GeurtsBuildSnapshot.addon', 'GeurtsBuildSnapshot.lua', 'GeurtsSettingsMenu.lua'
+    'GeurtsBuildSnapshot.addon', 'GeurtsBuildSnapshot.lua', 'GeurtsESOBeastLog.lua', 'GeurtsSettingsMenu.lua'
 )
 
 $project = Join-Path $root 'installer/GeurtsESOBeastUISetup.csproj'

@@ -18,6 +18,10 @@ Enable **Send ESO crash summaries to public GitHub issues** in the installer to 
 
 The watcher uses existing GitHub Git credentials or a user environment variable named `ESO_BEAST_GITHUB_TOKEN`. A fine-grained token needs **Issues** read and write access to this repository. Reports queue locally when GitHub is unavailable and are deduplicated by crash signature. Command-line options include `--enable-crash-reports`, `--disable-crash-reports`, and `--check-crash-reports`.
 
+### Verbose logs
+
+The HUD, Minimap, and Build Snapshot each keep their latest 500 diagnostic entries. Type **/esobeastlog** to see the latest entries in chat. If LibDebugLogger is enabled, the same entries appear under **ESOBeast** in DebugLogViewer. ESO saves the per-add-on histories in **SavedVariables** when it saves the UI, normally on a UI reload or logout. A native crash can interrupt that save. The Windows installer and watcher log to **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**. Verbose histories stay local.
+
 ## Manual installation
 
 Download the versioned ZIP from the same release and extract **GeurtsWoodlandHUD** into **Documents/Elder Scrolls Online/live/AddOns**. Keep that folder name. Install [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) to open the settings with **/esobeast**. Bandits UI integration is optional.

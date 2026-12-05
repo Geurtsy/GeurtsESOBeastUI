@@ -201,6 +201,7 @@ local themedControls, themedBackdrops = {}, {}
 local nativePanels = { controls = {}, unitFrames = {} }
 local controlLayout = {}
 local playerLayout = {
+    trace = GeurtsESOBeastLog.For("HUD", "HUD"),
     widthRatio = 1, controls = {},
     interaction = GeurtsWoodlandInteractionPanel,
     panels = GeurtsWoodlandPanelLayout,
@@ -712,6 +713,7 @@ function matrix.UpdateChatFrame()
     local keyboard = not ZO_ChatSystem_ShouldUseKeyboardChatSystem or ZO_ChatSystem_ShouldUseKeyboardChatSystem()
     local visible = settings.enabled and settings.showMatrixChat and activePalette == THEMES.matrix
         and keyboard and container and editBackdrop
+    playerLayout.trace.Sample("matrix-chat", "visible", not not visible)
     if not visible then
         if not chat.active then return end
         chat.active = false
@@ -1183,6 +1185,7 @@ local function UpdateIndicators()
 
     local condition = ReadEquipmentCondition()
     local repair = condition and condition < settings.repairWarningPercent
+    playerLayout.trace.Sample("upkeep", "food-active", foodTime ~= nil, "condition", condition, "repair-needed", repair == true)
     if condition then
         if activePalette == THEMES.matrix then
             indicators.gear:SetText(condition .. "%")
@@ -1413,6 +1416,7 @@ function indicatorLayout.OnInventoryState(_, state)
 end
 
 function indicatorLayout.OpenInventory(filter)
+    playerLayout.trace.Event("inventory-shortcut", filter)
     local scene = SCENE_MANAGER:GetScene("inventory")
     if not scene or not MAIN_MENU_KEYBOARD or not PLAYER_INVENTORY or not INVENTORY_MENU_BAR then return end
     local state = scene:GetState()
@@ -1492,7 +1496,10 @@ local function CreateIndicators()
         matrix.Caption(label, shortcut.text)
         shortcuts[index] = button
     end
-    local reload, label = CreateHudButton(panel, reloadWidth, 19, 0, 65, function() ReloadUI() end)
+    local reload, label = CreateHudButton(panel, reloadWidth, 19, 0, 65, function()
+        playerLayout.trace.Event("reload-ui")
+        ReloadUI()
+    end)
     matrix.Caption(label, "Reload UI")
     SetThemedColor(label, COLORS.gold)
     reload:SetHandler("OnMouseEnter", function(control)
@@ -1775,6 +1782,8 @@ local function UpdateBuffs(strip, unit, now, visible, includeUtility)
     if not visible then return end
     local effects = strip.effects
     local count = ReadBuffs(effects, unit, now, includeUtility)
+    local feature = unit == PLAYER and "player-buffs" or (unit == "companion" and "companion-buffs" or "group-buffs")
+    playerLayout.trace.Sample(feature, "count", count, "utility", includeUtility)
 
     local size = strip.size
     local shown = math.min(count, #strip.slots)
@@ -1974,6 +1983,7 @@ local function OnSkillPressed(actionSlot, hotbarCategory)
     if hotbarCategory and hotbarCategory ~= activeCategory then return end
     for _, slot in ipairs(skillBars.active.slots) do
         if slot.actionSlot == actionSlot and IsSlotUsed(actionSlot, activeCategory) then
+            playerLayout.trace.Sample("skill-press", actionSlot, activeCategory)
             local press = { category = activeCategory, actionId = GetSlotBoundId(actionSlot, activeCategory) }
             slot.press = press
             SetSkillPressed(slot, slot.category == activeCategory)
@@ -2242,6 +2252,7 @@ function skillMotion.RememberCast(actionSlot)
 end
 
 function skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
+    playerLayout.trace.Sample("skill-expiry-alert", actionSlot, category)
     local floats = skillMotion.floats
     for _, card in ipairs(floats.cards) do
         if card.started and card.abilityId == state.actionId and now - card.endedAt < 0.3 then return end
@@ -2447,6 +2458,7 @@ local function RefreshQuickslotBindings()
         end
     end
     local useBanditsOrder = next(banditsBindings) ~= nil
+    playerLayout.trace.Sample("quickslot-bindings", "bandits-order", useBanditsOrder, "show-hotkeys", settings.showQuickslotHotkeys)
     for index, slot in ipairs(quickslots.slots) do
         local wheelSlot = useBanditsOrder and BANDITS_QUICKSLOT_ORDER[index] or index
         local binding, full = GeurtsWoodlandQuickslotPicker:GetTileBinding(QUICKSLOT_BINDING_PREFIX .. wheelSlot)
@@ -2726,6 +2738,7 @@ end
 
 function groupActions.Activate(action)
     if not action.mode then return end
+    playerLayout.trace.Event("group-action", action.mode)
     if action.mode == "Leave Group" then
         if GetGroupSize() > 0 then ZO_Dialogs_ShowPlatformDialog("GROUP_LEAVE_DIALOG") end
         return
@@ -2760,7 +2773,10 @@ function groupActions.Create(details)
     local travelLabel
     action.travelButton, travelLabel = CreateHudButton(details, 58, 18, 142, 14, function()
         local target = groupActions.TravelTarget(action.tag, GetLocalPlayerGroupUnitTag())
-        if target and target == action.travelTarget then JumpToGroupMember(target) end
+        if target and target == action.travelTarget then
+            playerLayout.trace.Event("travel-to-group-member")
+            JumpToGroupMember(target)
+        end
     end)
     travelLabel:SetText("Travel")
     action.travelButton.tooltip = "Travel to Player"
@@ -3285,6 +3301,7 @@ local function UpdateGroup(now, refreshBuffs)
     groupLayout.size = size
     local ownTag = size > 0 and GetLocalPlayerGroupUnitTag()
     groupLayout:UpdateCompanion(ownTag)
+    playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
     local visible = size > 0 or groupLayout.companionVisible
     groupWindow:SetHidden(not visible)
     if not visible then return end
@@ -3693,6 +3710,8 @@ local function Refresh()
     playerLayout.panels:Arrange(playerLayout.panels.drag and playerLayout.panels.drag.target)
     nativePanels:Update()
     if refreshDetails then
+        playerLayout.trace.Sample("panels-update", "player", not playerWindow:IsHidden(), "group", not groupWindow:IsHidden(),
+            "skills", settings.showSkills, "quickslots", settings.showQuickslots, "indicators", settings.showIndicators)
         UpdateIndicators()
         matrix.UpdateChatFrame()
         RefreshHoveredTooltip(now)
@@ -3715,6 +3734,7 @@ local function ResizeWindow(window, layout, baseWidth, scale, width, height)
 end
 
 local function ApplySettings()
+    playerLayout.trace.Event("apply-settings", "enabled", settings.enabled, "scale", settings.scale, "opacity", settings.opacity)
     ApplyTheme()
     if not settings.showQuickslots then GeurtsWoodlandQuickslotPicker:Close() end
     if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
@@ -3759,6 +3779,7 @@ local function UpdateRunning()
     questTracker:SetHUDState(activeCharacter, shouldTick)
     if shouldTick == ticking then return end
     ticking = shouldTick
+    playerLayout.trace.Event("renderer", ticking == true)
     if ticking then
         nextDetailRefresh = 0
         Refresh()
@@ -3781,7 +3802,8 @@ local function UpdateRunning()
     end
 end
 
-function playerLayout.SuspendForTransition()
+function playerLayout.SuspendForTransition(event)
+    playerLayout.trace.Event("transition-suspend", event)
     EVENT_MANAGER:UnregisterForUpdate(playerLayout.transition.updateName)
     activeCharacter = false
     playerLayout.interaction:ClosePlayerDialog()
@@ -3794,6 +3816,7 @@ function playerLayout.SuspendForTransition()
 end
 
 function playerLayout.ResumeAfterTransition()
+    playerLayout.trace.Event("transition-activation")
     if activeCharacter then playerLayout.SuspendForTransition() end
     local transition = playerLayout.transition
     EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
@@ -3807,6 +3830,7 @@ function playerLayout.ResumeAfterTransition()
         if now < resumeAt then return end
         EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
         activeCharacter = true
+        playerLayout.trace.Event("transition-resumed")
         UpdateRunning()
     end)
 end
@@ -3997,6 +4021,7 @@ local function CreateUI()
 end
 
 local function SetOption(key, value)
+    playerLayout.trace.Event("setting", key, value)
     settings[key] = value
     ApplySettings()
     UpdateRunning()
@@ -4497,6 +4522,8 @@ end
 local function OnLoaded(_, addonName)
     if addonName ~= ADDON then return end
     EVENT_MANAGER:UnregisterForEvent(ADDON, EVENT_ADD_ON_LOADED)
+    GeurtsESOBeastLog.Attach("HUD", "GeurtsWoodlandHUDVerboseLog")
+    playerLayout.trace.Event("initialize", GetAPIVersion())
     local defaults = playerLayout.CopyDefault(DEFAULTS)
     defaults.interactionPlacement = nil -- Let existing profiles migrate their legacy toggle first.
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
@@ -4543,6 +4570,7 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEACTIVATED, playerLayout.SuspendForTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PREPARE_FOR_JUMP, playerLayout.SuspendForTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_JUMP_FAILED, function()
+        playerLayout.trace.Event("jump-failed")
         if IsPlayerActivated() then playerLayout.ResumeAfterTransition() end
     end)
     if IsPlayerActivated() then playerLayout.ResumeAfterTransition() end

@@ -1,3 +1,4 @@
+local trace = GeurtsESOBeastLog.For("HUD", "Quickslots")
 local CATEGORY = HOTBAR_CATEGORY_QUICKSLOT_WHEEL
 local EMPTY_ICON = "EsoUI/Art/Quickslots/quickslot_emptySlot.dds"
 local ROWS_PER_PAGE = 11
@@ -126,6 +127,7 @@ local function RestoreAssignment(assignment, slot)
 end
 
 local function MoveAssignment(source, target, assignment)
+    trace.Event("move-request", source, target)
     if source == target or GetCursorContentType() ~= MOUSE_CONTENT_EMPTY
         or IsActionSlotRestricted(source, CATEGORY) or IsActionSlotRestricted(target, CATEGORY)
         or not AssignmentMatches(source, assignment) then return end
@@ -239,11 +241,13 @@ function picker:Filter()
             self.matches[#self.matches + 1] = option
         end
     end
+    trace.Sample("search", "active", query ~= "", "matches", #self.matches)
     self.status:SetText("")
     self:ShowPage(1)
 end
 
 function picker:SelectFilter(filter)
+    trace.Event("filter", filter.label)
     self.activeFilter = filter
     for _, tab in ipairs(self.filterTabs) do
         tab.indicator:SetHidden(tab.filter ~= filter)
@@ -255,6 +259,7 @@ function picker:Open(slot, action)
     if not slot or slot < 1 then return end
     self.slot, self.action = slot, action
     self.options = ReadOptions(slot)
+    trace.Event("picker-open", slot, "options", #self.options)
     self.title:SetText("QuickSlot " .. slot)
     self.clear:SetHidden(not IsSlotUsed(slot, CATEGORY))
     self:UpdateBinding()
@@ -284,6 +289,7 @@ end
 function picker:Bind()
     local layer, category, action = GetActionIndicesFromName(self.action)
     if not layer then return end
+    trace.Event("bind-hotkey", self.slot)
     self:Close()
     ZO_Dialogs_ShowDialog("BINDINGS", {
         layerIndex = layer, categoryIndex = category, actionIndex = action, bindingIndex = 1,
@@ -292,6 +298,7 @@ function picker:Bind()
 end
 
 function picker:ClearSlot()
+    trace.Event("clear-slot", self.slot)
     if self.slot and CallSecureProtected("ClearSlot", self.slot, CATEGORY) then
         self:Close()
     else
@@ -302,8 +309,10 @@ end
 function picker:Choose(option)
     if not self.slot or not option then return end
     if AssignOption(option, self.slot) then
+        trace.Event("assignment-succeeded", self.slot)
         self:Close()
     else
+        trace.Event("assignment-rejected", self.slot)
         self.options = ReadOptions(self.slot)
         self:Filter()
         self.status:SetText("ESO couldn't assign that option. Try another one.")

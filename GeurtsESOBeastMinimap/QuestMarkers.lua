@@ -1,5 +1,6 @@
 GeurtsESOBeastQuestMarkers = {}
 local markers = GeurtsESOBeastQuestMarkers
+local trace = GeurtsESOBeastLog.For("Minimap", "QuestMarkers")
 local assetRoot = "/GeurtsESOBeastMinimap/"
 local compassMarkerSize = 32
 local questFamilies = {
@@ -18,7 +19,6 @@ local offerPinTypes = {}
 local compassDrawLevels = {}
 local texturesStyled = false
 local compassStyled = false
-local floatingMarkersStyled = false
 
 function markers.Category(level, ending, pinType)
     if level == TRACKING_LEVEL_ASSISTED or level == TRACKING_LEVEL_TRACKED then return "quest" end
@@ -158,18 +158,10 @@ local function ApplyCompassStyles()
     compassStyled = true
 end
 
-local function ApplyFloatingMarkerStyles()
-    if floatingMarkersStyled or not SetFloatingMarkerInfo then return end
-    -- Apply once per activation, after the minimap's world-load settling period.
-    floatingMarkersStyled = true
-    for pinType, style in pairs(pinStyles) do
-        SetFloatingMarkerInfo(pinType, compassMarkerSize, style.icon, style.icon, false, false)
-    end
-end
-
 function markers.ApplyNativeStyles()
-    -- Texture redirects and compass styling are session-wide.
+    -- ESO owns floating-marker registration during area loads. Redirect its art once per UI session.
     if not texturesStyled then
+        trace.Event("apply-session-textures", "redirect-supported", RedirectTexture ~= nil)
         RedirectQuestTextures()
         ApplyWorldMapStyles()
         if SecurePostHook and COMPASS and COMPASS.OnAreaAnimationStarted then
@@ -183,14 +175,10 @@ function markers.ApplyNativeStyles()
         texturesStyled = true
     end
     ApplyCompassStyles()
-    ApplyFloatingMarkerStyles()
 end
 
 function markers.Initialize()
     RegisterQuestPinStyles()
-    EVENT_MANAGER:RegisterForEvent("GeurtsESOBeastFloatingMarkers", EVENT_PLAYER_ACTIVATED, function()
-        -- ESO re-registers its floating quest textures on every player activation.
-        floatingMarkersStyled = false
-    end)
     markers.usesFixedReticles = true
+    trace.Event("initialized")
 end

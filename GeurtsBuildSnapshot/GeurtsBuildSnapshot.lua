@@ -1,3 +1,4 @@
+local trace = GeurtsESOBeastLog.For("BuildSnapshot", "Snapshot")
 local ADDON_NAME = "GeurtsBuildSnapshot"
 local PLAYER = "player"
 local FIRST_SKILL_SLOT = ACTION_BAR_FIRST_NORMAL_SLOT_INDEX + 1
@@ -309,6 +310,7 @@ local function CaptureBuild(forceRefresh)
     end
 
     local capturedAt = GetTimeStamp()
+    trace.Sample("capture", "forced", forceRefresh == true, "skill-tree-dirty", skillsDirty, "bindings-dirty", keybindingsDirty)
     local previous = saved.characters[characterId]
     local skillMenu = previous and previous.skillMenu
     -- Skill trees only need rebuilding after skill changes or an explicit capture.
@@ -380,6 +382,7 @@ local function QueueCapture()
 end
 
 local function ExportGuildRoster(guildSlotText)
+    trace.Event("guild-export-requested")
     if not playerActive then
         d("Geurts Build Snapshot: wait until your character has finished loading.")
         return
@@ -440,6 +443,7 @@ local function ExportGuildRoster(guildSlotText)
         members[memberIndex] = member
     end
 
+    trace.Event("guild-export-complete", "members", memberCount, "characters", characterCount)
     saved.guildRoster = {
         guildId = guildId,
         guildName = guildName,
@@ -456,14 +460,18 @@ local function OnLoaded(_, addonName)
         return
     end
     EVENT_MANAGER:UnregisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED)
+    GeurtsESOBeastLog.Attach("BuildSnapshot", "GeurtsBuildSnapshotVerboseLog")
+    trace.Event("initialize", GetAPIVersion())
     saved = ZO_SavedVars:NewAccountWide("GeurtsBuildSnapshotSavedVariables", 1, nil, { characters = {} }, GetWorldName())
 
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_ACTIVATED, function()
+        trace.Event("player-activated")
         playerActive = true
         skillsDirty = true
         CaptureBuild()
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_DEACTIVATED, function()
+        trace.Event("player-deactivated")
         playerActive = false
     end)
 

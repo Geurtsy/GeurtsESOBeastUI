@@ -1,3 +1,4 @@
+local trace = GeurtsESOBeastLog.For("HUD", "Layout")
 GeurtsWoodlandPanelLayout = {}
 local layout = GeurtsWoodlandPanelLayout
 local NAME = "GeurtsWoodlandPanelLayout"
@@ -234,6 +235,7 @@ function layout:CloseMenu()
 end
 
 function layout:ShowMenu(target)
+    trace.Event("panel-menu", target.key)
     local x, y = GetUIMousePosition()
     local left, top, right, bottom = self.root:GetScreenRect()
     x = (x - left) * self.root:GetWidth() / (right - left)
@@ -246,6 +248,7 @@ function layout:ShowMenu(target)
 end
 
 function layout:ResetTarget(target, positionOnly)
+    trace.Event("reset-panel", target.key, "position-only", positionOnly)
     self.resetPriority = target
     if not positionOnly then
         if target.resize then target.resize(self.defaults.panelScales and self.defaults.panelScales[target.sizeKey] or 1) end
@@ -305,6 +308,7 @@ function layout:Move()
 end
 
 function layout:FinishDrag(commit)
+    if self.drag then trace.Event("drag-finished", "commit", commit) end
     if not self.drag then return end
     if commit then self:Move() end
     self.drag = nil
@@ -313,6 +317,7 @@ function layout:FinishDrag(commit)
 end
 
 function layout:StartDrag(target, surface, corner)
+    trace.Event("drag-started", target.key, "resize", corner ~= nil)
     self:FinishDrag(false)
     local left, top, right, bottom = self.root:GetScreenRect()
     local scaleX, scaleY = (right - left) / self.root:GetWidth(), (bottom - top) / self.root:GetHeight()

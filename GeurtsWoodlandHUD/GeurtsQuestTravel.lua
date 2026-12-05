@@ -1,3 +1,4 @@
+local trace = GeurtsESOBeastLog.For("HUD", "QuestTravel")
 GeurtsWoodlandQuestTravel = {}
 local travel = GeurtsWoodlandQuestTravel
 
@@ -102,6 +103,7 @@ local function CanTravel()
 end
 
 local function ConfirmTravel(node, name, questName, origin, session)
+    trace.Event("confirm-travel", "wayshrine", session ~= nil)
     if not CanTravel() or (origin and ActiveWayshrine() ~= origin) then
         Alert("You cannot travel to a wayshrine right now.")
         return
@@ -158,6 +160,7 @@ local function ResolveDestination(request)
 end
 
 local function OpenRecall(questIndex, questId)
+    trace.Event("recall-lookup")
     pending = nil
     ZO_WorldMap_ShowQuestOnMap(questIndex)
     local ping = ZO_WorldMap_GetQuestPingData()
@@ -229,6 +232,7 @@ local function ReturnToPicker(session)
 end
 
 local function FinishShrineLookup(request, x, y)
+    trace.Event("wayshrine-lookup-finished", "has-location", x ~= nil and y ~= nil)
     if pending ~= request then return end
     local validQuest = IsValidQuestIndex(request.index) and GetJournalQuestId(request.index) == request.id
     local canResolve = validQuest and ActiveWayshrine() == request.origin and CanTravel()
@@ -287,6 +291,7 @@ local function IsAimingAtWayshrine()
 end
 
 function travel.Open(questIndex, questId, session)
+    trace.Event("travel-request", "wayshrine", session ~= nil)
     if ZO_Dialogs_IsShowingDialog() then return end
     if not IsValidQuestIndex(questIndex) or GetJournalQuestId(questIndex) ~= questId then
         ReturnToPicker(session)
@@ -332,6 +337,7 @@ local function ListQuests()
 end
 
 local function RegisterPicker(style)
+    trace.Event("register-picker")
     local width, inset, rowHeight, visibleRows = 572, 18, 46, 7
     local listTop, rowGap, scrollWidth, travelWidth = 130, 4, 16, 128
     local rowWidth = width - 2 * inset - scrollWidth
@@ -488,6 +494,7 @@ function travel.Initialize(style, enabled)
 end
 
 function travel.Suspend()
+    trace.Event("transition-suspend")
     preferredQuestId = nil
     CloseShrineSession(false)
 end

@@ -1,3 +1,4 @@
+local trace = GeurtsESOBeastLog.For("HUD", "Interaction")
 GeurtsWoodlandInteractionPanel = {}
 local panel = GeurtsWoodlandInteractionPanel
 
@@ -154,6 +155,7 @@ function panel:CreatePromptView()
 end
 
 function panel:Initialize(parent, skillPanel, style)
+    trace.Event("initialize")
     self.skillPanel = skillPanel
     self.style, self.suppressed, self.travelViews = style, {}, {}
     self.control = style.Control(parent, CT_CONTROL, 1, 1, 0, 0)
@@ -224,6 +226,9 @@ end
 
 function panel:RenderPrompt(view, prompt)
     local previous = view.prompt
+    if (previous ~= nil) ~= (prompt ~= nil) then
+        trace.Event("prompt-visibility", prompt ~= nil)
+    end
     view.prompt = prompt
     view.control:SetHidden(not prompt)
     if not prompt then return end
@@ -468,6 +473,7 @@ function panel:ClosePlayerDialog()
 end
 
 function panel:HookPlayerInteraction()
+    trace.Event("hook-player-dialog")
     local manager = PLAYER_TO_PLAYER
     if self.playerHooked or not manager or not manager.StartInteraction or not manager.ShowPlayerInteractMenu then return end
     ZO_PreHook(manager, "StartInteraction", function(owner)
@@ -624,6 +630,7 @@ function panel:RestoreTravel()
 end
 
 function panel:UpdateTravel()
+    trace.Sample("travel-confirmation-update")
     local dialog
     if not IsInGamepadPreferredMode() then
         for _, name in ipairs(TRAVEL_DIALOGS) do
@@ -688,6 +695,7 @@ end
 
 function panel:ConfigureTravel(enabled)
     if enabled == self.watchingTravel then return end
+    trace.Event("travel-dialog", "enabled", enabled == true)
     self.watchingTravel = enabled
     if enabled then
         self:UpdateTravel()
