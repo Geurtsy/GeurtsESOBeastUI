@@ -75,6 +75,7 @@ local mapTitle, mapZone = "", ""
 local northLabel
 local defaults = {
     enabled = true, opacity = 100, lockLayout = false,
+    combatVisibility = "always", worldCombatVisibility = "always",
     showLocation = true, showZone = true, showObjective = true, showObjectiveDistance = true,
     showNorth = true, showQuestRoute = true, showWorldPinHover = true,
     showZoomControls = true, showMapPinTooltips = true, openMapAtQuest = true,
@@ -90,7 +91,13 @@ local settings
 local pinScale, edge
 local dataAt, syncAt, pauseUntil = 0, 0, 0
 local markerCount, dotCount = 0, 0
-local playerActive = false
+local playerActive, inCombat = false, false
+
+local function ShowsForCombat(mode)
+    if mode == "combat" then return inCombat == true end
+    if mode == "peace" then return not inCombat end
+    return true
+end
 
 local function Texture(parent, width, height, color, level, path)
     local control = wm:CreateControl(nil, parent, CT_TEXTURE)
@@ -1429,6 +1436,13 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
     HideExtraWorldGuides(count + 1)
 end
 
+local function SetRenderingReady(ready)
+    if renderingReady == ready then return end
+    renderingReady = ready
+    if ready then trace.Event("render-resumed") end
+    minimapFragment:Refresh()
+end
+
 local function Update()
     if not playerActive or jumpPending then return end
     if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then
@@ -1437,15 +1451,20 @@ local function Update()
         return
     end
     if GetFrameTimeMilliseconds() < worldResumeAt then return end
-    if not renderingReady then
-        renderingReady = true
-        trace.Event("render-resumed")
-        minimapFragment:Refresh()
+    if not ShowsForCombat(settings.combatVisibility) then
+        if renderingReady then
+            SetRenderingReady(false)
+            HideExtraWorldGuides(1)
+            if updateWaypointWorldGuide then updateWaypointWorldGuide() end
+            if updateWorldPinLabel then updateWorldPinLabel() end
+        end
+        return
     end
+    SetRenderingReady(true)
     local worldReady = IsWorldReady()
     if worldReady then questMarkersStyle.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
-    local camera = project and readWorldCamera and readWorldCamera()
+    local camera = project and ShowsForCombat(settings.worldCombatVisibility) and readWorldCamera and readWorldCamera()
     local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(settings.showWorldPinHover and camera or nil)
     local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
     trace.Sample("render-world", "projector", project ~= nil, "camera", camera ~= nil,
@@ -1474,10 +1493,7 @@ end
 
 local function SuspendRendering()
     EVENT_MANAGER:UnregisterForUpdate(addonName)
-    if renderingReady then
-        renderingReady = false
-        minimapFragment:Refresh()
-    end
+    if renderingReady then SetRenderingReady(false) end
     viewport:SetHidden(true)
     ResetWorldGuides()
 end
@@ -1487,6 +1503,12 @@ local function ResumeRendering()
     if settings.enabled and playerActive and not jumpPending then
         EVENT_MANAGER:RegisterForUpdate(addonName, updateMs, Update)
     end
+end
+
+function GeurtsESOBeastMinimap_ToggleVisibility()
+    if not settings then return end
+    settings.enabled = not settings.enabled
+    ResumeRendering()
 end
 
 local function RegisterSettings()
@@ -1545,6 +1567,16 @@ local function RegisterSettings()
         }
     end
 
+    local combatChoices, combatValues = {"Always", "In combat only", "Out of combat only"}, {"always", "combat", "peace"}
+    local function CombatVisibility(name, key, tooltip)
+        return {
+            type = "dropdown", name = name, tooltip = tooltip, choices = combatChoices,
+            choicesValues = combatValues, default = defaults[key],
+            getFunc = function() return settings[key] end,
+            setFunc = function(value) settings[key] = value end,
+        }
+    end
+
     local function InvalidatePins() dataAt = 0 end
     local function WorldQuestsAreOff() return not settings.pinFilters.replaceNativeMarkers end
     local pins, worldQuests = {}, nil
@@ -1558,6 +1590,8 @@ local function RegisterSettings()
     menu:RegisterOptionControls(panelName, {
         Checkbox("Enable minimap and world guides", "enabled", ResumeRendering,
             "Turn the minimap and its 3D guides on or off. Native quest marker artwork is set when the add-on loads."),
+        CombatVisibility("Minimap and world guides visibility", "combatVisibility",
+            "Choose when the minimap and ESO Beast's 3D quest and waypoint guides appear."),
         Slider("Map size (px)", "mapSize", minSize, maxSize, 1, defaultSize, function(value)
             settings.mapSize = ClampInteger(value, minSize, maxSize, defaultSize)
             Layout()
@@ -1572,6 +1606,8 @@ local function RegisterSettings()
             if locked then FinishLayoutDrag(false) end
         end, "Disable moving and resizing by dragging."),
         { type = "header", name = "World guides" },
+        CombatVisibility("World guides visibility", "worldCombatVisibility",
+            "Choose when to show ESO Beast's 3D guides while the minimap is visible."),
         worldQuests,
         Checkbox("Only tracked objectives", "worldTrackedOnly", InvalidatePins,
             "Filter guides for accepted quests to the ones you track. Available quest givers have a separate setting.", WorldQuestsAreOff),
@@ -1673,7 +1709,10 @@ local function OnLoad(_, name)
     questMarkersStyle.Initialize()
     CreateUI()
     RegisterSettings()
-    playerActive = IsPlayerActivated()
+    playerActive, inCombat = IsPlayerActivated(), IsUnitInCombat("player")
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_COMBAT_STATE, function(_, active)
+        inCombat = active
+    end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_MAP_PING, OnMapPing)
     local function RefreshQuestOffers()
         questOffers.Invalidate()
@@ -1707,7 +1746,7 @@ local function OnLoad(_, name)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
         questOffers.Invalidate()
-        playerActive, jumpPending = true, false
+        playerActive, jumpPending, inCombat = true, false, IsUnitInCombat("player")
         ResumeRendering()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_DEACTIVATED, function()

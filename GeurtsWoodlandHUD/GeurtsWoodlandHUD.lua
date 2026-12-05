@@ -135,6 +135,8 @@ local THEMES = {
 local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
+    buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
+    questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = true,
     hideDefaultCompanion = true, hideDefaultAttributes = true, hideDefaultBuffs = true,
     hideDefaultSkills = true, hideDefaultQuickslot = true, replaceDefaultCompass = true,
@@ -216,6 +218,14 @@ local playerLayout = {
     lootLog = GeurtsWoodlandLootLog,
     panels = GeurtsWoodlandPanelLayout,
     transition = {updateName = ADDON .. "ResumeAfterLoading", settleMs = 600},
+    hotkeys = {
+        {id = "SETTINGS", name = "Open ESO Beast settings"},
+        {id = "LOCK_LAYOUT", name = "Toggle HUD layout lock", key = "lockHudLayout"},
+        {id = "LOOT_LOG", name = "Toggle Loot Log", key = "showLootLog"},
+        {id = "QUEST_TRACKER", name = "Toggle Quest Tracker", key = "showQuestTracker"},
+        {id = "UPKEEP", name = "Toggle Upkeep panel", key = "showIndicators"},
+        {id = "MINIMAP", name = "Toggle minimap and world guides"},
+    },
     sections = {
         buffs = { name = "Buffs and character name", x = "buffsOffsetX", y = "buffsOffsetY" },
         attributes = { name = "Resources", x = "attributesOffsetX", y = "attributesOffsetY" },
@@ -246,6 +256,12 @@ local matrix = {
 local sceneShowing, activeCharacter, ticking = false, false, false
 local nextDetailRefresh = 0
 local hoveredSlot, openTooltip
+
+function playerLayout:ShowsForCombat(mode)
+    if mode == "combat" then return self.inCombat == true end
+    if mode == "peace" then return not self.inCombat end
+    return true
+end
 
 local function Clamp(value, minimum, maximum)
     return math.max(minimum, math.min(maximum, value))
@@ -1164,7 +1180,7 @@ function indicatorLayout.SetCapacity(label, used, usable)
 end
 
 local function UpdateIndicators()
-    local visible = settings.enabled and settings.showIndicators
+    local visible = settings.enabled and settings.showIndicators and playerLayout:ShowsForCombat(settings.upkeepCombatVisibility)
     indicators.control:SetHidden(not visible)
     if not visible then return end
     local foodName, foodTime = ReadFoodStatus()
@@ -3382,8 +3398,12 @@ function playerLayout:SectionPosition(id, y)
     return settings[section.x], y + settings[section.y]
 end
 
-function playerLayout:QuickslotsVisible()
+function playerLayout:QuickslotsEnabled()
     return settings.showQuickslots and (settings.showQuickslotWheel or settings.showActiveQuickslot)
+end
+
+function playerLayout:QuickslotsVisible()
+    return self:QuickslotsEnabled() and self:ShowsForCombat(settings.quickslotsCombatVisibility)
 end
 
 function playerLayout:PositionInteractionPanel(width, height, x, top, scale)
@@ -3522,7 +3542,7 @@ local function UpdatePlayer(now, refreshDetails)
     end
     local showingInteraction = interaction:UpdateHud(interactionTargetVisible)
     local hideAbilities = not skillsVisible or (showingInteraction and placement == "abilities")
-    local buffsVisible = settings.showBuffs
+    local buffsVisible = settings.showBuffs and playerLayout:ShowsForCombat(settings.buffsCombatVisibility)
     local quickslotsVisible = playerLayout:QuickslotsVisible()
     playerWindow:SetHidden(not (nameVisible or attributesVisible or skillsVisible or buffsVisible or quickslotsVisible))
     playerName:SetHidden(not nameVisible)
@@ -3553,7 +3573,11 @@ local function UpdatePlayer(now, refreshDetails)
     quickslots.control:SetHidden(not quickslotsVisible)
     quickslots.background:SetHidden(not quickslotsVisible)
     quickslots.moveHandle:SetHidden(settings.lockHudLayout)
-    if quickslotsVisible then UpdateQuickslots(refreshDetails) end
+    if quickslotsVisible then
+        UpdateQuickslots(refreshDetails)
+    else
+        GeurtsWoodlandQuickslotPicker:Close()
+    end
     skillPanel:SetHidden(hideAbilities)
     if showBackup then
         UpdateSkillRow(skillBars.back, shownBackup, activeBar, settings.showBackBarHotkeys and keyHeight or 0, now)
@@ -3677,7 +3701,7 @@ function nativePanels:Update()
                 end
                 add(controls, ZO_ActionBar1KeybindBG)
             end
-            if settings.hideDefaultQuickslot and playerLayout:QuickslotsVisible() then
+            if settings.hideDefaultQuickslot and playerLayout:QuickslotsEnabled() then
                 local quickslot = ZO_ActionBar_GetButton(GetCurrentQuickslot(), QUICKSLOT_CATEGORY)
                 add(controls, quickslot and quickslot.slot)
             end
@@ -3785,7 +3809,8 @@ local function ApplySettings()
     groupWindow:SetAlpha(opacity)
     groupLayout:AnchorWindow()
     local indicatorPanel = indicators.control
-    indicatorPanel:SetHidden(not ticking or not settings.enabled or not settings.showIndicators)
+    indicatorPanel:SetHidden(not ticking or not settings.enabled or not settings.showIndicators
+        or not playerLayout:ShowsForCombat(settings.upkeepCombatVisibility))
     indicatorPanel:SetAlpha(opacity)
     cursorHotkey.control:SetAlpha(opacity)
     matrix.PositionIndicators()
@@ -3803,9 +3828,10 @@ local function UpdateRunning()
     local shouldTick = settings.enabled and activeCharacter and sceneShowing
     playerLayout.interaction:ConfigureTravel(settings.enabled and activeCharacter and settings.showSkills
         and settings.showWayshrineQuestPicker and settings.interactionPlacement ~= "off")
-    cursorHotkey.control:SetHidden(not shouldTick or not settings.showCursorHotkey or IsInGamepadPreferredMode())
-    questTracker:SetHUDState(activeCharacter, shouldTick)
-    playerLayout.lootLog:SetVisible(shouldTick and settings.showLootLog)
+    cursorHotkey.control:SetHidden(not shouldTick or not settings.showCursorHotkey or IsInGamepadPreferredMode()
+        or not playerLayout:ShowsForCombat(settings.cursorCombatVisibility))
+    questTracker:SetHUDState(activeCharacter, shouldTick and playerLayout:ShowsForCombat(settings.questCombatVisibility))
+    playerLayout.lootLog:SetVisible(shouldTick and settings.showLootLog and playerLayout:ShowsForCombat(settings.lootCombatVisibility))
     if shouldTick == ticking then return end
     ticking = shouldTick
     playerLayout.trace.Event("renderer", ticking == true)
@@ -3859,6 +3885,7 @@ function playerLayout.ResumeAfterTransition()
         if now < resumeAt then return end
         EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
         activeCharacter = true
+        playerLayout.inCombat = IsUnitInCombat(PLAYER)
         playerLayout.trace.Event("transition-resumed")
         UpdateRunning()
     end)
@@ -4010,6 +4037,7 @@ local function CreateUI()
         KEYBINDINGS_MANAGER:RegisterCallback(callback, function()
             RefreshQuickslotBindings()
             GeurtsWoodlandQuickslotPicker:UpdateBinding()
+            for _, refresh in pairs(playerLayout.refreshHotkeyLabels or {}) do refresh() end
         end)
     end
     local moveWidth, moveHeight, moveInset = 48, 28, 8
@@ -4079,6 +4107,24 @@ local function SetOption(key, value)
     UpdateGroupPreview()
     UpdateSkillPreview()
     UpdatePlayerAlertPreview()
+end
+
+function GeurtsWoodlandHUD_RunHotkey(id)
+    if not settings or not activeCharacter then return end
+    if id == "SETTINGS" then
+        playerLayout:OpenSettings()
+        return
+    end
+    if id == "MINIMAP" then
+        if GeurtsESOBeastMinimap_ToggleVisibility then GeurtsESOBeastMinimap_ToggleVisibility() end
+        return
+    end
+    for _, shortcut in ipairs(playerLayout.hotkeys) do
+        if shortcut.id == id and shortcut.key then
+            SetOption(shortcut.key, not settings[shortcut.key])
+            break
+        end
+    end
 end
 
 function playerLayout:OpenSettings()
@@ -4262,7 +4308,13 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
 
         local function MatchAllWords(text, words)
             for _, word in ipairs(words) do
-                if not text:find(word, 1, true) then return false end
+                local start = text:find(word, 1, true)
+                if #word <= 2 then
+                    while start and start > 1 and text:sub(start - 1, start - 1):match("%w") do
+                        start = text:find(word, start + 1, true)
+                    end
+                end
+                if not start then return false end
             end
             return true
         end
@@ -4488,9 +4540,61 @@ local function RegisterSettings()
         local panels = playerLayout.panels
         panels:ResetTarget(panels.targets[playerLayout.lootLog.panel])
     end
+    local combatChoices, combatValues = {"Always", "In combat only", "Out of combat only"}, {"always", "combat", "peace"}
+    local function CombatVisibility(name, key, tooltip)
+        return {
+            type = "dropdown", name = name, settingKey = key, tooltip = tooltip,
+            choices = combatChoices, choicesValues = combatValues, default = DEFAULTS[key],
+            getFunc = function() return settings[key] end,
+            setFunc = function(value) SetOption(key, value) end,
+        }
+    end
+    local combatDisplay = {name = "Combat Display", controls = {
+        CombatVisibility("Loot Log visibility", "lootCombatVisibility",
+            "Choose when the Loot Log is visible. It can still record rewards while hidden."),
+        CombatVisibility("Quest Tracker visibility", "questCombatVisibility",
+            "Choose when the custom tracker is visible. Quest map filters and Native ESO UI preferences still apply."),
+        CombatVisibility("Upkeep panel visibility", "upkeepCombatVisibility"),
+        CombatVisibility("Player buff visibility", "buffsCombatVisibility"),
+        CombatVisibility("QuickSlot bar visibility", "quickslotsCombatVisibility",
+            "Choose when the bar is visible. QuickSlot keybindings still work when the bar is hidden."),
+        CombatVisibility("Cursor Key visibility", "cursorCombatVisibility"),
+    }}
+    local hotkeys = {name = "Hotkeys", controls = {
+        {type = "description", text = "Select a key button to assign a shortcut. Existing QuickSlot bindings are in ESO's Controls menu."},
+    }}
+    for _, shortcut in ipairs(playerLayout.hotkeys) do
+        local actionName = "GEURTS_WOODLAND_" .. shortcut.id
+        hotkeys.controls[#hotkeys.controls + 1] = {
+            type = "custom", minHeight = 30, maxHeight = 30,
+            createFunc = function(control)
+                local width = control:GetWidth()
+                local label = Label(control, width - 155, 30, 0, 0, 15, COLORS.text, nil, true, true)
+                label:SetText(shortcut.name)
+                local button, valueLabel = CreateHudButton(control, 144, 28, width - 144, 0, function()
+                    local layer, category, action = GetActionIndicesFromName(actionName)
+                    if not layer then return end
+                    ZO_Dialogs_ShowDialog("BINDINGS", {
+                        layerIndex = layer, categoryIndex = category, actionIndex = action, bindingIndex = 1,
+                        localizedActionName = GetString(_G["SI_BINDING_NAME_" .. actionName]),
+                    })
+                end, {rounded = true})
+                local function RefreshBinding()
+                    local available = shortcut.id ~= "MINIMAP" or GeurtsESOBeastMinimap_ToggleVisibility ~= nil
+                    button:SetEnabled(available)
+                    local binding = ZO_Keybindings_GetHighestPriorityBindingStringFromAction(actionName)
+                    local text = binding and binding ~= "" and binding or "Unbound"
+                    valueLabel:SetText(available and text or "Minimap disabled")
+                end
+                playerLayout.refreshHotkeyLabels = playerLayout.refreshHotkeyLabels or {}
+                playerLayout.refreshHotkeyLabels[actionName] = RefreshBinding
+                RefreshBinding()
+            end,
+        }
+    end
     local pickerChoices, pickerValues = GeurtsWoodlandQuickslotPicker.FilterChoices()
     local features = {
-        nativeUI,
+        combatDisplay, hotkeys, nativeUI,
         { name = "Player Attributes", controls = {
             Checkbox("Player attributes", "showAttributes", "Magicka, Health, Stamina, and their secondary meters."),
             { type = "header", name = "Resource values" },
@@ -4871,6 +4975,7 @@ local function OnLoaded(_, addonName)
         settings.playerWidth, settings.playerHeight = previousSize, previousSize
         settings.playerSize = nil
     end
+    playerLayout.inCombat = IsUnitInCombat(PLAYER)
     CreateUI()
     groupActions.RegisterDialog()
     ApplySettings()
@@ -4884,6 +4989,12 @@ local function OnLoaded(_, addonName)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECT_UPDATE, skillMotion.OnEffectUpdate)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAMEPAD_PREFERRED_MODE_CHANGED, UpdateRunning)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
+        playerLayout.inCombat = inCombat
+        nextDetailRefresh = 0
+        UpdateRunning()
+        if ticking then Refresh() end
+    end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
     EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED, function(_, changed)
@@ -4902,5 +5013,11 @@ end
 for index = 1, QUICK_SLOTS do
     ZO_CreateStringId("SI_BINDING_NAME_" .. QUICKSLOT_BINDING_PREFIX .. index, "Select quickslot " .. index)
 end
+function playerLayout:RegisterShortcutNames()
+    for _, shortcut in ipairs(self.hotkeys) do
+        ZO_CreateStringId("SI_BINDING_NAME_GEURTS_WOODLAND_" .. shortcut.id, shortcut.name)
+    end
+end
+playerLayout:RegisterShortcutNames()
 
 EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ADD_ON_LOADED, OnLoaded)
