@@ -1,114 +1,28 @@
-using System.Diagnostics;
+using Theme = GeurtsESOBeastUI.InstallerTheme;
 
 namespace GeurtsESOBeastUI;
 
-internal sealed class InstallerForm : Form
+internal sealed partial class InstallerForm : Form
 {
-    private static readonly Color Background = Color.FromArgb(20, 28, 26);
-    private static readonly Color Surface = Color.FromArgb(31, 43, 38);
-    private static readonly Color Foreground = Color.FromArgb(234, 244, 237);
-    private static readonly Color Muted = Color.FromArgb(176, 198, 186);
-    private static readonly Color Accent = Color.FromArgb(120, 215, 161);
     private readonly GitHubReleases github = new();
     private readonly CancellationTokenSource closing = new();
-    private readonly Label installed = Caption(fontSize: 11);
-    private readonly Label latest = Caption(fontSize: 11);
-    private readonly Label status = Caption(fontSize: 10);
-    private readonly TextBox notes = new()
-    {
-        Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-        BackColor = Surface, ForeColor = Foreground, BorderStyle = BorderStyle.FixedSingle,
-        Dock = DockStyle.Fill, TabStop = false,
-    };
-    private readonly TextBox path = new()
-    {
-        ReadOnly = true, BackColor = Surface, ForeColor = Foreground, BorderStyle = BorderStyle.FixedSingle,
-        Dock = DockStyle.Fill, AccessibleName = "ESO AddOns folder",
-    };
-    private readonly CheckBox automatic = new()
-    {
-        Text = "Update installer and add-on automatically", AutoSize = true, ForeColor = Foreground,
-        Margin = new Padding(0, 3, 0, 7),
-    };
-    private readonly Button browse = MakeButton("Browse");
-    private readonly Button detect = MakeButton("Auto-detect");
     private bool autoDetectFolder;
-    private readonly Button check = MakeButton("Check for updates");
-    private readonly Button install = MakeButton("Install / Update", primary: true);
+    private Version? availableVersion;
 
     internal InstallerForm(UpdaterSettings? resume = null)
     {
-        Text = $"Geurts ESO Beast UI Installer v{SelfUpdater.CurrentVersion}";
-        Font = new Font("Segoe UI", 10);
-        BackColor = Background;
-        ForeColor = Foreground;
-        Icon = SystemIcons.Application;
-        StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(620, 430);
-        MinimumSize = new Size(590, 440);
-        AutoScaleMode = AutoScaleMode.Dpi;
-
+        BuildLayout();
         var configured = resume ?? UpdaterSettings.Load();
         autoDetectFolder = configured.UsesAutoDetection;
         path.Text = configured.ResolveAddOnsPath() ?? "";
         automatic.Checked = configured.AutoUpdate || (resume is null && !UpdaterSettings.IsConfigured);
         UpdateInstalledLabel();
-        latest.Text = "Latest release    Checking GitHub";
-        status.Text = "Checking GitHub for the latest release.";
-        var panel = new TableLayoutPanel
+
+        Shown += async (_, _) =>
         {
-            BackColor = Background, ColumnCount = 1, RowCount = 8, Dock = DockStyle.Fill, Padding = new Padding(20, 14, 20, 10),
+            await RunAsync(resume is null ? CheckAsync : InstallAsync);
+            if (!IsDisposed) path.DeselectAll();
         };
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (var height in new[] { 45, 52, 23 })
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        foreach (var height in new[] { 38, 34, 40, 34 })
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-
-        panel.Controls.Add(Caption("Geurts ESO Beast UI", 22, bold: true), 0, 0);
-        var versions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-        versions.Controls.Add(installed);
-        versions.Controls.Add(latest);
-        panel.Controls.Add(versions, 0, 1);
-        panel.Controls.Add(Caption("Release notes", 10, bold: true), 0, 2);
-        panel.Controls.Add(notes, 0, 3);
-
-        var location = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Padding = new Padding(0, 5, 0, 0) };
-        location.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        location.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        location.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        location.Controls.Add(Caption("ESO AddOns", 10), 0, 0);
-        location.Controls.Add(path, 1, 0);
-        location.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        location.Controls.Add(browse, 2, 0);
-        location.Controls.Add(detect, 3, 0);
-        panel.Controls.Add(location, 0, 4);
-
-        var options = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(0, 5, 0, 0), WrapContents = false };
-        options.Controls.Add(automatic);
-        var link = new LinkLabel
-        {
-            Text = "GitHub repository", AutoSize = true, LinkColor = Accent, ActiveLinkColor = Foreground,
-            VisitedLinkColor = Accent, Margin = new Padding(12, 4, 0, 0),
-        };
-        link.LinkClicked += (_, _) => Process.Start(new ProcessStartInfo(GitHubReleases.RepositoryUrl) { UseShellExecute = true });
-        options.Controls.Add(link);
-        panel.Controls.Add(options, 0, 5);
-
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        actions.Controls.Add(install);
-        actions.Controls.Add(check);
-        panel.Controls.Add(actions, 0, 6);
-        status.AutoSize = false;
-        status.Dock = DockStyle.Fill;
-        status.ForeColor = Muted;
-        status.TextAlign = ContentAlignment.MiddleLeft;
-        status.AutoEllipsis = true;
-        panel.Controls.Add(status, 0, 7);
-        Controls.Add(panel);
-
-        Shown += async (_, _) => await RunAsync(resume is null ? CheckAsync : InstallAsync);
         check.Click += async (_, _) => await RunAsync(CheckAsync);
         install.Click += async (_, _) => await RunAsync(InstallAsync);
         browse.Click += (_, _) => SelectFolder();
@@ -117,7 +31,7 @@ internal sealed class InstallerForm : Form
             autoDetectFolder = true;
             RefreshFolder();
             UpdateInstalledLabel();
-            status.Text = path.Text.Length > 0 ? "ESO AddOns folder detected." : MissingFolder;
+            SetActivity(path.Text.Length > 0 ? "ESO AddOns folder detected." : MissingFolder, 0);
         };
         automatic.CheckedChanged += async (_, _) =>
         {
@@ -127,7 +41,7 @@ internal sealed class InstallerForm : Form
                 var current = UpdaterSettings.Load();
                 var preferences = current with { AutoUpdate = automatic.Checked };
                 await Task.Run(preferences.Apply);
-                status.Text = automatic.Checked ? "Automatic installer and add-on updates are on." : "Automatic updates are off.";
+                SetActivity(automatic.Checked ? "Automatic installer and add-on updates are on." : "Automatic updates are off.");
             });
         };
         FormClosed += (_, _) =>
@@ -140,6 +54,7 @@ internal sealed class InstallerForm : Form
     private async Task RunAsync(Func<Task> operation)
     {
         install.Enabled = check.Enabled = browse.Enabled = detect.Enabled = automatic.Enabled = false;
+        status.ForeColor = Theme.Text;
         try
         {
             await operation();
@@ -158,25 +73,24 @@ internal sealed class InstallerForm : Form
     private async Task CheckAsync()
     {
         RefreshFolder();
-        status.Text = "Checking GitHub for the latest release.";
+        SetActivity("Checking GitHub for the latest release.", 0);
         var release = await github.GetLatestAsync(closing.Token);
-        ShowRelease(release);
-        var version = UpdateInstalledLabel();
-        status.Text = path.Text.Length == 0 ? MissingFolder
+        var version = ShowRelease(release);
+        SetActivity(path.Text.Length == 0 ? MissingFolder
             : version is null || version < release.Version ? $"v{release.Version} is available."
             : AddonInstaller.NeedsSettingsLibrary(path.Text) ? "Use Install / Update to set up LibAddonMenu-2.0."
-            : "You have the latest add-on version.";
+            : "You have the latest add-on version.");
     }
 
     private async Task InstallAsync()
     {
         RefreshFolder();
         if (path.Text.Length == 0) throw new InvalidOperationException(MissingFolder);
-        status.Text = "Checking and installing from GitHub.";
+        SetActivity("Checking GitHub for updates.", 0);
         var release = await github.GetLatestAsync(closing.Token);
         ShowRelease(release);
         var preferences = new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder);
-        status.Text = "Checking for a new installer.";
+        SetActivity("Checking for a new installer.", 20);
         var replacement = await new SelfUpdater(github).StageUpdateAsync(release, closing.Token);
         if (replacement is not null)
         {
@@ -185,9 +99,10 @@ internal sealed class InstallerForm : Form
             Close();
             return;
         }
-        status.Text = "Checking and installing the add-on.";
+        SetActivity("Checking and installing the add-on.", 40);
         var result = await new AddonInstaller(github).UpdateAsync(path.Text, release, closing.Token);
         UpdateInstalledLabel();
+        SetActivity("Saving update preferences.", 85);
         try
         {
             await Task.Run(preferences.Apply);
@@ -197,8 +112,8 @@ internal sealed class InstallerForm : Form
         {
             throw new InvalidOperationException($"ESOBeast v{result.Installed} is installed. Windows blocked saving the updater settings. {error.Message}", error);
         }
-        status.Text = result.InstallMessage is { } message ? $"{message} Use /reloadui if already in ESO."
-            : $"v{result.Installed} is current. Automatic updates are {(automatic.Checked ? "on" : "off")}.";
+        SetActivity(result.InstallMessage is { } message ? $"{message} Use /reloadui if already in ESO."
+            : $"v{result.Installed} is current. Automatic updates are {(automatic.Checked ? "on" : "off")}.", 100);
         UpdaterSettings.Log(status.Text);
     }
 
@@ -212,15 +127,32 @@ internal sealed class InstallerForm : Form
     private Version? UpdateInstalledLabel()
     {
         var version = path.Text.Length > 0 ? AddonInstaller.GetInstalledVersion(path.Text) : null;
-        installed.Text = $"Installed    {(version is null ? "Not installed" : $"v{version}")}";
+        installed.Text = version is null ? "Not installed" : $"v{version}";
+        if (availableVersion is not null)
+        {
+            var current = version >= availableVersion;
+            availability.ForeColor = current ? Theme.Green : Theme.Amber;
+            availability.Text = current ? "◇ Up to date" : version is null ? "◇ Ready to install" : "◇ Update available";
+        }
         return version;
     }
 
-    private void ShowRelease(Release release)
+    private Version? ShowRelease(Release release)
     {
-        latest.Text = $"Latest release    v{release.Version}";
+        availableVersion = release.Version;
+        latest.Text = $"v{release.Version}";
         var body = release.Notes.Length > 0 ? release.Notes : release.Title;
-        notes.Text = body.Replace("**", "", StringComparison.Ordinal).ReplaceLineEndings();
+        using var bold = new Font(notes.Font, FontStyle.Bold);
+        notes.Clear();
+        foreach (var line in body.ReplaceLineEndings("\n").Split('\n'))
+        {
+            var heading = line.Length > 4 && line.StartsWith("**", StringComparison.Ordinal) && line.EndsWith("**", StringComparison.Ordinal);
+            notes.SelectionColor = heading ? Theme.Text : Theme.Muted;
+            notes.SelectionFont = heading ? bold : notes.Font;
+            notes.AppendText(line.Replace("**", "", StringComparison.Ordinal) + Environment.NewLine);
+        }
+        notes.Select(0, 0);
+        return UpdateInstalledLabel();
     }
 
     private void SelectFolder()
@@ -234,39 +166,26 @@ internal sealed class InstallerForm : Form
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         if (!Path.GetFileName(Path.TrimEndingDirectorySeparator(dialog.SelectedPath)).Equals("AddOns", StringComparison.OrdinalIgnoreCase))
         {
-            status.Text = "Choose the AddOns folder inside the ESO live folder.";
+            SetActivity("Choose the AddOns folder inside the ESO live folder.", 0);
             return;
         }
         autoDetectFolder = false;
         path.Text = dialog.SelectedPath;
         UpdateInstalledLabel();
-        status.Text = "Folder selected. Click Install / Update to save it.";
+        SetActivity("Folder selected. Click Install / Update to save it.", 0);
     }
 
     private void ShowError(Exception error)
     {
-        status.Text = error.Message;
+        SetActivity(error.Message);
+        status.ForeColor = Theme.Amber;
+        if (availableVersion is null)
+        {
+            availability.Text = "Release unavailable";
+            availability.ForeColor = Theme.Amber;
+            notes.Text = "Use Check for updates to try again.";
+        }
         UpdaterSettings.Log(error.Message);
         MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-    }
-
-    private static Label Caption(string text = "", int fontSize = 10, bool bold = false) => new()
-    {
-        Text = text, AutoSize = true, ForeColor = Foreground,
-        Font = new Font("Segoe UI", fontSize, bold ? FontStyle.Bold : FontStyle.Regular),
-        Margin = new Padding(0, 2, 7, 4),
-    };
-
-    private static Button MakeButton(string text, bool primary = false)
-    {
-        var button = new Button
-        {
-            Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat,
-            BackColor = primary ? Accent : Surface, ForeColor = primary ? Background : Foreground,
-            Font = new Font("Segoe UI", 10, FontStyle.Bold), Padding = new Padding(8, 1, 8, 1),
-            Margin = new Padding(0, 0, 8, 0), MinimumSize = new Size(72, 26),
-        };
-        button.FlatAppearance.BorderSize = 0;
-        return button;
     }
 }
