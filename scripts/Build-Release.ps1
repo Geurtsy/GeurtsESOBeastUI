@@ -42,7 +42,7 @@ function New-AddonArchive([string]$Folder, [string]$ArchiveName, [string[]]$File
 $version = Get-AddonVersion 'GeurtsWoodlandHUD'
 if ($Tag -and $Tag -cne "v$version") { throw "Tag $Tag must match the HUD manifest version v$version." }
 $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" @(
-    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsESOBeastLog.lua', 'GeurtsInteractionPanel.lua', 'GeurtsPanelLayout.lua',
+    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsESOBeastLog.lua', 'GeurtsInteractionPanel.lua', 'GeurtsLootLog.lua', 'GeurtsPanelLayout.lua',
     'GeurtsQuestTracker.lua', 'GeurtsQuestTravel.lua', 'GeurtsQuickslots.lua', 'GeurtsSettingsMenu.lua',
     'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
     'MatrixPanel.dds'

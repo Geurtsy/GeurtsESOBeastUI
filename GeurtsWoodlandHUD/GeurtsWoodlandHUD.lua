@@ -149,6 +149,7 @@ local DEFAULTS = {
     primaryStat = "magicka",
     showSkills = true, bothSkills = true, showQuickslots = true,
     interactionPlacement = "standalone", showCursorHotkey = false,
+    lootLogLimit = 100, lootLogEntries = {},
     showQuickslotWheel = true, showActiveQuickslot = true,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
@@ -204,6 +205,7 @@ local playerLayout = {
     trace = GeurtsESOBeastLog.For("HUD", "HUD"),
     widthRatio = 1, controls = {},
     interaction = GeurtsWoodlandInteractionPanel,
+    lootLog = GeurtsWoodlandLootLog,
     panels = GeurtsWoodlandPanelLayout,
     transition = {updateName = ADDON .. "ResumeAfterLoading", settleMs = 600},
     sections = {
@@ -3768,6 +3770,7 @@ local function ApplySettings()
     matrix.UpdateCompass()
     matrix.UpdateChatFrame()
     questTracker:Refresh()
+    playerLayout.lootLog:Anchor()
     cursorHotkey:Anchor()
     nextDetailRefresh = 0
     if ticking then Refresh() end
@@ -3779,6 +3782,7 @@ local function UpdateRunning()
         and settings.interactionPlacement ~= "off")
     cursorHotkey.control:SetHidden(not shouldTick or not settings.showCursorHotkey or IsInGamepadPreferredMode())
     questTracker:SetHUDState(activeCharacter, shouldTick)
+    playerLayout.lootLog:SetVisible(shouldTick)
     if shouldTick == ticking then return end
     ticking = shouldTick
     playerLayout.trace.Event("renderer", ticking == true)
@@ -3847,6 +3851,18 @@ end
 function playerLayout:BindPanelPositions()
     local panels = self.panels
     local function RedrawPlayer() self:PositionPanels() end
+
+    local lootLog = self.lootLog
+    local function AnchorLootLog() lootLog:Anchor() end
+    local lootTarget = panels:PositionTarget(lootLog.panel, "lootLogPosition", AnchorLootLog)
+    panels:EnableResize(lootTarget, "loot", AnchorLootLog)
+    lootTarget.resizeHeight = function(delta) return lootLog:ResizeHeight(delta) end
+    lootTarget.resetSize = function()
+        settings.lootLogHeight = nil
+        lootLog:LayoutHeight()
+    end
+    panels:Bind(lootLog.panel, lootTarget)
+    panels:AddCorners(lootLog.panel)
 
     local function SectionTarget(id, control)
         local target = panels:OffsetTarget(control, self.sections[id], RedrawPlayer, playerWindow, self)
@@ -4010,6 +4026,11 @@ local function CreateUI()
     playerLayout.panels:Initialize(root, settings, {
         Backdrop = Backdrop, Button = CreateHudButton, RoundPanel = matrix.RoundPanel, colors = COLORS,
     }, DEFAULTS)
+    playerLayout.lootLog:Initialize(root, settings, {
+        Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
+        RoundPanel = matrix.RoundPanel, Color = SetThemedColor, colors = COLORS,
+        Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
+    })
     playerLayout:BindPanelPositions()
     root:SetHandler("OnUpdate", matrix.UpdateCompass)
     skillMotion.CreateFloatLane()
