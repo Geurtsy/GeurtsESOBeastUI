@@ -345,6 +345,7 @@ function tracker:FinishResize(save)
         self.settings.questTrackerPosition = drag.position
     else
         self.page, self.pageSize = drag.startPage, drag.startPageSize
+        self.pageQuestId = drag.startQuestId
     end
     self:Anchor()
     if save then
@@ -378,7 +379,7 @@ function tracker:StartResize(horizontal, vertical)
         maxWidth = (horizontal < 0 and right - parentLeft or parentRight - left) / scaleX,
         maxHeight = (vertical < 0 and bottom - parentTop or parentBottom - top) / scaleY,
         startWidth = self.layoutWidth, startHeight = self.layoutHeight,
-        startPage = self.page, startPageSize = self.pageSize,
+        startPage = self.page, startPageSize = self.pageSize, startQuestId = self.pageQuestId,
         width = self.layoutWidth, height = self.layoutHeight,
     }
     self:HideQuestTooltip()
@@ -593,6 +594,8 @@ end
 function tracker:Render(quests, visible, global)
     local panel, style = self.panel, self.style
     if self.resizeDrag and not visible then self:FinishResize(false) end
+    local tooltipRow = self.tooltipRow
+    local tooltipQuestId = tooltipRow and tooltipRow.quest and tooltipRow.quest.id
     local trackedOnly = self.settings.questTrackerTrackedOnly
     if trackedOnly then
         -- The journal is sorted with the focused quest first, followed by tracked quests.
@@ -625,12 +628,26 @@ function tracker:Render(quests, visible, global)
         end
     end
     local pages = math.max(1, math.ceil(questCount / pageSize))
-    if self.pageSize and self.pageSize ~= pageSize then
+    local anchorId = self.pageQuestId
+    if self.resizeDrag then anchorId = self.resizeDrag.startQuestId end
+    local anchorIndex
+    if anchorId then
+        for index, quest in ipairs(quests) do
+            if quest.id == anchorId then
+                anchorIndex = index
+                break
+            end
+        end
+    end
+    if anchorIndex then
+        self.page = math.ceil(anchorIndex / pageSize)
+    elseif self.pageSize and self.pageSize ~= pageSize then
         self.page = math.floor((self.page - 1) * self.pageSize / pageSize) + 1
     end
     self.pageSize = pageSize
     self.page = math.min(self.page, pages)
     local first = (self.page - 1) * pageSize
+    self.pageQuestId = self.page > 1 and (anchorIndex and anchorId or quests[first + 1].id) or nil
     local count = math.min(pageSize, questCount - first)
     for index = #self.rows + 1, count do self.rows[index] = self:CreateRow(index) end
     for index, row in ipairs(self.rows) do
@@ -672,14 +689,21 @@ function tracker:Render(quests, visible, global)
     panel:SetAlpha(self.settings.opacity / 100)
     for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible) end
     panel:SetHidden(not visible)
-    local tooltipRow = self.tooltipRow
-    if tooltipRow then
-        if visible and tooltipRow.quest and self.questTooltip:GetOwner() == panel then
+    if tooltipRow and self.tooltipRow == tooltipRow then
+        if visible and tooltipRow.quest and tooltipRow.quest.id == tooltipQuestId
+            and self.questTooltip:GetOwner() == panel then
             self:ShowQuestTooltip(tooltipRow)
         else
             self:HideQuestTooltip()
         end
     end
+end
+
+function tracker:ShowPage(page)
+    if not self.quests then return end
+    self.page, self.pageQuestId = math.max(1, page), nil
+    local visible = self.settings.enabled and self.settings.showQuestTracker and self.hudVisible
+    self:Render(self.quests, visible, self.filterWorldMap)
 end
 
 function tracker:Refresh()
@@ -725,7 +749,7 @@ function tracker:SetHUDState(hasCharacter, visible)
         local character = GetCurrentCharacterId()
         if self.character ~= character then
             self.character, self.hiddenQuests = character, {}
-            self.page = 1
+            self.page, self.pageQuestId = 1, nil
         end
         self.rebuiltAll = true
     end
@@ -837,12 +861,10 @@ function tracker:Initialize(parent, settings, style)
     BindTooltip(self.footer, "Filter unfinished quests and native quest offers. Focused quests, turn-ins and explicit Show choices stay visible.")
     self.navigation = style.Control(panel, CT_CONTROL, width, NAV_HEIGHT, INSET, 0)
     local previous, previousLabel = style.Button(self.navigation, 48, 20, 0, 0, function()
-        self.page = math.max(1, self.page - 1)
-        self:Refresh()
+        self:ShowPage(self.page - 1)
     end, {rounded = true})
     local next, nextLabel = style.Button(self.navigation, 48, 20, width - 48, 0, function()
-        self.page = self.page + 1
-        self:Refresh()
+        self:ShowPage(self.page + 1)
     end, {rounded = true})
     self.previous, self.next = previous, next
     previousLabel:SetText("Prev")
