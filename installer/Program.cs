@@ -8,11 +8,7 @@ internal static class Program
         try
         {
             if (args.Length == 0)
-            {
-                ApplicationConfiguration.Initialize();
-                Application.Run(new InstallerForm());
-                return 0;
-            }
+                return RunInstaller();
 
             switch (args[0])
             {
@@ -22,6 +18,8 @@ internal static class Program
                 case "--watch" when args.Length == 1:
                     EsoWatcher.Run();
                     return 0;
+                case "--resume-install" when args.Length == 4:
+                    return RunInstaller(new UpdaterSettings(Path.GetFullPath(args[1]), bool.Parse(args[2]), bool.Parse(args[3])));
                 case "--enable-auto" when args.Length is 1 or 2:
                 case "--disable-auto" when args.Length is 1 or 2:
                     var settings = UpdaterSettings.Load();
@@ -31,8 +29,7 @@ internal static class Program
                     return 0;
                 case "--check" when args.Length is 1 or 2:
                 case "--update" when args.Length is 1 or 2:
-                    CheckOrInstallAsync(args).GetAwaiter().GetResult();
-                    return 0;
+                    return CheckOrInstallAsync(args).GetAwaiter().GetResult();
                 default:
                     throw new ArgumentException("Use --check, --update, --enable-auto or --disable-auto, optionally followed by the AddOns path.");
             }
@@ -40,13 +37,20 @@ internal static class Program
         catch (Exception error)
         {
             UpdaterSettings.Log(error.Message);
-            if (args.Length == 0)
+            if (args.Length == 0 || args[0] == "--resume-install")
                 MessageBox.Show(error.Message, "Geurts ESO Beast UI", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
 
-    private static async Task CheckOrInstallAsync(string[] args)
+    private static int RunInstaller(UpdaterSettings? resume = null)
+    {
+        ApplicationConfiguration.Initialize();
+        Application.Run(new InstallerForm(resume));
+        return 0;
+    }
+
+    private static async Task<int> CheckOrInstallAsync(string[] args)
     {
         var path = (args.Length == 2 ? Path.GetFullPath(args[1]) : UpdaterSettings.Load().ResolveAddOnsPath())
             ?? throw new InvalidOperationException("The ESO AddOns folder was not found. Open ESO once or choose the folder in the installer.");
@@ -60,8 +64,16 @@ internal static class Program
         }
         else
         {
+            var replacement = await new SelfUpdater(github).StageUpdateAsync(release, CancellationToken.None);
+            if (replacement is not null)
+            {
+                using var next = SelfUpdater.Start(replacement, "--update", path);
+                await next.WaitForExitAsync();
+                return next.ExitCode;
+            }
             var result = await new AddonInstaller(github).UpdateAsync(path, release, CancellationToken.None);
             UpdaterSettings.Log(result.InstallMessage ?? $"Add-on v{result.Installed} and its settings library are current.");
         }
+        return 0;
     }
 }

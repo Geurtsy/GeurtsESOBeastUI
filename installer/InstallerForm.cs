@@ -27,7 +27,7 @@ internal sealed class InstallerForm : Form
     };
     private readonly CheckBox automatic = new()
     {
-        Text = "Install updates when ESO opens", AutoSize = true, ForeColor = Foreground,
+        Text = "Update installer and add-on automatically", AutoSize = true, ForeColor = Foreground,
         Margin = new Padding(0, 3, 0, 7),
     };
     private readonly Button browse = MakeButton("Browse");
@@ -36,9 +36,9 @@ internal sealed class InstallerForm : Form
     private readonly Button check = MakeButton("Check for updates");
     private readonly Button install = MakeButton("Install / Update", primary: true);
 
-    internal InstallerForm()
+    internal InstallerForm(UpdaterSettings? resume = null)
     {
-        Text = "Geurts ESO Beast UI Installer";
+        Text = $"Geurts ESO Beast UI Installer v{SelfUpdater.CurrentVersion}";
         Font = new Font("Segoe UI", 10);
         BackColor = Background;
         ForeColor = Foreground;
@@ -48,10 +48,10 @@ internal sealed class InstallerForm : Form
         MinimumSize = new Size(590, 440);
         AutoScaleMode = AutoScaleMode.Dpi;
 
-        var configured = UpdaterSettings.Load();
+        var configured = resume ?? UpdaterSettings.Load();
         autoDetectFolder = configured.UsesAutoDetection;
         path.Text = configured.ResolveAddOnsPath() ?? "";
-        automatic.Checked = !UpdaterSettings.IsConfigured || configured.AutoUpdate;
+        automatic.Checked = configured.AutoUpdate || (resume is null && !UpdaterSettings.IsConfigured);
         UpdateInstalledLabel();
         latest.Text = "Latest release    Checking GitHub";
         status.Text = "Checking GitHub for the latest release.";
@@ -108,7 +108,7 @@ internal sealed class InstallerForm : Form
         panel.Controls.Add(status, 0, 7);
         Controls.Add(panel);
 
-        Shown += async (_, _) => await RunAsync(CheckAsync);
+        Shown += async (_, _) => await RunAsync(resume is null ? CheckAsync : InstallAsync);
         check.Click += async (_, _) => await RunAsync(CheckAsync);
         install.Click += async (_, _) => await RunAsync(InstallAsync);
         browse.Click += (_, _) => SelectFolder();
@@ -119,19 +119,16 @@ internal sealed class InstallerForm : Form
             UpdateInstalledLabel();
             status.Text = path.Text.Length > 0 ? "ESO AddOns folder detected." : MissingFolder;
         };
-        automatic.CheckedChanged += (_, _) =>
+        automatic.CheckedChanged += async (_, _) =>
         {
             if (!UpdaterSettings.IsConfigured) return;
-            try
+            await RunAsync(async () =>
             {
                 var current = UpdaterSettings.Load();
-                new UpdaterSettings(current.AddOnsPath, automatic.Checked, current.UsesAutoDetection).Apply();
-                status.Text = automatic.Checked ? "Automatic updates are enabled for ESO launches." : "Automatic updates are off.";
-            }
-            catch (Exception error)
-            {
-                ShowError(error);
-            }
+                var preferences = current with { AutoUpdate = automatic.Checked };
+                await Task.Run(preferences.Apply);
+                status.Text = automatic.Checked ? "Automatic installer and add-on updates are on." : "Automatic updates are off.";
+            });
         };
         FormClosed += (_, _) =>
         {
@@ -178,9 +175,28 @@ internal sealed class InstallerForm : Form
         status.Text = "Checking and installing from GitHub.";
         var release = await github.GetLatestAsync(closing.Token);
         ShowRelease(release);
+        var preferences = new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder);
+        status.Text = "Checking for a new installer.";
+        var replacement = await new SelfUpdater(github).StageUpdateAsync(release, closing.Token);
+        if (replacement is not null)
+        {
+            using var next = SelfUpdater.Start(replacement, "--resume-install", path.Text,
+                preferences.AutoUpdate.ToString(), autoDetectFolder.ToString());
+            Close();
+            return;
+        }
+        status.Text = "Checking and installing the add-on.";
         var result = await new AddonInstaller(github).UpdateAsync(path.Text, release, closing.Token);
         UpdateInstalledLabel();
-        new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder).Apply();
+        try
+        {
+            await Task.Run(preferences.Apply);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException
+            or System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
+        {
+            throw new InvalidOperationException($"ESOBeast v{result.Installed} is installed. Windows blocked saving the updater settings. {error.Message}", error);
+        }
         status.Text = result.InstallMessage is { } message ? $"{message} Use /reloadui if already in ESO."
             : $"v{result.Installed} is current. Automatic updates are {(automatic.Checked ? "on" : "off")}.";
         UpdaterSettings.Log(status.Text);

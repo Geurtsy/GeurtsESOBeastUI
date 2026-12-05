@@ -7,17 +7,8 @@ internal static class EsoWatcher
 {
     internal static void Run()
     {
-        using var watcherLock = new Mutex(false, @"Local\GeurtsESOBeastUI.UpdateWatcher");
-        bool ownsLock;
-        try
-        {
-            ownsLock = watcherLock.WaitOne(0);
-        }
-        catch (AbandonedMutexException)
-        {
-            ownsLock = true;
-        }
-        if (!ownsLock) return;
+        using var watcherLock = new Mutex(false, UpdaterSettings.WatcherMutex);
+        if (!UpdaterSettings.TryAcquire(watcherLock, TimeSpan.FromSeconds(15))) return;
         try
         {
             RunAsync().GetAwaiter().GetResult();
@@ -34,39 +25,67 @@ internal static class EsoWatcher
         using var releases = new GitHubReleases();
         using var interval = new PeriodicTimer(TimeSpan.FromSeconds(2));
         var installer = new AddonInstaller(releases);
+        var selfUpdater = new SelfUpdater(releases);
         var seen = new HashSet<(int Id, long Started)>();
+        var firstCheck = true;
+        var retryWhenGameCloses = false;
         do
         {
-            var settings = UpdaterSettings.Load();
-            if (!settings.AutoUpdate) return;
+            if (!UpdaterSettings.Load().AutoUpdate || !UpdaterSettings.IsRegisteredWatcher()) return;
             var running = FindGameProcesses(self.SessionId);
             var started = running.Except(seen).Any();
             seen = running;
-            if (!started) continue;
+            var updateAddon = started || (retryWhenGameCloses && running.Count == 0);
+            if (!updateAddon && !firstCheck) continue;
+            firstCheck = false;
+            if (updateAddon) retryWhenGameCloses = false;
 
-            UpdaterSettings.Log("ESO launched. Checking GitHub for an add-on update.");
+            UpdaterSettings.Log(started ? "ESO launched. Checking GitHub for updates."
+                : updateAddon ? "ESO closed. Retrying the add-on update."
+                : "Automatic updater started. Checking GitHub for an installer update.");
             for (var attempt = 1; attempt <= 3; attempt++)
             {
                 try
                 {
+                    if (!UpdaterSettings.Load().AutoUpdate || !UpdaterSettings.IsRegisteredWatcher()) return;
+                    var release = await releases.GetLatestAsync(CancellationToken.None);
+                    var replacement = await selfUpdater.StageUpdateAsync(release, CancellationToken.None);
+                    if (replacement is not null)
+                    {
+                        if (UpdaterSettings.ActivateUpgrade(replacement))
+                            UpdaterSettings.Log($"Automatic installer update. Switched to v{SelfUpdater.ReadVersion(replacement)}.");
+                        return;
+                    }
+                    if (!updateAddon) break;
                     var current = UpdaterSettings.Load();
-                    if (!current.AutoUpdate) return;
+                    if (!current.AutoUpdate || !UpdaterSettings.IsRegisteredWatcher()) return;
                     var addOnsPath = current.ResolveAddOnsPath()
                         ?? throw new IOException("The ESO AddOns folder was not found. Open ESO once or choose the folder in the installer.");
-                    var result = await installer.UpdateAsync(addOnsPath, null, CancellationToken.None);
+                    var result = await installer.UpdateAsync(addOnsPath, release, CancellationToken.None);
                     UpdaterSettings.Log(result.InstallMessage is { } message
                         ? $"Automatic ESO update. {message} Reload ESO's UI if already in game."
                         : $"Add-on v{result.Installed} and its settings library are current.");
                     break;
                 }
+                catch (AddonAccessException error) when (running.Count != 0)
+                {
+                    retryWhenGameCloses = true;
+                    UpdaterSettings.Log($"The add-on update will retry when ESO closes. {error.Message}");
+                    break;
+                }
+                catch (AddonAccessException error)
+                {
+                    UpdaterSettings.Log(error.Message);
+                    break;
+                }
                 catch (Exception error) when (error is HttpRequestException or IOException or TaskCanceledException)
                 {
-                    UpdaterSettings.Log($"ESO launch update attempt {attempt} failed. {error.Message}");
+                    UpdaterSettings.Log($"Automatic update attempt {attempt} failed. {error.Message}");
                     if (attempt < 3) await Task.Delay(TimeSpan.FromSeconds(8 * attempt));
                 }
                 catch (Exception error)
                 {
-                    UpdaterSettings.Log($"ESO launch update failed. {error.Message}");
+                    UpdaterSettings.Log($"Automatic update failed. {error.Message}");
                     break;
                 }
             }

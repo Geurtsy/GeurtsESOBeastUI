@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -10,7 +12,10 @@ internal sealed class GitHubReleases : IDisposable
     internal const string Repository = "Geurtsy/GeurtsESOBeastUI";
     internal const string RepositoryUrl = "https://github.com/" + Repository;
     internal const string ReleasesUrl = RepositoryUrl + "/releases/latest";
+    internal const string InstallerName = "GeurtsESOBeastUISetup.exe";
+    internal const string InstallerVersionName = "GeurtsESOBeastUISetup.version.txt";
     private const int MaxDownloadBytes = 16 * 1024 * 1024;
+    private const int MaxInstallerBytes = 128 * 1024 * 1024;
     private readonly HttpClient http;
 
     internal GitHubReleases(HttpMessageHandler? handler = null)
@@ -41,20 +46,79 @@ internal sealed class GitHubReleases : IDisposable
             throw new InvalidDataException("The release needs a stable tag such as v1.0.52.");
 
         var fileName = $"GeurtsESOBeastUI-{version}.zip";
-        var asset = data.Assets?.SingleOrDefault(asset => asset.Name == fileName)
-            ?? throw new InvalidDataException($"GitHub release {data.Tag} is missing {fileName}.");
-        var expectedUrl = $"{RepositoryUrl}/releases/download/{data.Tag}/{fileName}";
-        if (asset.DownloadUrl != expectedUrl || asset.Size is <= 0 or > MaxDownloadBytes ||
-            asset.Digest is null || !asset.Digest.StartsWith("sha256:", StringComparison.Ordinal) || asset.Digest.Length != 71)
-            throw new InvalidDataException("GitHub did not provide a valid package URL, size and SHA-256 digest.");
-
-        var digest = Convert.FromHexString(asset.Digest[7..]);
+        var assets = data.Assets ?? [];
+        var package = ReadAsset(assets, version, fileName, MaxDownloadBytes);
         var title = string.IsNullOrWhiteSpace(data.Title) ? $"Geurts ESO Beast UI {version}" : data.Title;
-        return new Release(version, title, data.Notes ?? "", new Uri(expectedUrl), asset.Size, digest);
+        return new Release(version, title, data.Notes ?? "", package, assets);
     }
 
     internal Task<byte[]> DownloadAsync(Release release, CancellationToken cancellationToken) =>
-        DownloadVerifiedAsync(release.DownloadUrl, release.Digest, release.Size, cancellationToken);
+        DownloadVerifiedAsync(release.Package.Url, release.Package.Digest, release.Package.Size, cancellationToken);
+
+    internal async Task<InstallerRelease?> GetInstallerUpdateAsync(
+        Release release, Version installedVersion, CancellationToken cancellationToken)
+    {
+        // Older releases shipped the executable without version metadata.
+        if (!release.Assets.Any(asset => asset.Name == InstallerVersionName)) return null;
+        var marker = ReadAsset(release.Assets, release.Version, InstallerVersionName, 64);
+        var data = await DownloadVerifiedAsync(marker.Url, marker.Digest, marker.Size, cancellationToken);
+        var text = Encoding.UTF8.GetString(data).Trim();
+        if (!Version.TryParse(text, out var version) || version.Revision < 0 || text != version.ToString())
+            throw new InvalidDataException("The release has invalid installer version metadata.");
+
+        return version > installedVersion
+            ? new InstallerRelease(version, ReadAsset(release.Assets, release.Version, InstallerName, MaxInstallerBytes))
+            : null;
+    }
+
+    private static VerifiedAsset ReadAsset(ReleaseAsset[] assets, Version release, string name, int maxSize)
+    {
+        var matches = assets.Where(asset => asset.Name == name).ToArray();
+        var expectedUrl = $"{RepositoryUrl}/releases/download/v{release}/{name}";
+        if (matches is not [var asset] || asset.DownloadUrl != expectedUrl || asset.Size <= 0 || asset.Size > maxSize ||
+            asset.Digest is null || !asset.Digest.StartsWith("sha256:", StringComparison.Ordinal) || asset.Digest.Length != 71)
+            throw new InvalidDataException($"GitHub release v{release} did not provide a valid URL, size and SHA-256 digest for {name}.");
+
+        try
+        {
+            return new VerifiedAsset(new Uri(expectedUrl), asset.Size, Convert.FromHexString(asset.Digest[7..]));
+        }
+        catch (FormatException error)
+        {
+            throw new InvalidDataException($"GitHub provided an invalid SHA-256 digest for {name}.", error);
+        }
+    }
+
+    internal async Task DownloadInstallerAsync(VerifiedAsset asset, string path, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        var token = timeout.Token;
+        using var response = await http.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, token);
+        response.EnsureSuccessStatusCode();
+        await using var source = await response.Content.ReadAsStreamAsync(token);
+        await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var bytes = ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+            var remaining = asset.Size;
+            int count;
+            while ((count = await source.ReadAsync(bytes.AsMemory(0, Math.Min(bytes.Length, remaining + 1)), token)) > 0)
+            {
+                remaining -= count;
+                if (remaining < 0) break;
+                hash.AppendData(bytes, 0, count);
+                await destination.WriteAsync(bytes.AsMemory(0, count), token);
+            }
+            if (remaining != 0 || !CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), asset.Digest))
+                throw new InvalidDataException("The installer download did not pass its integrity check.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bytes);
+        }
+    }
 
     internal async Task<byte[]> DownloadVerifiedAsync(
         Uri uri, byte[] digest, int? expectedSize, CancellationToken cancellationToken)
@@ -78,11 +142,13 @@ internal sealed class GitHubReleases : IDisposable
         [property: JsonPropertyName("prerelease")] bool Prerelease,
         [property: JsonPropertyName("assets")] ReleaseAsset[]? Assets);
 
-    private sealed record ReleaseAsset(
+    internal sealed record ReleaseAsset(
         [property: JsonPropertyName("name")] string? Name,
         [property: JsonPropertyName("browser_download_url")] string? DownloadUrl,
         [property: JsonPropertyName("size")] int Size,
         [property: JsonPropertyName("digest")] string? Digest);
 }
 
-internal sealed record Release(Version Version, string Title, string Notes, Uri DownloadUrl, int Size, byte[] Digest);
+internal sealed record VerifiedAsset(Uri Url, int Size, byte[] Digest);
+internal sealed record InstallerRelease(Version Version, VerifiedAsset Executable);
+internal sealed record Release(Version Version, string Title, string Notes, VerifiedAsset Package, GitHubReleases.ReleaseAsset[] Assets);

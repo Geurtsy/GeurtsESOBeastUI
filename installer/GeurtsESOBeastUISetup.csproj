@@ -7,9 +7,6 @@
     <Nullable>enable</Nullable>
     <AssemblyName>GeurtsESOBeastUISetup</AssemblyName>
     <AssemblyTitle>Geurts ESO Beast UI Installer</AssemblyTitle>
-    <Version>1.0.4</Version>
-    <!-- The automatic updater uses AssemblyVersion to distinguish the release from the first 1.0.4 hotfix. -->
-    <AssemblyVersion>1.0.4.1</AssemblyVersion>
-    <FileVersion>1.0.4.0</FileVersion>
+    <Version>1.0.5</Version>
   </PropertyGroup>
 </Project>

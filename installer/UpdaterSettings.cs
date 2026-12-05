@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Reflection;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -9,7 +7,11 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AppName = "GeurtsESOBeastUI";
-    private static readonly string DataDirectory = Path.Combine(
+    private const string WatchArguments = "\" --watch";
+    private static readonly Version FirstSelfUpdatingInstaller = new(1, 0, 5, 0);
+    internal const string WatcherMutex = @"Local\GeurtsESOBeastUI.UpdateWatcher";
+    private const string RegistrationMutex = @"Local\GeurtsESOBeastUI.UpdateRegistration";
+    internal static readonly string DataDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
     private static readonly string SettingsFile = Path.Combine(DataDirectory, "settings.json");
     internal static readonly string LogFile = Path.Combine(DataDirectory, "updater.log");
@@ -19,42 +21,117 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
 
     internal static bool IsConfigured => File.Exists(SettingsFile);
 
-    internal static UpdaterSettings Load() => IsConfigured
-        ? JsonSerializer.Deserialize<UpdaterSettings>(File.ReadAllText(SettingsFile))
-            ?? throw new InvalidDataException("The updater settings file is empty.")
-        : new UpdaterSettings(null, false, true);
+    internal static UpdaterSettings Load()
+    {
+        if (!IsConfigured) return new UpdaterSettings(null, false, true);
+        using var source = File.Open(SettingsFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        return JsonSerializer.Deserialize<UpdaterSettings>(source)
+            ?? throw new InvalidDataException("The updater settings file is empty.");
+    }
 
     internal void Apply()
     {
         Directory.CreateDirectory(DataDirectory);
-        using var run = Registry.CurrentUser.CreateSubKey(RunKey);
-        string? resident = null;
-        if (AutoUpdate)
-        {
-            var source = Environment.ProcessPath ?? throw new InvalidOperationException("The installer executable path is unavailable.");
-            var version = Assembly.GetExecutingAssembly().GetName().Version;
-            resident = Path.Combine(DataDirectory, $"GeurtsESOBeastUISetup-{version}.exe");
-            if (!File.Exists(resident))
-            {
-                var temporary = resident + $".{Guid.NewGuid():N}.tmp";
-                try
-                {
-                    File.Copy(source, temporary);
-                    File.Move(temporary, resident, overwrite: false);
-                }
-                catch (IOException) when (File.Exists(resident)) { }
-                finally
-                {
-                    File.Delete(temporary);
-                }
-            }
-            run.SetValue(AppName, $"\"{resident}\" --watch");
-        }
-        else
-        {
-            run.DeleteValue(AppName, throwOnMissingValue: false);
-        }
+        using var registrationLock = new Mutex(false, RegistrationMutex);
+        AcquireRegistrationLock(registrationLock);
+        try { ApplySettings(); }
+        finally { registrationLock.ReleaseMutex(); }
+    }
 
+    private void ApplySettings()
+    {
+        using var run = Registry.CurrentUser.CreateSubKey(RunKey);
+        var previous = Load();
+        var registration = run.GetValue(AppName) as string;
+        var installed = ReadResidentPath(registration);
+        var installedVersion = installed is not null && File.Exists(installed) ? SelfUpdater.ReadVersion(installed) : null;
+        var resident = !AutoUpdate ? null
+            : installedVersion >= SelfUpdater.CurrentVersion ? installed : SelfUpdater.StageCurrentInstaller();
+        try
+        {
+            if (installedVersion < FirstSelfUpdatingInstaller && previous.AutoUpdate)
+            {
+                // Older watchers only stop in response to the preference, not a changed startup path.
+                (previous with { AutoUpdate = false }).Save();
+                using var watcher = new Mutex(false, WatcherMutex);
+                if (!TryAcquire(watcher, TimeSpan.FromSeconds(40)))
+                    throw new IOException("The previous updater is still busy. Run Install / Update again once it finishes.");
+                watcher.ReleaseMutex();
+            }
+            Save();
+            if (resident is null) run.DeleteValue(AppName, throwOnMissingValue: false);
+            else RegisterWatcher(run, resident, registration);
+        }
+        catch
+        {
+            previous.Save();
+            throw;
+        }
+    }
+
+    internal static bool IsRegisteredWatcher()
+    {
+        using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+        return IsCurrentProcess(ReadResidentPath(run?.GetValue(AppName) as string));
+    }
+
+    internal static bool ActivateUpgrade(string replacement)
+    {
+        using var registrationLock = new Mutex(false, RegistrationMutex);
+        AcquireRegistrationLock(registrationLock);
+        try
+        {
+            using var run = Registry.CurrentUser.CreateSubKey(RunKey);
+            var registration = run.GetValue(AppName) as string;
+            if (!Load().AutoUpdate || !IsCurrentProcess(ReadResidentPath(registration))) return false;
+            RegisterWatcher(run, replacement, registration);
+            return true;
+        }
+        finally { registrationLock.ReleaseMutex(); }
+    }
+
+    private static bool IsCurrentProcess(string? path) =>
+        string.Equals(path, SelfUpdater.ProcessPath, StringComparison.OrdinalIgnoreCase);
+
+    private static string? ReadResidentPath(string? command)
+    {
+        if (command is null || !command.StartsWith('"') || !command.EndsWith(WatchArguments, StringComparison.Ordinal))
+            return null;
+        var path = command[1..^WatchArguments.Length];
+        return string.Equals(Path.GetDirectoryName(path), DataDirectory, StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFileName(path).StartsWith(SelfUpdater.ResidentPrefix, StringComparison.OrdinalIgnoreCase) &&
+            Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) ? path : null;
+    }
+
+    private static void RegisterWatcher(RegistryKey run, string resident, string? previous)
+    {
+        run.SetValue(AppName, $"\"{resident}{WatchArguments}");
+        try
+        {
+            using var watcher = SelfUpdater.Start(resident, "--watch");
+        }
+        catch
+        {
+            if (previous is null) run.DeleteValue(AppName, throwOnMissingValue: false);
+            else run.SetValue(AppName, previous);
+            throw;
+        }
+    }
+
+    private static void AcquireRegistrationLock(Mutex mutex)
+    {
+        if (!TryAcquire(mutex, TimeSpan.FromSeconds(45)))
+            throw new IOException("Another installer is saving the automatic update settings.");
+    }
+
+    internal static bool TryAcquire(Mutex mutex, TimeSpan timeout)
+    {
+        try { return mutex.WaitOne(timeout); }
+        catch (AbandonedMutexException) { return true; }
+    }
+
+    private void Save()
+    {
         var pending = SettingsFile + $".{Guid.NewGuid():N}.tmp";
         try
         {
@@ -64,16 +141,6 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         finally
         {
             File.Delete(pending);
-        }
-
-        if (resident is not null)
-        {
-            using var watcher = Process.Start(new ProcessStartInfo(resident, "--watch")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            });
         }
     }
 

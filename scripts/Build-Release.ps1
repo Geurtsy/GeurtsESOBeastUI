@@ -47,4 +47,8 @@ $verification = Start-Process -FilePath $installer -ArgumentList '--verify-packa
 if ($verification.ExitCode -ne 0) { throw "The installer rejected the packaged add-on (exit code $($verification.ExitCode))." }
 
 Copy-Item -LiteralPath $installer -Destination $artifacts -Force
-Get-Item -LiteralPath $archive, (Join-Path $artifacts 'GeurtsESOBeastUISetup.exe') | Select-Object FullName, Length
+$installerVersion = (Get-Item -LiteralPath $installer).VersionInfo.FileVersion
+if ($installerVersion -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'The installer needs a four-part Windows file version.' }
+$versionAsset = Join-Path $artifacts 'GeurtsESOBeastUISetup.version.txt'
+Set-Content -LiteralPath $versionAsset -Value $installerVersion -Encoding ascii
+Get-Item -LiteralPath $archive, (Join-Path $artifacts 'GeurtsESOBeastUISetup.exe'), $versionAsset | Select-Object FullName, Length

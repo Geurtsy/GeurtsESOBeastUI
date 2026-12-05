@@ -25,5 +25,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = $env:GITHUB_REF_NAME.Substring(1)
-          gh release create $env:GITHUB_REF_NAME "artifacts/GeurtsESOBeastUI-$version.zip" "artifacts/GeurtsESOBeastUISetup.exe" --verify-tag --title "Geurts ESO Beast UI $version" --generate-notes
+          gh release create $env:GITHUB_REF_NAME "artifacts/GeurtsESOBeastUI-$version.zip" "artifacts/GeurtsESOBeastUISetup.exe" "artifacts/GeurtsESOBeastUISetup.version.txt" --verify-tag --latest --title "Geurts ESO Beast UI $version" --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

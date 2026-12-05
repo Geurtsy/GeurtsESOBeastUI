@@ -45,24 +45,31 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             throw new InvalidOperationException("Select ESO's live AddOns folder.");
 
         release ??= await releases.GetLatestAsync(cancellationToken);
-        Directory.CreateDirectory(parent);
-        await using var updateLock = await AcquireLockAsync(parent, cancellationToken);
-        RecoverPackage(parent, Folder);
-        var installed = GetInstalledVersion(parent);
-        if (installed is not null && installed >= release.Version)
+        try
         {
-            var dependenciesInstalled = await EnsureSettingsLibraryAsync(parent, cancellationToken);
-            return new UpdateResult(release, installed, false, dependenciesInstalled);
-        }
+            Directory.CreateDirectory(parent);
+            await using var updateLock = await AcquireLockAsync(parent, cancellationToken);
+            await RetryFileAccessAsync(() => RecoverPackage(parent, Folder), cancellationToken);
+            var installed = GetInstalledVersion(parent);
+            if (installed is not null && installed >= release.Version)
+            {
+                var dependenciesInstalled = await EnsureSettingsLibraryAsync(parent, cancellationToken);
+                return new UpdateResult(release, installed, false, dependenciesInstalled);
+            }
 
-        var data = await releases.DownloadAsync(release, cancellationToken);
-        var installedLibrary = false;
-        await ReplacePackageAsync(parent, Folder, async stage =>
+            var data = await releases.DownloadAsync(release, cancellationToken);
+            var installedLibrary = false;
+            await ReplacePackageAsync(parent, Folder, async stage =>
+            {
+                ExtractAddon(data, stage, release.Version);
+                installedLibrary = await EnsureSettingsLibraryAsync(parent, cancellationToken);
+            }, cancellationToken);
+            return new UpdateResult(release, release.Version, true, installedLibrary);
+        }
+        catch (Exception error) when (IsFileAccessError(error))
         {
-            ExtractAddon(data, stage, release.Version);
-            installedLibrary = await EnsureSettingsLibraryAsync(parent, cancellationToken);
-        }, cancellationToken);
-        return new UpdateResult(release, release.Version, true, installedLibrary);
+            throw new AddonAccessException(parent, error);
+        }
     }
 
     internal static void VerifyPackage(string archive, Version version)
@@ -92,7 +99,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     private async Task<bool> EnsureSettingsLibraryAsync(string parent, CancellationToken cancellationToken)
     {
         if (!NeedsSettingsLibrary(parent)) return false;
-        RecoverPackage(parent, SettingsLibrary);
+        await RetryFileAccessAsync(() => RecoverPackage(parent, SettingsLibrary), cancellationToken);
         if (!NeedsSettingsLibrary(parent)) return false;
 
         var data = await releases.DownloadVerifiedAsync(
@@ -129,27 +136,51 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         try
         {
             await prepare(stage);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (Directory.Exists(destination))
-            {
-                DeleteOwnedDirectory(parent, previous, folder);
-                Directory.Move(destination, previous);
-            }
-
-            try
-            {
-                Directory.Move(stage, destination);
-            }
-            catch
-            {
-                if (!Directory.Exists(destination) && Directory.Exists(previous))
-                    Directory.Move(previous, destination);
-                throw;
-            }
+            await RetryFileAccessAsync(() => CommitPackage(parent, folder, stage, destination, previous), cancellationToken);
         }
         finally
         {
             DeleteOwnedDirectory(parent, stage, folder);
+        }
+    }
+
+    private static void CommitPackage(string parent, string folder, string stage, string destination, string previous)
+    {
+        RecoverPackage(parent, folder);
+        if (Directory.Exists(destination))
+        {
+            DeleteOwnedDirectory(parent, previous, folder);
+            Directory.Move(destination, previous);
+        }
+
+        try
+        {
+            Directory.Move(stage, destination);
+        }
+        catch
+        {
+            RecoverPackage(parent, folder);
+            throw;
+        }
+    }
+
+    private static bool IsFileAccessError(Exception error) => error is UnauthorizedAccessException ||
+        error is IOException && (error.HResult & 0xffff) is 5 or 32 or 33;
+
+    private static async Task RetryFileAccessAsync(Action operation, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                operation();
+                return;
+            }
+            catch (Exception error) when (attempt < 8 && IsFileAccessError(error))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+            }
         }
     }
 
@@ -205,7 +236,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (attempt < 50)
+            catch (Exception error) when (attempt < 50 && IsFileAccessError(error))
             {
                 await Task.Delay(200, cancellationToken);
             }
@@ -226,6 +257,13 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             (leaf != PreviousFolder(folder) && !leaf.StartsWith($".{folder}.stage-", StringComparison.Ordinal)))
             throw new IOException("The update tried to clean up an unexpected folder.");
         EnsureRegularDirectory(path);
+        var entries = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+        foreach (var file in Directory.EnumerateFiles(path, "*", entries))
+        {
+            var attributes = File.GetAttributes(file);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+        }
         Directory.Delete(path, true);
     }
 
@@ -268,6 +306,9 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             throw new InvalidDataException($"The package is missing required {folder} files.");
     }
 }
+
+internal sealed class AddonAccessException(string folder, Exception inner) : IOException(
+    $"Windows blocked access to {folder}. Close ESO or another app using the folder, or choose a writable AddOns folder. {inner.Message}", inner);
 
 internal sealed record UpdateResult(Release Release, Version Installed, bool Changed, bool DependencyInstalled)
 {

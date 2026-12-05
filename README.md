@@ -4,13 +4,13 @@ An Elder Scrolls Online HUD with player and party frames, companion health, weap
 
 ## Windows
 
-1. Download **GeurtsESOBeastUISetup.exe** from the [latest GitHub release](https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest).
+1. Download [**GeurtsESOBeastUISetup.exe**](https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest/download/GeurtsESOBeastUISetup.exe).
 2. Run it and click **Install / Update**. The installer finds the AddOns folder in your active ESO profile, including Documents redirected to OneDrive. If it finds no profile, open ESO once or select the folder with **Browse**.
 3. Enable **! Geurts ESO Beast UI** in ESO's Add-Ons menu. Use **/reloadui** if you installed or updated while already in game.
 
 **Check for updates** shows the latest release and notes from GitHub. **Install / Update** verifies the add-on package and sets up [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) for the in-game settings. It downloads the verified library from ESOUI and installs it in its own folder when needed. A complete r43 or newer installation is kept in place. The Windows installer includes the .NET runtime.
 
-With automatic updates enabled, the updater starts when you sign in to Windows and checks GitHub each time the ESO game process opens. Uncheck **Install updates when ESO opens** to turn it off. The updater also checks the settings library, keeps the previous version of each package it replaces, and leaves ESO's SavedVariables in place.
+Enable **Update installer and add-on automatically** to check for a new installer at Windows sign-in and for both updates when ESO opens. The updater verifies the installer download and switches its installed copy before updating the add-on. If Windows locks the add-on files, the updater retries when ESO closes. With automatic updates off, you can update both through **Install / Update**. Run installer 1.0.5 or later once to upgrade from an older updater. Updating the add-on preserves ESO's SavedVariables.
 
 ## Manual installation
 
@@ -28,6 +28,6 @@ Drag **Move** on the left side of the QuickSlot frame to reposition the whole ba
 
 ## Publishing an update
 
-Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.53**. The release workflow publishes the versioned ZIP and the Windows x64 installer. The installer tracks published stable releases.
+Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.107**. When publishing an installer change, also bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow publishes the add-on ZIP, Windows x64 installer, and installer version metadata as a stable release.
 
 To build locally on Windows with the .NET 10 SDK, run **./scripts/Build-Release.ps1**. The release files appear in **artifacts**.
