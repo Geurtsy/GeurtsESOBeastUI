@@ -64,6 +64,7 @@ local waypointIcon = "GeurtsESOBeastMinimap/WaypointSquare.dds"
 local playerIcon = "GeurtsESOBeastMinimap/PlayerChevron.dds"
 local poiFrame = "GeurtsESOBeastMinimap/POIFrame.dds"
 local wm = WINDOW_MANAGER
+local mode = {active = false, progress = 0}
 local root, viewport, locationLabel, zoneLabel, objectiveLabel, mapButton, player, waypointMarker
 local minimapFragment, renderingReady
 local questWorldGuides = {}
@@ -312,7 +313,7 @@ end
 local function CreateOptions(mapControl)
     local panelWidth, rowHeight, inset = 228, 24, 6
     local rangeRowY = inset + (#filterOptions + 1) * rowHeight + 6
-    local section = wm:CreateControl(nil, root, CT_CONTROL)
+    local section = wm:CreateControl(nil, mode.visual, CT_CONTROL)
     section:SetDimensions(panelWidth, rangeRowY + 3 * rowHeight + inset)
     section:SetClampedToScreen(true)
     frame.CreatePanel(section, 8, colors.panel, colors.border)
@@ -421,7 +422,7 @@ local function CreateOptions(mapControl)
     end)
     UpdateDistance()
 
-    local toggle, label = HudButton(root, filterButtonWidth, 21, "OPTIONS +", function()
+    local toggle, label = HudButton(mode.visual, filterButtonWidth, 21, "OPTIONS +", function()
         return "Minimap options", "Choose visible pins and adjust their world range. Use /beastmapsettings for all settings."
     end)
     toggle:SetAnchor(RIGHT, mapControl, LEFT, -buttonGap, 0)
@@ -475,10 +476,10 @@ end
 
 local function CreateSlider(column, caption, setting, minimum, setStep, getTooltip)
     local width, height = 20, 144
-    local track = Solid(root, 2, height, colors.border, 14)
+    local track = Solid(mode.visual, 2, height, colors.border, 14)
     track:SetAnchor(LEFT, viewport, RIGHT, (column - 0.5) * sliderColumnWidth - 1, 0)
 
-    local slider = wm:CreateControl(nil, root, CT_SLIDER)
+    local slider = wm:CreateControl(nil, mode.visual, CT_SLIDER)
     slider:SetDimensions(width, height)
     slider:SetAnchor(CENTER, track, CENTER, 0, 0)
     slider:SetOrientation(ORIENTATION_VERTICAL)
@@ -509,19 +510,19 @@ local function CreateSlider(column, caption, setting, minimum, setStep, getToolt
     end)
     BindTooltip(slider, getTooltip)
 
-    local plus = Label(root, 15, colors.mint, 14)
+    local plus = Label(mode.visual, 15, colors.mint, 14)
     plus:SetDimensions(width, 17)
     plus:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
     plus:SetAnchor(BOTTOM, track, TOP, 0, -2)
     plus:SetText("+")
 
-    local title = Label(root, 11, colors.text, 14)
+    local title = Label(mode.visual, 11, colors.text, 14)
     title:SetDimensions(sliderColumnWidth, 15)
     title:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
     title:SetAnchor(BOTTOM, plus, TOP, 0, -1)
     title:SetText(caption)
 
-    local minus = Label(root, 15, colors.muted, 14)
+    local minus = Label(mode.visual, 15, colors.muted, 14)
     minus:SetDimensions(width, 17)
     minus:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
     minus:SetAnchor(TOP, track, BOTTOM, 0, 2)
@@ -641,8 +642,12 @@ local function FinishLayoutDrag(save)
     end
 end
 
+function mode.IsLayoutLocked()
+    return mode.active or settings.lockLayout
+end
+
 local function StartLayoutDrag(horizontal, vertical, move)
-    if settings.lockLayout or layoutDrag then return end
+    if mode.IsLayoutLocked() or layoutDrag then return end
     local left, top = root:GetLeft() - GuiRoot:GetLeft(), root:GetTop() - GuiRoot:GetTop()
     local screenLeft, screenTop, screenRight, screenBottom = root:GetScreenRect()
     local width, height = root:GetWidth(), root:GetHeight()
@@ -665,13 +670,15 @@ local function CreateLayoutGrips()
         {TOPLEFT, -1, -1}, {TOPRIGHT, 1, -1}, {BOTTOMLEFT, -1, 1}, {BOTTOMRIGHT, 1, 1},
     }) do
         local point, horizontal, vertical = unpack(corner)
-        local grip = wm:CreateControl(nil, root, CT_CONTROL)
+        local grip = wm:CreateControl(nil, mode.visual, CT_CONTROL)
         grip:SetDimensions(cornerInset + 10, cornerInset + 10)
+        mode.grips = mode.grips or {}
+        mode.grips[#mode.grips + 1] = grip
         grip:SetAnchor(point, root, point, 0, 0)
         grip:SetDrawLayer(DL_OVERLAY)
         grip:SetMouseEnabled(true)
         grip:SetHandler("OnMouseEnter", function()
-            if layoutDrag then return end
+            if layoutDrag or mode.IsLayoutLocked() then return end
             wm:SetMouseCursor(horizontal == vertical and MOUSE_CURSOR_RESIZE_NWSE or MOUSE_CURSOR_RESIZE_NESW)
             ShowTooltip(grip, "Minimap layout", "Drag a corner to resize, or drag the map background to move it.")
         end)
@@ -690,6 +697,7 @@ local function CreateLayoutGrips()
 end
 
 local function ResetLayout()
+    if mode.active then return end
     FinishLayoutDrag(false)
     settings.position = {x = defaultPosition.x, y = defaultPosition.y}
     settings.mapSize = defaultSize
@@ -740,7 +748,7 @@ local function CreatePositionMenu()
             pressed = false
             return
         end
-        if button ~= MOUSE_BUTTON_INDEX_RIGHT or root:IsControlHidden()
+        if button ~= MOUSE_BUTTON_INDEX_RIGHT or mode.IsLayoutLocked() or mode.visual:IsControlHidden()
             or (IsGameCameraActive() and not IsGameCameraUIModeActive())
             or (not menu:IsControlHidden() and IsPointerInside(menu)) then return end
         local over = wm:GetMouseOverControl()
@@ -766,17 +774,19 @@ local function CreateUI()
         end
     end)
 
-    frame.CreatePanel(root, panelRadius, colors.panel, colors.border)
-    FrameCorners(root)
+    mode.visual = wm:CreateControl(nil, root, CT_CONTROL)
+    mode.visual:SetAnchorFill(root)
+    frame.CreatePanel(mode.visual, panelRadius, colors.panel, colors.border)
+    FrameCorners(mode.visual)
 
-    viewport = wm:CreateControl(nil, root, CT_CONTROL)
+    viewport = wm:CreateControl(nil, mode.visual, CT_CONTROL)
     viewport:SetDimensions(size, size)
     Solid(viewport, size, size, colors.background, 0):SetAnchorFill(viewport)
     frame.RoundMap(viewport, mapRadius, colors.panel, colors.border)
 
-    locationLabel = Label(root, 14, colors.text, 14, 1)
+    locationLabel = Label(mode.visual, 14, colors.text, 14, 1)
     locationLabel:SetVerticalAlignment(TEXT_ALIGN_TOP)
-    zoneLabel = Label(root, 12, colors.muted, 14, 1)
+    zoneLabel = Label(mode.visual, 12, colors.muted, 14, 1)
     zoneLabel:SetVerticalAlignment(TEXT_ALIGN_TOP)
     zoneLabel:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
 
@@ -805,13 +815,13 @@ local function CreateUI()
         return string.format("Pin size at full zoom  %d%%", percent), "Pins get smaller as you zoom out."
     end)
 
-    objectiveLabel = Label(root, 12, colors.cyan, 14, 1)
-    mapButton = HudButton(root, mapButtonWidth, 21, "MAP", function()
+    objectiveLabel = Label(mode.visual, 12, colors.cyan, 14, 1)
+    mapButton = HudButton(mode.visual, mapButtonWidth, 21, "MAP", function()
         return settings.openMapAtQuest and focus and "Open the world map at the tracked quest" or "Open the world map"
     end)
     mapButton:SetHandler("OnClicked", OpenWorldMap)
-    local closeOptions = CreateOptions(mapButton)
-    local positionMenu = CreatePositionMenu()
+    mode.closeOptions = CreateOptions(mapButton)
+    mode.positionMenu = CreatePositionMenu()
     CreateLayoutGrips()
     applyLayout(settings.mapSize)
     PositionPanel(settings.position)
@@ -825,8 +835,8 @@ local function CreateUI()
         "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue, settings)
 
     root:SetHandler("OnEffectivelyHidden", function()
-        closeOptions()
-        positionMenu:SetHidden(true)
+        mode.closeOptions()
+        mode.positionMenu:SetHidden(true)
         FinishLayoutDrag(false)
     end)
     root:SetHidden(true)
@@ -1451,7 +1461,7 @@ local function Update()
         return
     end
     if GetFrameTimeMilliseconds() < worldResumeAt then return end
-    if not ShowsForCombat(settings.combatVisibility) then
+    if not mode.active and not ShowsForCombat(settings.combatVisibility) then
         if renderingReady then
             SetRenderingReady(false)
             HideExtraWorldGuides(1)
@@ -1464,7 +1474,8 @@ local function Update()
     local worldReady = IsWorldReady()
     if worldReady then questMarkersStyle.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
-    local camera = project and ShowsForCombat(settings.worldCombatVisibility) and readWorldCamera and readWorldCamera()
+    local camera = settings.enabled and project and ShowsForCombat(settings.worldCombatVisibility)
+        and readWorldCamera and readWorldCamera()
     local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(settings.showWorldPinHover and camera or nil)
     local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
     trace.Sample("render-world", "projector", project ~= nil, "camera", camera ~= nil,
@@ -1500,7 +1511,7 @@ end
 
 local function ResumeRendering()
     SuspendRendering()
-    if settings.enabled and playerActive and not jumpPending then
+    if (settings.enabled or mode.active) and playerActive and not jumpPending then
         EVENT_MANAGER:RegisterForUpdate(addonName, updateMs, Update)
     end
 end
@@ -1595,7 +1606,7 @@ local function RegisterSettings()
         Slider("Map size (px)", "mapSize", minSize, maxSize, 1, defaultSize, function(value)
             settings.mapSize = ClampInteger(value, minSize, maxSize, defaultSize)
             Layout()
-        end),
+        end, function() return mode.active end),
         Slider("Minimap opacity (%)", "opacity", 25, 100, 1, defaults.opacity, function(value)
             settings.opacity = ClampInteger(value, 25, 100, defaults.opacity)
             root:SetAlpha(settings.opacity / 100)
@@ -1647,7 +1658,8 @@ local function RegisterSettings()
                 settings.padding = ClampInteger(value, minPadding, maxPadding, defaultPadding)
                 Layout()
             end),
-            { type = "button", name = "Reset map position and size", func = ResetLayout },
+            { type = "button", name = "Reset map position and size", func = ResetLayout,
+                disabled = function() return mode.active end },
         } },
     })
     SLASH_COMMANDS["/beastmapsettings"] = function() menu:OpenToPanel(panel) end
@@ -1662,6 +1674,24 @@ local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
         waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
         trace.Event("waypoint-added", waypoint.mapId)
     end
+end
+
+function mode.Apply(active, progress)
+    active, progress = active == true, progress or 0
+    local changed = active ~= mode.active
+    mode.active, mode.progress = active, progress
+    if changed then
+        for _, grip in ipairs(mode.grips) do grip:SetHidden(active) end
+        if active then
+            FinishLayoutDrag(false)
+            mode.positionMenu:SetHidden(true)
+        end
+        if not settings.enabled then ResumeRendering() end
+    end
+    mode.visual:SetAlpha(1 - progress)
+    mode.visual:SetHidden(progress == 1)
+    root:SetMouseEnabled(progress < 1)
+    if progress == 1 then mode.closeOptions() end
 end
 
 local function OnLoad(_, name)
@@ -1710,6 +1740,9 @@ local function OnLoad(_, name)
     CreateUI()
     RegisterSettings()
     playerActive, inCombat = IsPlayerActivated(), IsUnitInCombat("player")
+    local hudLayout = GeurtsWoodlandPanelLayout
+    if hudLayout then mode.Apply(hudLayout.geurtsyMode, hudLayout.geurtsyProgress) end
+    CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastModeChanged", mode.Apply)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_COMBAT_STATE, function(_, active)
         inCombat = active
     end)

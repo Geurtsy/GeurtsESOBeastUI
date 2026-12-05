@@ -1,8 +1,8 @@
 ## Title: ! Geurts ESO Beast UI
 ## Description: Player attributes, party frames, buff and skill displays, upkeep, a quest tracker, and a loot log.
 ## APIVersion: 101051
-## Version: 1.0.122
-## AddOnVersion: 222
+## Version: 1.0.123
+## AddOnVersion: 223
 ## SavedVariables: GeurtsWoodlandHUDSavedVariables GeurtsWoodlandHUDVerboseLog
 ## OptionalDependsOn: LibAddonMenu-2.0 LibFoodDrinkBuff CQuestTracker LibDebugLogger
 

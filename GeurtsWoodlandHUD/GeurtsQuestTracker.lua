@@ -344,7 +344,7 @@ end
 
 function tracker:StartResize(horizontal, vertical)
     trace.Event("resize-started", horizontal, vertical)
-    if self.settings.lockHudLayout or self.resizeDrag then return end
+    if GeurtsWoodlandPanelLayout:IsLocked() or self.resizeDrag then return end
     local left, top, right, bottom = self.panel:GetScreenRect()
     local parentLeft, parentTop, parentRight, parentBottom = self.parent:GetScreenRect()
     local scaleX = (right - left) / self.layoutWidth
@@ -654,8 +654,10 @@ function tracker:Render(quests, visible, global)
     self.trackedOnlyLabel:SetText(trackedOnly and "Show All Quests" or "Show Tracked Quest Only")
     self.layoutHeight = height or trackedOnlyY + FOOTER_BUTTON_HEIGHT + INSET
     panel:SetHeight(self.layoutHeight)
-    panel:SetAlpha(self.settings.opacity / 100)
-    for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible or self.settings.lockHudLayout) end
+    self.renderVisible = visible
+    visible = visible and self.modeFade ~= 0
+    panel:SetAlpha(self.settings.opacity / 100 * (self.modeFade or 1))
+    for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible or GeurtsWoodlandPanelLayout:IsLocked()) end
     panel:SetHidden(not visible)
     local tooltipRow = self.tooltipRow
     if tooltipRow then
@@ -667,8 +669,17 @@ function tracker:Render(quests, visible, global)
     end
 end
 
+function tracker:SetModeFade(fade)
+    local panel = self.panel
+    self.modeFade = fade
+    panel:SetAlpha(self.settings.opacity / 100 * fade)
+    panel:SetHidden(not self.hasCharacter or not self.renderVisible or fade == 0)
+    if fade == 0 and self.tooltipRow then self:HideQuestTooltip() end
+end
+
 function tracker:Refresh()
     if not self.hasCharacter then return end
+    local mode = self.settings.enabled and self.settings.geurtsyMode
     local enabled = self.settings.enabled and self.settings.showQuestTracker
     local global = enabled and self.settings.hideUnfinishedQuests
     local quests = ReadJournal()
@@ -697,10 +708,10 @@ function tracker:Refresh()
     end
     self:SyncCompassMarkerColors(quests)
     self:SyncWorldMap()
-    self:Render(quests, enabled and self.hudVisible, global)
+    self:Render(quests, (enabled or mode) and self.hudVisible, global)
     if FOCUSED_QUEST_TRACKER_FRAGMENT then
         FOCUSED_QUEST_TRACKER_FRAGMENT:SetHiddenForReason(NAME,
-            enabled and #quests > 0 and self.settings.hideStockQuestTracker, 0, 0)
+            mode or enabled and #quests > 0 and self.settings.hideStockQuestTracker, 0, 0)
     end
 end
 
