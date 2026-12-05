@@ -208,18 +208,36 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         EnsureRegularDirectory(destination);
         if (Directory.Exists(destination)) return;
 
-        var previous = VersionedBackups(parent, folder).OrderDescending(StringComparer.Ordinal).FirstOrDefault()
-            ?? Path.Combine(parent, PreviousFolder(folder));
-        try
+        var backups = VersionedBackups(parent, folder).OrderDescending(StringComparer.Ordinal)
+            .Append(Path.Combine(parent, PreviousFolder(folder)));
+        foreach (var previous in backups)
         {
-            EnsureRegularDirectory(previous);
-            if (Directory.Exists(previous))
+            if (!Directory.Exists(previous)) continue;
+            try
+            {
+                EnsureRegularDirectory(previous);
+                if (!IsCompleteBackup(previous, folder))
+                {
+                    UpdaterSettings.Log($"Skipped an incomplete {folder} backup.");
+                    continue;
+                }
                 Directory.Move(previous, destination);
+                return;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                UpdaterSettings.Log($"Could not restore a {folder} backup. {error.Message}");
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            UpdaterSettings.Log($"Could not restore the {folder} backup. {error.Message}");
-        }
+    }
+
+    private static bool IsCompleteBackup(string directory, string folder)
+    {
+        if (folder == SettingsLibrary) return ReadLibraryVersion(directory) > 0;
+        var manifest = Path.Combine(directory, folder + ".addon");
+        return ReadVersion(manifest) is not null
+            && File.Exists(Path.Combine(directory, folder + ".lua"))
+            && HasManifestFiles(directory, manifest);
     }
 
     private sealed record StagedPackage(string Folder, string Label, string Stage, string Destination, string Previous);

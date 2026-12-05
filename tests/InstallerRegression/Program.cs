@@ -19,6 +19,8 @@ await CheckFailedUpdateAsync("Download is cancelled", Fault.Cancel, typeof(Opera
 await CheckFailedUpdateAsync("Companion is locked during upgrade", Fault.Lock, typeof(AddonAccessException));
 await CheckFailedUpdateAsync("Companion is locked during fresh install", Fault.Lock, typeof(AddonAccessException), fresh: true);
 await CheckCurrentPackagesAsync();
+await CheckBackupRecoveryAsync(useLegacy: false);
+await CheckBackupRecoveryAsync(useLegacy: true);
 
 async Task CheckFailedUpdateAsync(string name, Fault fault, Type expectedException, bool fresh = false)
 {
@@ -87,6 +89,37 @@ async Task CheckCurrentPackagesAsync()
         fixture.CheckInstalled(archive, archive.Version, expectOriginalDirectory: archive != archives[1]);
     fixture.CheckNoStagingDirectories();
     Console.WriteLine("Passed: download only the outdated package");
+}
+
+async Task CheckBackupRecoveryAsync(bool useLegacy)
+{
+    using var fixture = new Fixture();
+    foreach (var archive in archives)
+        fixture.Install(archive, archive.Version);
+
+    var hud = archives[0];
+    var prefix = $".{hud.Folder}.previous";
+    var backup = useLegacy ? prefix : $"{prefix}-{1:D19}-{Guid.NewGuid():N}";
+    var destination = Path.GetFullPath(Path.Combine(fixture.AddOns, hud.Folder));
+    var backupPath = Path.GetFullPath(Path.Combine(fixture.AddOns, backup));
+    Require(Path.GetDirectoryName(destination) == fixture.AddOns && Path.GetDirectoryName(backupPath) == fixture.AddOns,
+        "Backup fixture paths must stay inside the temporary AddOns directory.");
+    Directory.Move(destination, backupPath);
+
+    var incomplete = Directory.CreateDirectory(Path.Combine(fixture.AddOns, $"{prefix}-{2:D19}-{Guid.NewGuid():N}"));
+    File.WriteAllText(Path.Combine(incomplete.FullName, hud.Folder + ".addon"),
+        $"## Version: {hud.Version}\n{hud.Folder}.lua\n");
+
+    var transport = new FixtureTransport(archives, fixture, null) { Offline = true };
+    using var releases = new GitHubReleases(transport);
+    var result = await new AddonInstaller(releases).UpdateAsync(fixture.AddOns, transport.GetRelease(), CancellationToken.None);
+
+    fixture.CheckInstalled(hud, hud.Version, expectOriginalDirectory: true);
+    Require(result.InstalledAddons.Count == 0 && transport.Downloads.Count == 0,
+        "Recovery should restore the intact backup without a download.");
+    Require(incomplete.Exists && File.Exists(Path.Combine(incomplete.FullName, hud.Folder + ".addon")),
+        "Recovery should preserve the skipped backup.");
+    Console.WriteLine($"Passed: recover the {(useLegacy ? "legacy" : "older versioned")} backup while offline");
 }
 
 static void Require(bool condition, string message)
@@ -160,6 +193,7 @@ file sealed class FixtureTransport(Archive[] archives, Fixture fixture, Cancella
     private static readonly byte[] InvalidArchive = [1, 2, 3];
     private FileStream? companionLock;
     internal Fault Fault { get; set; }
+    internal bool Offline { get; set; }
     internal Action? BeforeCompanionDownload { get; set; }
     internal List<string> Downloads { get; } = [];
 
@@ -178,6 +212,8 @@ file sealed class FixtureTransport(Archive[] archives, Fixture fixture, Cancella
     {
         var archive = archives.Single(package => package.FileName == Path.GetFileName(request.RequestUri!.AbsolutePath));
         Downloads.Add(archive.FileName);
+        if (Offline)
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         if (archive == archives[^1])
         {
             BeforeCompanionDownload?.Invoke();
