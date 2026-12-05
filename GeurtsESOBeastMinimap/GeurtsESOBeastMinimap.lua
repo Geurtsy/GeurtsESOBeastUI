@@ -79,6 +79,10 @@ local defaults = {
     combatVisibility = "always", worldCombatVisibility = "always",
     showLocation = true, showZone = true, showObjective = true, showObjectiveDistance = true,
     showNorth = true, showQuestRoute = true, showWorldPinHover = true,
+    showWaypointRoute = false, preferWaypointReadout = false, showWaypointDistance = false,
+    objectiveTextMode = "status", distanceUnits = "metric", questClickToMap = true,
+    fixedPinSize = false, mapTileBrightness = 100, mapTileColour = 18,
+    routeDotSpacing = 8, routeOpacity = 100,
     showZoomControls = true, showMapPinTooltips = true, openMapAtQuest = true,
     showWorldGuideDistance = true, worldGuideScale = 100, worldTrackedOnly = false, worldQuestLimit = 0,
 }
@@ -312,7 +316,12 @@ end
 
 local function CreateOptions(mapControl)
     local panelWidth, rowHeight, inset = 228, 24, 6
-    local rangeRowY = inset + (#filterOptions + 1) * rowHeight + 6
+    local quickToggles = {
+        {"worldWaypointGuide", "World waypoint guide"},
+        {"showQuestRoute", "Tracked quest route"},
+        {"showWaypointRoute", "Waypoint route"},
+    }
+    local rangeRowY = inset + (#filterOptions + #quickToggles) * rowHeight + 6
     local section = wm:CreateControl(nil, mode.visual, CT_CONTROL)
     section:SetDimensions(panelWidth, rangeRowY + 3 * rowHeight + inset)
     section:SetClampedToScreen(true)
@@ -365,9 +374,13 @@ local function CreateOptions(mapControl)
             function() return settings.pinFilters[key] end,
             function(enabled) SetPinFilter(key, enabled) end)
     end
-    refreshRows[#refreshRows + 1] = AddToggle("World waypoint guide", inset + #filterOptions * rowHeight, nil,
-        function() return settings.worldWaypointGuide end,
-        function(enabled) settings.worldWaypointGuide = enabled end)
+    for index, option in ipairs(quickToggles) do
+        local key, title = unpack(option)
+        local y = inset + (#filterOptions + index - 1) * rowHeight
+        refreshRows[#refreshRows + 1] = AddToggle(title, y, nil,
+            function() return settings[key] end,
+            function(enabled) settings[key] = enabled end)
+    end
 
     local distanceText = Label(section, 12, colors.text, 16)
     distanceText:SetAnchor(LEFT, section, TOPLEFT, 12, rangeRowY + rowHeight / 2)
@@ -423,7 +436,7 @@ local function CreateOptions(mapControl)
     UpdateDistance()
 
     local toggle, label = HudButton(mode.visual, filterButtonWidth, 21, "OPTIONS +", function()
-        return "Minimap options", "Choose visible pins and adjust their world range. Use /beastmapsettings for all settings."
+        return "Minimap options", "Choose visible pins and routes, and adjust world range. Use /beastmapsettings for all settings."
     end)
     toggle:SetAnchor(RIGHT, mapControl, LEFT, -buttonGap, 0)
     toggle:SetClickSound("")
@@ -453,7 +466,8 @@ local function FullZoomPinScale()
 end
 
 local function RefreshPinScale()
-    pinScale = FullZoomPinScale() * SliderMultiplier(settings.zoomStep, maxZoomMultiplier) / maxZoomMultiplier
+    local zoomScale = settings.fixedPinSize and 1 or SliderMultiplier(settings.zoomStep, maxZoomMultiplier) / maxZoomMultiplier
+    pinScale = FullZoomPinScale() * zoomScale
     edge = size / 2 - math.max(10, math.ceil(waypointPinSize * pinScale / 2) + 4)
     if player then ResizePin(player) end
     if waypointMarker then ResizePin(waypointMarker) end
@@ -557,7 +571,7 @@ local function MakeQuestMarker()
         return name, override and override ~= "" and override or step
     end)
     marker:SetHandler("OnMouseUp", function(control, button, upInside)
-        if button == MOUSE_BUTTON_INDEX_LEFT and upInside then
+        if settings.questClickToMap and button == MOUSE_BUTTON_INDEX_LEFT and upInside then
             PlaySound(clickSound)
             OpenMap(control.questIndex)
         end
@@ -812,10 +826,12 @@ local function CreateUI()
     end)
     CreateSlider(2, "PINS", "pinSizeStep", minPinSizeStep, SetPinSizeStep, function()
         local percent = math.floor(FullZoomPinScale() * 100 + 0.5)
-        return string.format("Pin size at full zoom  %d%%", percent), "Pins get smaller as you zoom out."
+        local description = settings.fixedPinSize and "Pin size stays the same as you zoom." or "Pins get smaller as you zoom out."
+        return string.format("Pin size at full zoom  %d%%", percent), description
     end)
 
     objectiveLabel = Label(mode.visual, 12, colors.cyan, 14, 1)
+    objectiveLabel:SetMaxLineCount(2)
     mapButton = HudButton(mode.visual, mapButtonWidth, 21, "MAP", function()
         return settings.openMapAtQuest and focus and "Open the world map at the tracked quest" or "Open the world map"
     end)
@@ -847,6 +863,13 @@ local function CreateUI()
     CALLBACK_MANAGER:FireCallbacks("GeurtsESOBeastMinimapAvailable", root)
 end
 
+local function ApplyTileAppearance(tile)
+    local red, green, blue, alpha = unpack(colors.tile)
+    local brightness = settings.mapTileBrightness / 100
+    tile:SetColor(red * brightness, green * brightness, blue * brightness, alpha)
+    tile:SetDesaturation(1 - settings.mapTileColour / 100)
+end
+
 local function SetMap(mapId)
     local cols, rows = GetMapNumTiles()
     if cols < 1 or rows < 1 then
@@ -870,7 +893,7 @@ local function SetMap(mapId)
         tiles[index] = tile
         tile:SetPixelRoundingEnabled(false)
         tile:SetTexture(GetMapTileTexture(index))
-        tile:SetDesaturation(0.82)
+        ApplyTileAppearance(tile)
     end
     for index = cols * rows + 1, #tiles do tiles[index]:SetHidden(true) end
     questData, dataAt = nil, 0
@@ -1029,7 +1052,7 @@ local function ReadData()
                     if override and override ~= "" then title = override end
                     local quest = {
                         index = index, id = id, category = category, level = level, objectives = objectives,
-                        title = title,
+                        title = title, journalName = name,
                         x = primary.x, y = primary.y, exact = primary.exact, pinType = primary.pinType,
                         stepIndex = primary.stepIndex, conditionIndex = primary.conditionIndex,
                         position = primary.position, symbolic = primary.symbolic, searchArea = primary.searchArea,
@@ -1264,6 +1287,29 @@ local function UpdateQuestDirection(marker, pin, x, y)
     arrow:SetHidden(false)
 end
 
+local function DrawRoute(x, y, count, red, green, blue, alpha)
+    local length = math.sqrt(x * x + y * y)
+    local opacity = alpha * settings.routeOpacity / 100
+    for distance = 16, length - 13, settings.routeDotSpacing do
+        count = count + 1
+        local dot = dots[count] or Solid(viewport, 2.5, 2.5, colors.cyan, 7)
+        dots[count] = dot
+        dot:SetCenterColor(red, green, blue, opacity)
+        Position(dot, CENTER, viewport, CENTER, x * distance / length, y * distance / length)
+        dot:SetHidden(false)
+    end
+    return count
+end
+
+local function QuestReadout(target)
+    local text
+    if settings.objectiveTextMode == "quest" then text = target.journalName end
+    if settings.objectiveTextMode == "objective" then text = target.title end
+    if text and text ~= "" then return text end
+    return (target.symbolic or (target.position and target.position.isBreadcrumb)) and "QUEST ROUTE"
+        or (target.searchArea and "SEARCH AREA" or "TRACKED OBJECTIVE")
+end
+
 local function RenderNavigation(px, py, project)
     local occupied, targetX, targetY = {}, nil, nil
     local pins, target, edgeCount = CollectQuestNavigation(px, py)
@@ -1293,43 +1339,48 @@ local function RenderNavigation(px, py, project)
         UpdateQuestDirection(marker, pin, x, y)
         if pin.primary and quest == target and quest.exact then targetX, targetY = x, y end
     end
-    if showWaypoint then PlaceMarker(waypointMarker, wx, wy, waypointAtEdge, occupied, edgeScale) end
+    local waypointX, waypointY
+    if showWaypoint then
+        waypointX, waypointY = PlaceMarker(waypointMarker, wx, wy, waypointAtEdge, occupied, edgeScale)
+    end
     for index = #pins + 1, markerCount do questMarkers[index]:SetHidden(true) end
     markerCount = #pins
 
     local countDots = 0
     local red, green, blue, alpha = questMarkersStyle.Color(target and target.level)
+    if settings.showWaypointRoute and wx and wy and waypointX and waypointY then
+        countDots = DrawRoute(waypointX, waypointY, countDots, unpack(colors.blue))
+    end
     if settings.showQuestRoute and targetX and targetY then
-        local length = math.sqrt(targetX^2 + targetY^2)
-        for distance = 16, length - 13, 8 do
-            countDots = countDots + 1
-            local dot = dots[countDots] or Solid(viewport, 2.5, 2.5, colors.cyan, 7)
-            dots[countDots] = dot
-            dot:SetCenterColor(red, green, blue, alpha)
-            Position(dot, CENTER, viewport, CENTER, targetX * distance / length, targetY * distance / length)
-            dot:SetHidden(false)
-        end
+        countDots = DrawRoute(targetX, targetY, countDots, red, green, blue, alpha)
     end
     for index = countDots + 1, dotCount do dots[index]:SetHidden(true) end
     dotCount = countDots
     if not settings.showObjective then return end
-    local objective
-    if target then
-        objective = (target.symbolic or (target.position and target.position.isBreadcrumb)) and "QUEST ROUTE"
-            or (target.searchArea and "SEARCH AREA" or "TRACKED OBJECTIVE")
+
+    local objective, meters, approximate = "", nil, false
+    if showWaypoint and (settings.preferWaypointReadout or not target) then
+        objective = "PLAYER WAYPOINT"
+        if settings.showObjectiveDistance and settings.showWaypointDistance and project and waypoint.mapId == map.id then
+            local point = project(waypoint)
+            meters = point and point.distance
+            approximate = true
+        end
+        objectiveLabel:SetColor(unpack(colors.blue))
+    elseif target then
+        objective = QuestReadout(target)
         if settings.showObjectiveDistance then
-            local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
-            local point = not compassMeters and project and target.exact and project(target)
-            local distanceText = worldGuide.FormatDistance(compassMeters or (point and point.distance) or nil)
-            if distanceText then
-                objective = objective .. "  " .. (compassMeters and "" or "~") .. distanceText
+            meters = questMarkersStyle.GetFocusedCompassDistance(target)
+            if not meters and project and target.exact then
+                local point = project(target)
+                meters = point and point.distance
+                approximate = true
             end
         end
         objectiveLabel:SetColor(red, green, blue, alpha)
-    else
-        objective = showWaypoint and "PLAYER WAYPOINT" or ""
-        objectiveLabel:SetColor(unpack(colors.blue))
     end
+    local distance = worldGuide.FormatDistance(meters, settings.distanceUnits)
+    if distance then objective = objective .. "  " .. (approximate and "~" or "") .. distance end
     SetObjectiveText(objective)
 end
 
@@ -1578,16 +1629,22 @@ local function RegisterSettings()
         }
     end
 
-    local combatChoices, combatValues = {"Always", "In combat only", "Out of combat only"}, {"always", "combat", "peace"}
-    local function CombatVisibility(name, key, tooltip)
+    local function Dropdown(name, key, choices, values, tooltip, disabled)
         return {
-            type = "dropdown", name = name, tooltip = tooltip, choices = combatChoices,
-            choicesValues = combatValues, default = defaults[key],
+            type = "dropdown", name = name, tooltip = tooltip, choices = choices,
+            choicesValues = values, disabled = disabled, default = defaults[key],
             getFunc = function() return settings[key] end,
             setFunc = function(value) settings[key] = value end,
         }
     end
+    local combatChoices, combatValues = {"Always", "In combat only", "Out of combat only"}, {"always", "combat", "peace"}
 
+    local function SetTileValue(key, minimum, maximum, value)
+        settings[key] = ClampInteger(value, minimum, maximum, defaults[key])
+        for _, tile in ipairs(tiles) do ApplyTileAppearance(tile) end
+    end
+
+    local function ReadoutIsOff() return not settings.showObjective end
     local function InvalidatePins() dataAt = 0 end
     local function WorldQuestsAreOff() return not settings.pinFilters.replaceNativeMarkers end
     local pins, worldQuests = {}, nil
@@ -1598,10 +1655,12 @@ local function RegisterSettings()
             pins[#pins + 1] = PinCheckbox(option)
         end
     end
+    pins[#pins + 1] = Checkbox("Keep pin size while zooming", "fixedPinSize", RefreshPinScale,
+        "Use the selected pin size at every zoom level.")
     menu:RegisterOptionControls(panelName, {
         Checkbox("Enable minimap and world guides", "enabled", ResumeRendering,
             "Turn the minimap and its 3D guides on or off. Native quest marker artwork is set when the add-on loads."),
-        CombatVisibility("Minimap and world guides visibility", "combatVisibility",
+        Dropdown("Minimap and world guides visibility", "combatVisibility", combatChoices, combatValues,
             "Choose when the minimap and ESO Beast's 3D quest and waypoint guides appear."),
         Slider("Map size (px)", "mapSize", minSize, maxSize, 1, defaultSize, function(value)
             settings.mapSize = ClampInteger(value, minSize, maxSize, defaultSize)
@@ -1617,7 +1676,7 @@ local function RegisterSettings()
             if locked then FinishLayoutDrag(false) end
         end, "Disable moving and resizing by dragging."),
         { type = "header", name = "World guides" },
-        CombatVisibility("World guides visibility", "worldCombatVisibility",
+        Dropdown("World guides visibility", "worldCombatVisibility", combatChoices, combatValues,
             "Choose when to show ESO Beast's 3D guides while the minimap is visible."),
         worldQuests,
         Checkbox("Only tracked objectives", "worldTrackedOnly", InvalidatePins,
@@ -1638,9 +1697,23 @@ local function RegisterSettings()
             Checkbox("Zone name", "showZone", Layout),
             Checkbox("North indicator", "showNorth", function(value) northLabel:SetHidden(not value) end),
             Checkbox("Objective readout", "showObjective", Layout),
-            Checkbox("Objective distance", "showObjectiveDistance", nil, nil,
-                function() return not settings.showObjective end),
+            Dropdown("Quest readout text", "objectiveTextMode",
+                {"Route status", "Quest name", "Objective text"}, {"status", "quest", "objective"},
+                "Choose what to show underneath the minimap for the tracked quest.", ReadoutIsOff),
+            Checkbox("Distance in map readout", "showObjectiveDistance", nil, nil, ReadoutIsOff),
+            Checkbox("Show waypoint distance", "showWaypointDistance", nil,
+                "Show the distance when the readout is displaying a waypoint in your current map.",
+                function() return ReadoutIsOff() or not settings.showObjectiveDistance end),
+            Checkbox("Prefer waypoint in the readout", "preferWaypointReadout", nil,
+                "If you have a waypoint and a tracked quest, show the waypoint first.", ReadoutIsOff),
+            Dropdown("Distance units", "distanceUnits", {"Metres and kilometres", "Metres", "Yards"},
+                {"metric", "metres", "yards"}, "Applies to distance labels on the minimap and world guides."),
+        } },
+        { type = "submenu", name = "Navigation", controls = {
             Checkbox("Dotted route to tracked objective", "showQuestRoute"),
+            Checkbox("Dotted route to waypoint", "showWaypointRoute", nil,
+                "Draw a blue dotted line to your waypoint when its direction is known."),
+            Checkbox("Click quest pins to open the world map", "questClickToMap"),
             Checkbox("Focus tracked quest when opening the world map", "openMapAtQuest"),
         } },
         { type = "submenu", name = "Advanced", controls = {
@@ -1652,6 +1725,19 @@ local function RegisterSettings()
             Slider("Maximum world quest guides", "worldQuestLimit", 0, 30, 1, defaults.worldQuestLimit, function(value)
                 settings.worldQuestLimit = ClampInteger(value, 0, 30, defaults.worldQuestLimit)
             end, WorldQuestsAreOff, "Prioritize the focused quest and nearby guides. Zero shows all eligible guides."),
+            { type = "header", name = "Map appearance" },
+            Slider("Map tile brightness (%)", "mapTileBrightness", 30, 140, 1, defaults.mapTileBrightness, function(value)
+                SetTileValue("mapTileBrightness", 30, 140, value)
+            end),
+            Slider("Map tile colour (%)", "mapTileColour", 0, 100, 1, defaults.mapTileColour, function(value)
+                SetTileValue("mapTileColour", 0, 100, value)
+            end),
+            Slider("Route dot spacing (px)", "routeDotSpacing", 4, 20, 1, defaults.routeDotSpacing, function(value)
+                settings.routeDotSpacing = ClampInteger(value, 4, 20, defaults.routeDotSpacing)
+            end),
+            Slider("Route dots opacity (%)", "routeOpacity", 20, 100, 1, defaults.routeOpacity, function(value)
+                settings.routeOpacity = ClampInteger(value, 20, 100, defaults.routeOpacity)
+            end),
             Checkbox("Show zoom and pin sliders on minimap", "showZoomControls", Layout),
             Checkbox("Map pin hover tooltips", "showMapPinTooltips"),
             Slider("Frame padding (px)", "padding", minPadding, maxPadding, 1, defaultPadding, function(value)
@@ -1711,6 +1797,10 @@ local function OnLoad(_, name)
         if type(settings[key]) ~= type(default) then settings[key] = default end
     end
     settings.opacity = ClampInteger(settings.opacity, 25, 100, defaults.opacity)
+    settings.mapTileBrightness = ClampInteger(settings.mapTileBrightness, 30, 140, defaults.mapTileBrightness)
+    settings.mapTileColour = ClampInteger(settings.mapTileColour, 0, 100, defaults.mapTileColour)
+    settings.routeDotSpacing = ClampInteger(settings.routeDotSpacing, 4, 20, defaults.routeDotSpacing)
+    settings.routeOpacity = ClampInteger(settings.routeOpacity, 20, 100, defaults.routeOpacity)
     settings.worldGuideScale = ClampInteger(settings.worldGuideScale, 70, 150, defaults.worldGuideScale)
     settings.worldQuestLimit = ClampInteger(settings.worldQuestLimit, 0, 30, defaults.worldQuestLimit)
     settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)

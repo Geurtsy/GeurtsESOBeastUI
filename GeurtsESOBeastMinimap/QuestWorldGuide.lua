@@ -21,10 +21,11 @@ local function ReadDirection(getDirection, control)
     if IsFinite(x) and IsFinite(y) and IsFinite(z) then return {x, y, z} end
 end
 
-function worldGuide.FormatDistance(meters)
+function worldGuide.FormatDistance(meters, unit)
     if not IsFinite(meters) or meters < 0 then return end
+    if unit == "yards" then return string.format("%d yd", Round(meters / 0.9144)) end
     local rounded = Round(meters)
-    if rounded >= 1000 then return string.format("%.1f km", meters / 1000) end
+    if unit ~= "metres" and rounded >= 1000 then return string.format("%.1f km", meters / 1000) end
     return string.format("%d m", rounded)
 end
 
@@ -271,7 +272,7 @@ function worldGuide.Create(parent, guideName, icon, color, settings)
             if moved or resized then label:SetTransformOffset(x, y - size * 0.78, z) end
             if resized then label:SetTransformScale(size * 0.023) end
             -- The marker can be drawn closer to the camera than its actual position.
-            local text = settings.showWorldGuideDistance and worldGuide.FormatDistance(point.distance) or nil
+            local text = settings.showWorldGuideDistance and worldGuide.FormatDistance(point.distance, settings.distanceUnits) or nil
             if not visible or text ~= lastText then
                 label:SetText(text or "")
                 label:SetHidden(text == nil)
