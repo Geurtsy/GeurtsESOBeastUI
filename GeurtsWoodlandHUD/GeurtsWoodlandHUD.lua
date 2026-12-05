@@ -139,9 +139,13 @@ local DEFAULTS = {
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = true,
+    groupMemberVisibility = "all", showOwnGroupCard = true, groupMemberSort = "eso", groupNameFormat = "character",
+    showGroupTravel = true, showGroupManagement = true, showGroupHeading = true,
+    showGroupLevels = true, showGroupLeaderMark = true, groupRowsPerColumn = GROUP_ROWS_PER_COLUMN,
+    showAwayCompanion = true, showCompanionShield = false, companionPlacement = "first",
     hideDefaultCompanion = true, hideDefaultAttributes = true, hideDefaultBuffs = true,
     hideDefaultSkills = true, hideDefaultQuickslot = true, replaceDefaultCompass = true,
-    groupHealthAlerts = true, groupHealthAlertThreshold = 40,
+    groupHealthAlerts = true, groupHealthAlertThreshold = 40, alertDefeatedGroupMembers = true,
     groupHealthAlertGrowth = 15, groupHealthAlertFlashSpeed = 100,
     groupHealthAlertColor = {r = 1, g = 0.31, b = 0.23},
     playerHealthAlerts = true, playerHealthAlertThreshold = 40,
@@ -248,7 +252,8 @@ local playerLayout = {
     },
 }
 local groupLayout = {
-    widthRatio = 1, controls = {}, size = 0,
+    widthRatio = 1, controls = {}, size = 0, members = {},
+    roleOrder = { [LFG_ROLE_TANK] = 1, [LFG_ROLE_HEAL] = 2, [LFG_ROLE_DPS] = 3 },
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
 }
 local squareContentsLayout = { widthRatio = 1, controls = {} }
@@ -2907,7 +2912,7 @@ local function UpdateAttributes(view, level, now, previewHealth)
 end
 
 function groupActions.RemovalMode()
-    if not IsUnitGroupLeader(PLAYER) or not IsGroupModificationAvailable() then return end
+    if not settings.showGroupManagement or not IsUnitGroupLeader(PLAYER) or not IsGroupModificationAvailable() then return end
     return DoesGroupModificationRequireVote() and "Vote Kick" or "Kick"
 end
 
@@ -2947,7 +2952,7 @@ function groupActions.RegisterDialog()
 end
 
 function groupActions.Activate(action)
-    if playerLayout:IsMode() and playerLayout.mode.target == 1 then return end
+    if not settings.showGroupManagement or playerLayout:IsMode() and playerLayout.mode.target == 1 then return end
     if not action.mode then return end
     playerLayout.trace.Event("group-action", action.mode)
     if action.mode == "Leave Group" then
@@ -2966,7 +2971,7 @@ function groupActions.Activate(action)
 end
 
 function groupActions.TravelTarget(tag, ownTag)
-    if not tag or tag == "" or not ownTag or ownTag == "" or tag == ownTag
+    if not settings.showGroupTravel or not tag or tag == "" or not ownTag or ownTag == "" or tag == ownTag
         or not IsUnitOnline(tag) or not CanJumpToGroupMember(tag) then return end
     local account = GetUnitDisplayName(tag)
     if account and account ~= "" then return account end
@@ -3379,7 +3384,7 @@ local function UpdateGroupPreview()
     local lowHealth = now - preview.started >= 1
     local ratio = lowHealth and math.floor(settings.groupHealthAlertThreshold * 0.75) / 100 or 1
     local row = preview.row
-    SetGroupMemberName(row, "Sample healer", LFG_ROLE_HEAL, "CP 1,260")
+    SetGroupMemberName(row, "Sample healer", LFG_ROLE_HEAL, settings.showGroupLevels and "CP 1,260")
     row.percent:SetText(settings.groupPercent and PercentText(ratio) or "")
     row.className:SetText(settings.showGroupClasses and "Templar" or "")
     row.maximum:SetText(settings.groupMax and "Max " .. NumberText(30000) or "")
@@ -3496,8 +3501,17 @@ function groupLayout.CreateCompanionRow()
     matrix.RoundPanel(background)
     local label = Label(control, 114, 14, 8, 34, 11, COLORS.gold, TEXT_ALIGN_LEFT, true, true)
     matrix.Caption(label, "Companion")
+    local shieldControl = Control(control, CT_CONTROL, 200, 21, 8, 51)
+    local shieldTitle = Label(shieldControl, 70, 14, 0, 5, 10, COLORS.muted)
+    shieldTitle:SetText("Shield")
+    shieldControl:SetHidden(true)
+    local shield = {
+        control = shieldControl,
+        meter = CreateMeter(shieldControl, 200, 5, 0, 0),
+        value = Label(shieldControl, 70, 14, 130, 5, 11, COLORS.text, TEXT_ALIGN_RIGHT),
+    }
     local row = {
-        control = control, background = background, cardHeight = height, alertScale = 1, label = label,
+        control = control, background = background, cardHeight = height, alertScale = 1, label = label, shield = shield,
         name = Label(control, 147, 17, 8, 4, 13, COLORS.text, nil, true),
         percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
         health = CreateMeter(control, 200, 7, 8, 24, "flat"),
@@ -3517,8 +3531,10 @@ function groupLayout.CreateCompanionRow()
 end
 
 function groupLayout:SizeCompanion(row)
-    local progress = playerLayout:IsMode() and playerLayout.mode.progress or 0
-    local height = playerLayout.mode.Mix(52, 110, progress)
+    local mode = playerLayout:IsMode()
+    local progress = mode and playerLayout.mode.progress or 0
+    local regularHeight = not mode and settings.showCompanionShield and 74 or 52
+    local height = playerLayout.mode.Mix(regularHeight, 110, progress)
     if height == row.cardHeight then return end
     row.cardHeight = height
     row.control:SetHeight(height)
@@ -3529,14 +3545,16 @@ end
 function groupLayout:UpdateCompanion(ownTag)
     local unit
     if settings.showCompanion then
-        local groupTag = ownTag and GetCompanionUnitTagByGroupUnitTag(ownTag)
+        local groupTag = ownTag and ownTag ~= "" and GetCompanionUnitTagByGroupUnitTag(ownTag)
         if groupTag and DoesUnitExist(groupTag) then
             unit = groupTag
         elseif DoesUnitExist("companion") then
             unit = "companion"
         end
     end
-    local visible = settings.showCompanion and (unit ~= nil or HasActiveCompanion())
+    local current, maximum = 0, 0
+    if unit then current, maximum = ReadPower(unit, POWER_HEALTH) end
+    local visible = settings.showCompanion and (maximum > 0 or settings.showAwayCompanion and (unit ~= nil or HasActiveCompanion()))
     self.companionVisible = visible
     if not visible then
         if self.companion then self.companion.control:SetHidden(true) end
@@ -3548,9 +3566,8 @@ function groupLayout:UpdateCompanion(ownTag)
     local inCombat = mode and playerLayout.mode.target == 1
     self:SizeCompanion(row)
     row.control:SetHidden(false)
+    row.shield.control:SetHidden(mode or not settings.showCompanionShield)
 
-    local current, maximum = 0, 0
-    if unit then current, maximum = ReadPower(unit, POWER_HEALTH) end
     local ratio = Ratio(current, maximum)
     local name = unit and GetUnitName(unit)
     if not name or name == "" then
@@ -3570,6 +3587,9 @@ function groupLayout:UpdateCompanion(ownTag)
     else
         if row.combatMeters then row.combatMeters.control:SetHidden(true) end
         SetMeter(row.health, ratio, HealthColor(ratio))
+        if settings.showCompanionShield then
+            SetShield(row.shield, maximum > 0 and ReadShield(unit) or nil, maximum)
+        end
     end
 end
 
@@ -3579,20 +3599,22 @@ function groupLayout:AnchorWindow()
 end
 
 function groupLayout:PositionFrames()
-    local firstY = self.size > 0 and GROUP_HEADING_HEIGHT or 0
+    local firstY = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
     local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
-    local companionRows = self.companionVisible and 1 or 0
-    local rowCount = self.size + companionRows
+    local rowCount = self.size + (self.companionVisible and 1 or 0)
+    local companionFirst = self.companionVisible and settings.companionPlacement ~= "last"
+    local companionIndex = self.companionVisible and (companionFirst and 1 or rowCount)
+    local rowsPerColumn = settings.groupRowsPerColumn
     local paddingX, paddingY = self.FramePadding()
     local rowGap = settings.playerSectionGap / groupWindow:GetScale()
     local columnGap = rowGap / self.widthRatio
     for index = 1, rowCount do
-        if (index - 1) % GROUP_ROWS_PER_COLUMN == 0 then
+        if (index - 1) % rowsPerColumn == 0 then
             columnX = columnX + columnWidth
             columnWidth, rowY = 0, firstY
         end
-        local partyIndex = index - companionRows
-        local row = partyIndex == 0 and self.companion or groupRows[partyIndex]
+        local partyIndex = index - (companionFirst and 1 or 0)
+        local row = index == companionIndex and self.companion or groupRows[partyIndex]
         local scale = row.alertScale
         if row == self.companion then
             local companionScale = playerLayout.panels:Scale("companion")
@@ -3616,26 +3638,73 @@ function groupLayout:PositionFrames()
     groupWindow:SetHeight(totalHeight)
 end
 
+function groupLayout:ReadMembers(rosterSize, ownTag)
+    local members = self.members
+    for index = #members, 1, -1 do members[index] = nil end
+    if not settings.showGroup then return end
+    local visibility = settings.groupMemberVisibility
+    local sort = settings.groupMemberSort
+    for index = 1, rosterSize do
+        local tag = GetGroupUnitTagByIndex(index)
+        if tag and tag ~= "" then
+            local isLocal = tag == ownTag
+            local online = isLocal or IsUnitOnline(tag)
+            local visible = visibility == "all" or online
+                and (visibility ~= "area" or isLocal or IsGroupMemberInSameWorldAsPlayer(tag))
+            if visible and (settings.showOwnGroupCard or not isLocal) then
+                local unit = isLocal and PLAYER or tag
+                local account = GetUnitDisplayName(tag) or ""
+                local name = settings.groupNameFormat == "account" and account ~= "" and account or UnitName(unit)
+                members[#members + 1] = {
+                    tag = tag, unit = unit, index = index, name = name, account = account,
+                    leader = IsUnitGroupLeader(tag) == true, role = GetGroupMemberSelectedRole(tag),
+                    sortName = sort == "name" and zo_strlower(name) or nil,
+                }
+            end
+        end
+    end
+    if sort == "eso" then return end
+    local rank = self.roleOrder
+    table.sort(members, function(left, right)
+        if sort == "leader" and left.leader ~= right.leader then return left.leader end
+        if sort == "role" then
+            local leftRank, rightRank = rank[left.role] or 4, rank[right.role] or 4
+            if leftRank ~= rightRank then return leftRank < rightRank end
+        end
+        if sort == "name" and left.sortName ~= right.sortName then return left.sortName < right.sortName end
+        return left.index < right.index
+    end)
+end
+
 local function UpdateGroup(now, refreshBuffs)
     local mode = playerLayout:IsMode() == true
     local inCombat = mode and playerLayout.mode.target == 1
-    local size = settings.showGroup and GetGroupSize() or 0
+    local rosterSize = GetGroupSize()
+    local ownTag = rosterSize > 0 and GetLocalPlayerGroupUnitTag()
+    if refreshBuffs or rosterSize ~= groupLayout.rosterSize or ownTag ~= groupLayout.ownTag
+        or settings.showGroup ~= groupLayout.showGroup then
+        groupLayout:ReadMembers(rosterSize, ownTag)
+        groupLayout.rosterSize, groupLayout.ownTag, groupLayout.showGroup = rosterSize, ownTag, settings.showGroup
+    end
+    local members = groupLayout.members
+    local size = #members
     for index = size + 1, groupLayout.size do
         local row = groupRows[index]
         row.control:SetHidden(true)
         groupActions.Update(row)
+        row.unit, row.account = nil, nil
         UpdateGroupHealthAlert(row, false, now, true)
     end
     groupLayout.size = size
-    local ownTag = size > 0 and GetLocalPlayerGroupUnitTag()
     groupLayout:UpdateCompanion(ownTag)
     playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
     local visible = size > 0 or groupLayout.companionVisible
     groupWindow:SetHidden(not visible)
     if not visible then return end
-    groupHeading:SetHidden(size == 0)
-    groupHeading:SetText(string.format("GROUP   %d", size))
-    local removalMode = ownTag and groupActions.RemovalMode()
+    groupHeading:SetHidden(size == 0 or not settings.showGroupHeading)
+    groupHeading:SetText(size < rosterSize and string.format("GROUP   %d / %d", size, rosterSize)
+        or string.format("GROUP   %d", size))
+    local removalMode = size > 0 and ownTag and groupActions.RemovalMode()
     local alertThreshold = settings.groupHealthAlertThreshold / 100
     for index = 1, size do
         local row = groupRows[index]
@@ -3643,55 +3712,57 @@ local function UpdateGroup(now, refreshBuffs)
             row = CreateGroupRow(groupWindow)
             groupRows[index] = row
         end
-        local tag = GetGroupUnitTagByIndex(index)
-        row.control:SetHidden(not tag)
+        local member = members[index]
+        local tag, unit = member.tag, member.unit
+        local changedMember = row.unit ~= unit or row.account ~= member.account
+        if changedMember and row.unit then UpdateGroupHealthAlert(row, false, now, true) end
+        row.control:SetHidden(false)
         groupLayout.SetRowMode(row, mode)
-        groupActions.Update(row, tag, tag and (tag == ownTag and "Leave Group" or removalMode), ownTag)
+        local actionMode = removalMode
+        if tag == ownTag then actionMode = settings.showGroupManagement and "Leave Group" or nil end
+        groupActions.Update(row, tag, actionMode, ownTag)
         if mode then
             local travelX = row.action.mode and 54 or 142
             AnchorControl(row.action.travelButton, TOPLEFT, row.details, travelX, 38)
             AnchorControl(row.action.button, TOPLEFT, row.details, 116, 38)
             if controlLayout[row.roleName].width ~= 200 then SetLayoutWidth(row.roleName, 200) end
         end
-        local lowHealth = false
-        if tag then
-            local unit = tag == ownTag and PLAYER or tag
-            local isLocal = unit == PLAYER
-            local online = isLocal or IsUnitOnline(tag)
-            local nearby = online and (isLocal or IsGroupMemberInSameWorldAsPlayer(tag))
-            local current, maximum = 0, 0
-            if nearby then current, maximum = ReadPower(unit, POWER_HEALTH) end
-            local ratio = Ratio(current, maximum)
-            local hasHealth = nearby and maximum > 0
-            lowHealth = (not mode or inCombat) and settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
-            local name = UnitName(unit)
-            local role = (mode or settings.showGroupRoles) and GetGroupMemberSelectedRole(tag)
-            local level = not inCombat and GroupMemberLevelText(unit)
-            SetGroupMemberName(row, not inCombat and IsUnitGroupLeader(tag) and "◆ " .. name or name, role, level, mode)
-            local className = (mode or settings.showGroupClasses) and GetUnitClass(unit)
-            row.className:SetText(className and className ~= "" and zo_strformat("<<C:1>>", className) or "")
-            if mode then
-                local status = not inCombat and not hasHealth and (online and "Away" or "Offline")
-                local nameWidth = status and 145 or 200
-                if controlLayout[row.name].width ~= nameWidth then SetLayoutWidth(row.name, nameWidth) end
-                row.percent:SetText(status or "")
-                row.percent:SetHidden(not status)
-                row.buffs.control:SetHidden(true)
-                groupLayout.UpdateCombatMeters(row, hasHealth and unit, current, maximum, online and "Away" or "Offline")
-            else
-                row.percent:SetHidden(false)
-                row.percent:SetText(hasHealth and (settings.groupPercent and PercentText(ratio) or "") or (online and "Away" or "Offline"))
-                row.maximum:SetText(settings.groupMax and hasHealth and "Max " .. NumberText(maximum) or "")
-                SetMeter(row.health, ratio, HealthColor(ratio))
-                row.shield.control:SetHidden(not settings.showGroupShield)
-                if settings.showGroupShield then SetShield(row.shield, hasHealth and ReadShield(unit) or nil, maximum) end
-                if refreshBuffs or row.unit ~= unit or row.nearby ~= nearby then
-                    UpdateBuffs(row.buffs, unit, now, nearby and settings.showGroupBuffs)
-                end
+        local isLocal = unit == PLAYER
+        local online = isLocal or IsUnitOnline(tag)
+        local nearby = online and (isLocal or IsGroupMemberInSameWorldAsPlayer(tag))
+        local current, maximum = 0, 0
+        if nearby then current, maximum = ReadPower(unit, POWER_HEALTH) end
+        local ratio = Ratio(current, maximum)
+        local hasHealth = nearby and maximum > 0
+        local lowHealth = (not mode or inCombat) and settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
+            and (current > 0 or settings.alertDefeatedGroupMembers)
+        local name = member.name
+        if not inCombat and settings.showGroupLeaderMark and member.leader then name = "◆ " .. name end
+        local level = not inCombat and settings.showGroupLevels and GroupMemberLevelText(unit)
+        SetGroupMemberName(row, name, member.role, level, mode)
+        local className = (mode or settings.showGroupClasses) and GetUnitClass(unit)
+        row.className:SetText(className and className ~= "" and zo_strformat("<<C:1>>", className) or "")
+        if mode then
+            local status = not inCombat and not hasHealth and (online and "Away" or "Offline")
+            local nameWidth = status and 145 or 200
+            if controlLayout[row.name].width ~= nameWidth then SetLayoutWidth(row.name, nameWidth) end
+            row.percent:SetText(status or "")
+            row.percent:SetHidden(not status)
+            row.buffs.control:SetHidden(true)
+            groupLayout.UpdateCombatMeters(row, hasHealth and unit, current, maximum, online and "Away" or "Offline")
+        else
+            row.percent:SetHidden(false)
+            row.percent:SetText(hasHealth and (settings.groupPercent and PercentText(ratio) or "") or (online and "Away" or "Offline"))
+            row.maximum:SetText(settings.groupMax and hasHealth and "Max " .. NumberText(maximum) or "")
+            SetMeter(row.health, ratio, HealthColor(ratio))
+            row.shield.control:SetHidden(not settings.showGroupShield)
+            if settings.showGroupShield then SetShield(row.shield, hasHealth and ReadShield(unit) or nil, maximum) end
+            if refreshBuffs or changedMember or row.nearby ~= nearby then
+                UpdateBuffs(row.buffs, unit, now, nearby and settings.showGroupBuffs)
             end
-            row.unit, row.nearby = unit, nearby
         end
-        UpdateGroupHealthAlert(row, lowHealth, now, not tag)
+        row.unit, row.account, row.nearby = unit, member.account, nearby
+        UpdateGroupHealthAlert(row, lowHealth, now)
     end
     groupLayout:PositionFrames()
 end
@@ -5174,15 +5245,29 @@ local function RegisterSettings()
         { name = "Party & Companion", controls = {
             { type = "header", name = "Party cards" },
             Checkbox("Party frames", "showGroup"),
+            SettingsChoice("Party members to show", "groupMemberVisibility",
+                {"Everyone", "Online only", "Same area or instance"}, {"all", "online", "area"},
+                "Filter the HUD party cards while keeping your ESO group membership."),
+            Checkbox("Show my own party card", "showOwnGroupCard"),
+            SettingsChoice("Party card order", "groupMemberSort", {"ESO order", "Leader first", "Tank, healer, damage", "Name A–Z"},
+                {"eso", "leader", "role", "name"}, "Name order follows the name format you select."),
+            SettingsChoice("Party member names", "groupNameFormat", {"Character names", "Account names"}, {"character", "account"}),
             Checkbox("Group member classes", "showGroupClasses"),
             Checkbox("Group member roles", "showGroupRoles", "Shows the name and icon of the role selected in ESO for each group member."),
             Checkbox("Group buffs reported by ESO", "showGroupBuffs"),
             Checkbox("Group shield bars", "showGroupShield"),
             Checkbox("Maximum group health", "groupMax"), Checkbox("Group health percentages", "groupPercent"),
+            { type = "header", name = "Party card actions" },
+            Checkbox("Show group travel buttons", "showGroupTravel"),
+            Checkbox("Show Leave, Kick and Vote Kick buttons", "showGroupManagement",
+                "Control the group-management shortcuts on the party cards. ESO's group menu still offers the available actions."),
             { type = "header", name = "Companion card" },
             Checkbox("Companion frame", "showCompanion", "Show your companion independently of the party frames.", true),
             Checkbox("Companion health percentage", "showCompanionPercent", nil, true),
             Checkbox("Companion maximum health", "showCompanionMaxHealth", nil, false),
+            Checkbox("Show companion while away", "showAwayCompanion", "Keep the companion card visible while your companion is unavailable."),
+            Checkbox("Companion shield bar", "showCompanionShield",
+                "Show shields on the regular companion card. Geurtsy Mode keeps its combat shield meter."),
             { type = "header", name = "Party low health alerts" },
             Checkbox("Low health alerts", "groupHealthAlerts", "Enlarge and pulse group frames below the health threshold."),
             Slider("Low health alert threshold (%)", "groupHealthAlertThreshold", 1, 100,
@@ -5396,7 +5481,18 @@ local function RegisterSettings()
             Checkbox("Keep picker open after assigning a QuickSlot", "keepQuickslotPickerOpen",
                 "Stay on the current slot and browse alternatives after a successful assignment."),
         } },
-        { name = "Party alerts", controls = {
+        { name = "Party & Companion", controls = {
+            { type = "header", name = "Party layout and labels" },
+            Slider("Party cards per column", "groupRowsPerColumn", 3, 12,
+                "Choose how many cards stack before starting the next column. A companion in the stack uses one row."),
+            Checkbox("Show the party count heading", "showGroupHeading"),
+            Checkbox("Show player levels and Champion Points", "showGroupLevels"),
+            Checkbox("Mark the party leader", "showGroupLeaderMark"),
+            SettingsChoice("Companion position in the stack", "companionPlacement", {"Before party cards", "After party cards"},
+                {"first", "last"}, nil, function() return not settings.showCompanion end),
+            { type = "header", name = "Alert details" },
+            Checkbox("Alert for defeated party members", "alertDefeatedGroupMembers", nil, nil,
+                function() return not settings.groupHealthAlerts end),
             Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
                 "Increases the frame's width and height by this percentage during an alert."),
             Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
