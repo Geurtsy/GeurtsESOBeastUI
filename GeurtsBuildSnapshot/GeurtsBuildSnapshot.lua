@@ -313,26 +313,32 @@ local function CaptureBuild(forceRefresh)
     local capturedAt = GetTimeStamp()
     trace.Sample("capture", "forced", forceRefresh == true, "skill-tree-dirty", skillsDirty, "bindings-dirty", keybindingsDirty)
     local previous = saved.characters[characterId]
-    local equipment = previous and previous.equipment
-    if forceRefresh or equipmentDirty or not equipment then
-        equipment = ReadEquipment()
-        equipmentDirty = false
-    end
-
     local skillMenu = previous and previous.skillMenu
+    local skillsUnavailable = false
     -- Skill trees only need rebuilding after skill changes or an explicit capture.
     if forceRefresh or skillsDirty or not skillMenu then
         local refreshedMenu = ReadSkillMenu(capturedAt)
-        skillsDirty = refreshedMenu == nil
+        skillsUnavailable = refreshedMenu == nil
         skillMenu = refreshedMenu or skillMenu
     end
 
     local keybindings = previous and previous.keybindings
+    local keybindingsUnavailable = false
     if forceRefresh or keybindingsDirty or not keybindings then
         local refreshedBindings = ReadKeybindings(capturedAt)
-        keybindingsDirty = refreshedBindings == nil
+        keybindingsUnavailable = refreshedBindings == nil
         keybindings = refreshedBindings or keybindings
     end
+
+    if forceRefresh and (skillsUnavailable or keybindingsUnavailable) then
+        skillsDirty = skillsDirty or skillsUnavailable
+        keybindingsDirty = keybindingsDirty or keybindingsUnavailable
+        if skillsUnavailable and keybindingsUnavailable then return false, "skill and keybinding data" end
+        return false, skillsUnavailable and "skill data" or "keybinding data"
+    end
+
+    local equipment = previous and previous.equipment
+    if forceRefresh or equipmentDirty or not equipment then equipment = ReadEquipment() end
 
     saved.characters[characterId] = {
         characterName = characterName,
@@ -367,10 +373,11 @@ local function CaptureBuild(forceRefresh)
         },
         equipment = equipment,
         skillMenu = skillMenu,
-        skillMenuUnavailable = skillsDirty or nil,
+        skillMenuUnavailable = skillsUnavailable or nil,
         keybindings = keybindings,
-        keybindingsUnavailable = keybindingsDirty or nil,
+        keybindingsUnavailable = keybindingsUnavailable or nil,
     }
+    equipmentDirty, skillsDirty, keybindingsDirty = false, skillsUnavailable, keybindingsUnavailable
     return true
 end
 
@@ -554,8 +561,10 @@ local function OnLoaded(_, addonName)
 
     -- ESO writes SavedVariables at its normal UI reload and logout boundaries.
     SLASH_COMMANDS["/geurtsbuild"] = function()
-        if not playerActive or not CaptureBuild(true) then
-            d("Geurts Build Snapshot: character data is not ready. Try again after loading finishes.")
+        local captured, unavailable
+        if playerActive then captured, unavailable = CaptureBuild(true) end
+        if not captured then
+            d("Geurts Build Snapshot: " .. (unavailable or "character data") .. " is not ready. Try again after loading finishes.")
             return
         end
         CancelQueuedCapture()
