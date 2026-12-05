@@ -19,6 +19,7 @@ local offerPinTypes = {}
 local compassDrawLevels = {}
 local texturesStyled = false
 local compassStyled = false
+local floatingArtInstalled = false
 
 function markers.Category(level, ending, pinType)
     if level == TRACKING_LEVEL_ASSISTED or level == TRACKING_LEVEL_TRACKED then return "quest" end
@@ -96,6 +97,38 @@ local function RegisterQuestPinStyles()
     end
 end
 
+local function FloatingArt(texture, icon)
+    if type(texture) == "string" and texture:lower():match("^/?esoui/art/floatingmarkers/") then
+        return icon
+    end
+    return texture
+end
+
+local function InstallFloatingArt()
+    if floatingArtInstalled then return true end
+    local register = SetFloatingMarkerInfo
+    if type(register) ~= "function"
+        or (IsPrivateFunction and IsPrivateFunction("SetFloatingMarkerInfo"))
+        or (IsProtectedFunction and IsProtectedFunction("SetFloatingMarkerInfo")) then return false end
+
+    -- ESO registers these pins on player activation. Forward each original call exactly once.
+    SetFloatingMarkerInfo = function(...)
+        local pinType, size, primary, secondary = ...
+        local style = pinStyles[pinType]
+        if style then
+            local first = FloatingArt(primary, style.icon)
+            local second = FloatingArt(secondary, style.icon)
+            if first ~= primary or second ~= secondary then
+                if select("#", ...) < 4 then return register(pinType, size, first) end
+                return register(pinType, size, first, second, select(5, ...))
+            end
+        end
+        return register(...)
+    end
+    floatingArtInstalled = true
+    return true
+end
+
 local function RedirectQuestTextures()
     if not RedirectTexture then return end
     -- ESO uses compass textures on the world map too. Floating markers have their own textures.
@@ -159,10 +192,8 @@ local function ApplyCompassStyles()
 end
 
 function markers.ApplyNativeStyles()
-    -- ESO owns floating-marker registration during area loads. Redirect its art once per UI session.
+    -- The compass and map use session-wide artwork overrides.
     if not texturesStyled then
-        trace.Event("apply-session-textures", "redirect-supported", RedirectTexture ~= nil)
-        RedirectQuestTextures()
         ApplyWorldMapStyles()
         if SecurePostHook and COMPASS and COMPASS.OnAreaAnimationStarted then
             SecurePostHook(COMPASS, "OnAreaAnimationStarted", function(_, timeline)
@@ -179,6 +210,8 @@ end
 
 function markers.Initialize()
     RegisterQuestPinStyles()
+    local installed = InstallFloatingArt()
+    trace.Event("initialize-art", "native-registration", installed, "redirect-supported", RedirectTexture ~= nil)
+    RedirectQuestTextures()
     markers.usesFixedReticles = true
-    trace.Event("initialized")
 end
