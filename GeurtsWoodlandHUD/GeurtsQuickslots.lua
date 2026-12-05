@@ -31,10 +31,11 @@ local function ReadOptions(slot)
         data.search = zo_strlower(name .. " " .. kind)
         options[#options + 1] = data
     end
+    local function CanAddAction(actionType, id)
+        return id and validators[actionType](id, slot, CATEGORY)
+    end
     local function AddAction(actionType, id, kind, name, icon)
-        if id and validators[actionType](id, slot, CATEGORY) then
-            Add(kind, name, icon, { actionType = actionType, id = id })
-        end
+        Add(kind, name, icon, { actionType = actionType, id = id })
     end
     local function AddBag(bag)
         for index in ZO_IterateBagSlots(bag) do
@@ -57,37 +58,63 @@ local function ReadOptions(slot)
         { ZO_CollectibleCategoryData.IsStandardCategory },
         { ZO_CollectibleData.IsUnlocked, ZO_CollectibleData.IsValidForPlayer, ZO_CollectibleData.IsSlottable })
     for _, data in ipairs(collectibles) do
-        AddAction(ACTION_TYPE_COLLECTIBLE, data:GetId(), "Collectible", data:GetNameWithNickname(), data:GetIcon())
+        local id = data:GetId()
+        if CanAddAction(ACTION_TYPE_COLLECTIBLE, id) then
+            AddAction(ACTION_TYPE_COLLECTIBLE, id, "Collectible", data:GetNameWithNickname(), data:GetIcon())
+        end
     end
     for _, questItems in pairs(SHARED_INVENTORY:GenerateFullQuestCache()) do
         for _, data in pairs(questItems) do
-            if data.questItemId and CanQuickslotQuestItemById(data.questItemId) then
-                AddAction(ACTION_TYPE_QUEST_ITEM, data.questItemId, "Quest item", data.name, data.iconFile)
+            local id = data.questItemId
+            if id and CanQuickslotQuestItemById(id) and CanAddAction(ACTION_TYPE_QUEST_ITEM, id) then
+                AddAction(ACTION_TYPE_QUEST_ITEM, id, "Quest item", data.name, data.iconFile)
             end
         end
     end
     for index = 1, GetNumEmotes() do
         local slashName, category, id, name = GetEmoteInfo(index)
-        local collectibleId = GetEmoteCollectibleId(index)
-        if slashName ~= "" and (not collectibleId or IsCollectibleUnlocked(collectibleId)) then
+        local collectibleId = slashName ~= "" and GetEmoteCollectibleId(index)
+        if slashName ~= "" and (not collectibleId or IsCollectibleUnlocked(collectibleId))
+            and CanAddAction(ACTION_TYPE_EMOTE, id) then
             AddAction(ACTION_TYPE_EMOTE, id, "Emote", zo_strformat(SI_PLAYER_EMOTE_NAME, name),
                 PLAYER_EMOTE_MANAGER:GetSharedEmoteIconForCategory(category))
         end
     end
+    local quickChatIcon
     for _, id in ipairs(QUICK_CHAT_MANAGER:BuildQuickChatList()) do
-        AddAction(ACTION_TYPE_QUICK_CHAT, id, "Quick chat", QUICK_CHAT_MANAGER:GetFormattedQuickChatName(id),
-            GetQuickChatCategoryKeyboardIcons())
+        if CanAddAction(ACTION_TYPE_QUICK_CHAT, id) then
+            quickChatIcon = quickChatIcon or GetQuickChatCategoryKeyboardIcons()
+            AddAction(ACTION_TYPE_QUICK_CHAT, id, "Quick chat", QUICK_CHAT_MANAGER:GetFormattedQuickChatName(id), quickChatIcon)
+        end
     end
 
     table.sort(options, function(left, right) return left.search < right.search end)
     return options
 end
 
+local function AssignItemInBag(link, slot, bag)
+    for index in ZO_IterateBagSlots(bag) do
+        if IsValidItemForSlot(bag, index, slot, CATEGORY) and GetItemLink(bag, index) == link then
+            return CallSecureProtected("SelectSlotItem", bag, index, slot, CATEGORY)
+        end
+    end
+end
+
+local function AssignItemByLink(link, slot)
+    if not link or link == "" then return false end
+    return AssignItemInBag(link, slot, BAG_BACKPACK)
+        or (IsCurrentCampaignVengeanceRuleset() and AssignItemInBag(link, slot, BAG_VENGEANCE))
+end
+
 local function AssignOption(option, slot)
     if option.bag then
-        if GetItemLink(option.bag, option.index) ~= option.link
-            or not IsValidItemForSlot(option.bag, option.index, slot, CATEGORY) then return false end
-        return CallSecureProtected("SelectSlotItem", option.bag, option.index, slot, CATEGORY)
+        local bag, index, link = option.bag, option.index, option.link
+        if not link or link == "" then return false end
+        local eligible = bag == BAG_BACKPACK or (bag == BAG_VENGEANCE and IsCurrentCampaignVengeanceRuleset())
+        if eligible and GetItemLink(bag, index) == link and IsValidItemForSlot(bag, index, slot, CATEGORY) then
+            return CallSecureProtected("SelectSlotItem", bag, index, slot, CATEGORY)
+        end
+        return AssignItemByLink(link, slot)
     end
     if not validators[option.actionType](option.id, slot, CATEGORY) then return false end
     return CallSecureProtected("SelectSlotSimpleAction", option.actionType, option.id, slot, CATEGORY)
@@ -110,20 +137,8 @@ local function AssignmentMatches(slot, assignment)
 end
 
 local function RestoreAssignment(assignment, slot)
-    if not assignment.link then
-        if validators[assignment.actionType] then return AssignOption(assignment, slot) end
-        return
-    end
-    local function RestoreFromBag(bag)
-        for index in ZO_IterateBagSlots(bag) do
-            if IsValidItemForSlot(bag, index, slot, CATEGORY)
-                and GetItemLink(bag, index) == assignment.link then
-                return CallSecureProtected("SelectSlotItem", bag, index, slot, CATEGORY)
-            end
-        end
-    end
-    return RestoreFromBag(BAG_BACKPACK)
-        or (IsCurrentCampaignVengeanceRuleset() and RestoreFromBag(BAG_VENGEANCE))
+    if assignment.link then return AssignItemByLink(assignment.link, slot) end
+    if validators[assignment.actionType] then return AssignOption(assignment, slot) end
 end
 
 local function MoveAssignment(source, target, assignment)
