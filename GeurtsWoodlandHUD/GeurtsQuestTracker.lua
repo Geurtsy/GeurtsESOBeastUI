@@ -311,10 +311,10 @@ function tracker:UpdateResize()
         drag.startHeight + drag.vertical * (mouseY - drag.mouseY) / drag.scaleY))
     if width == drag.width and height == drag.height then return end
     drag.width, drag.height = width, height
-    drag.position = {
-        x = drag.horizontal < 0 and drag.right - width * drag.scaleX or drag.left,
-        y = drag.vertical < 0 and drag.bottom - height * drag.scaleY or drag.top,
-    }
+    local left = drag.horizontal < 0 and drag.right - width * drag.scaleX or drag.left
+    local top = drag.vertical < 0 and drag.bottom - height * drag.scaleY or drag.top
+    -- Resize from screen pixels and anchor in the parent's UI coordinates.
+    drag.position = {x = left / drag.parentScaleX, y = top / drag.parentScaleY}
     self:Render(self.quests, true, self.filterWorldMap)
     self:Anchor(drag.position)
     if self.layoutTarget then
@@ -347,9 +347,14 @@ function tracker:StartResize(horizontal, vertical)
     if self.resizeDrag then return end
     local left, top, right, bottom = self.panel:GetScreenRect()
     local parentLeft, parentTop, parentRight, parentBottom = self.parent:GetScreenRect()
+    local parentWidth, parentHeight = self.parent:GetWidth(), self.parent:GetHeight()
+    if parentWidth <= 0 or parentHeight <= 0 then return end
+
+    local parentScaleX = (parentRight - parentLeft) / parentWidth
+    local parentScaleY = (parentBottom - parentTop) / parentHeight
     local scaleX = (right - left) / self.layoutWidth
     local scaleY = (bottom - top) / self.layoutHeight
-    if scaleX <= 0 or scaleY <= 0 then return end
+    if parentScaleX <= 0 or parentScaleY <= 0 or scaleX <= 0 or scaleY <= 0 then return end
 
     local mouseX, mouseY = GetUIMousePosition()
     self.resizeDrag = {
@@ -357,6 +362,7 @@ function tracker:StartResize(horizontal, vertical)
         left = left - parentLeft, top = top - parentTop,
         right = right - parentLeft, bottom = bottom - parentTop,
         scaleX = scaleX, scaleY = scaleY,
+        parentScaleX = parentScaleX, parentScaleY = parentScaleY,
         maxWidth = (horizontal < 0 and right - parentLeft or parentRight - left) / scaleX,
         maxHeight = (vertical < 0 and bottom - parentTop or parentBottom - top) / scaleY,
         startWidth = self.layoutWidth, startHeight = self.layoutHeight,
