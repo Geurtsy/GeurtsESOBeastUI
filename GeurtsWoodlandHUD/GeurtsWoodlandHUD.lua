@@ -156,6 +156,9 @@ local DEFAULTS = {
     recordLootItems = true, recordLootQuestItems = true, recordLootCurrency = true,
     recordLootPlayerXP = true, recordLootCompanionXP = true, recordLootLeads = true, recordLootCollectibles = true,
     lootLogPulse = true, lootLogHighlightSeconds = 12,
+    lootHistoryFilter = "all", lootHistoryOrder = "newest", lootHistoryCharacterOnly = false,
+    lootFollowNewRewards = false, showLootHistoryFilter = true, showLootIcons = true,
+    showLootTooltips = true, showLootTooltipContext = true, showLootTooltipTimestamp = true,
     showQuickslotWheel = true, showActiveQuickslot = true, allowQuickslotDrag = true,
     quickslotPickerCategory = "all", lastQuickslotFilter = "all", focusQuickslotSearch = false,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
@@ -4838,9 +4841,9 @@ local function RegisterSettings()
     local menu = LibAddonMenu2
     if not menu then return end
 
-    local function Checkbox(name, key, tooltip, default)
+    local function Checkbox(name, key, tooltip, default, disabled)
         if default == nil then default = DEFAULTS[key] end
-        return { type = "checkbox", name = name, tooltip = tooltip, default = default, settingKey = key,
+        return { type = "checkbox", name = name, tooltip = tooltip, default = default, disabled = disabled, settingKey = key,
             getFunc = function() return settings[key] end,
             setFunc = function(value) SetOption(key, value) end }
     end
@@ -4977,6 +4980,7 @@ local function RegisterSettings()
         }
     end
     local pickerChoices, pickerValues = GeurtsWoodlandQuickslotPicker.FilterChoices()
+    local lootChoices, lootValues = playerLayout.lootLog.HistoryChoices()
     local features = {
         combatDisplay, hotkeys, nativeUI,
         { name = "Player Attributes", controls = {
@@ -5123,6 +5127,16 @@ local function RegisterSettings()
         } },
         { name = "Loot Log", controls = {
             Checkbox("Show Loot Log panel", "showLootLog"),
+            { type = "header", name = "History view" },
+            { type = "dropdown", name = "Show saved rewards", settingKey = "lootHistoryFilter", default = DEFAULTS.lootHistoryFilter,
+                choices = lootChoices, choicesValues = lootValues,
+                tooltip = "Filter the records you see. Recording preferences and saved rewards are kept separately.",
+                getFunc = function() return settings.lootHistoryFilter end,
+                setFunc = function(value) playerLayout.lootLog:SetHistoryFilter(value) end },
+            Checkbox("Current character only", "lootHistoryCharacterOnly",
+                "View rewards from the character you are playing. Older rewards are matched by character name."),
+            playerLayout.lootLog:LimitOption(),
+            { type = "header", name = "Recording" },
             Checkbox("Record new rewards", "recordLoot", "Pause recording without clearing your history. Recording can continue while the panel is hidden."),
             { type = "header", name = "Record these rewards" },
             Checkbox("Items", "recordLootItems"),
@@ -5266,6 +5280,20 @@ local function RegisterSettings()
             Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
         } },
         { name = "Loot Log", controls = {
+            { type = "dropdown", name = "History sort order", settingKey = "lootHistoryOrder", default = DEFAULTS.lootHistoryOrder,
+                choices = {"Newest first", "Oldest first"}, choicesValues = {"newest", "oldest"},
+                getFunc = function() return settings.lootHistoryOrder end,
+                setFunc = function(value) SetOption("lootHistoryOrder", value) end },
+            Checkbox("Jump to new matching rewards", "lootFollowNewRewards",
+                "Scroll to each newly recorded reward that matches the current view."),
+            Checkbox("Show filter button on Loot Log", "showLootHistoryFilter"),
+            Checkbox("Show reward icons", "showLootIcons"),
+            Checkbox("Show reward tooltips", "showLootTooltips"),
+            Checkbox("Show character and zone in reward tooltips", "showLootTooltipContext", nil, nil,
+                function() return not settings.showLootTooltips end),
+            Checkbox("Show date and time in reward tooltips", "showLootTooltipTimestamp", nil, nil,
+                function() return not settings.showLootTooltips end),
+            { type = "header", name = "New rewards" },
             Checkbox("Pulse on new rewards", "lootLogPulse"),
             Slider("Highlight new rewards (seconds)", "lootLogHighlightSeconds", 0, 60,
                 "Zero disables the recent reward highlight."),

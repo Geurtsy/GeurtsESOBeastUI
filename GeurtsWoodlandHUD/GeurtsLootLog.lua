@@ -21,8 +21,29 @@ local RECORD_SETTINGS = {
     Collectible = "recordLootCollectibles",
 }
 
+local HISTORY_FILTERS = {
+    {id = "all", label = "All rewards"},
+    {id = "items", label = "Items", kinds = {Item = true}},
+    {id = "currency", label = "Currency", kinds = {Currency = true}},
+    {id = "xp", label = "Experience", kinds = {["Player XP"] = true, ["Companion XP"] = true}},
+    {id = "quest", label = "Quest items", kinds = {["Quest item"] = true}},
+    {id = "leads", label = "Antiquity leads", kinds = {["Antiquity lead"] = true}},
+    {id = "collectibles", label = "Collectibles", kinds = {Collectible = true}},
+}
+local filtersById = {}
+for _, filter in ipairs(HISTORY_FILTERS) do filtersById[filter.id] = filter end
+
+function log.HistoryChoices()
+    local choices, values = {}, {}
+    for index, filter in ipairs(HISTORY_FILTERS) do
+        choices[index], values[index] = filter.label, filter.id
+    end
+    return choices, values
+end
+
 local function NormalizeLimit(value)
     value = tonumber(value) or DEFAULT_LIMIT
+    if value ~= value then value = DEFAULT_LIMIT end
     return math.max(MIN_LIMIT, math.min(MAX_LIMIT, math.floor(value / LIMIT_STEP + 0.5) * LIMIT_STEP))
 end
 
@@ -47,7 +68,7 @@ local function AddTooltipLine(tooltip, text, heading)
     end
 end
 
-local function ShowEntryTooltip(control, entry)
+local function ShowEntryTooltip(control, entry, settings)
     HideTooltip(control)
     local tooltip = entry.link and ItemTooltip or InformationTooltip
     if GuiRoot:GetRight() - control:GetRight() >= control:GetLeft() - GuiRoot:GetLeft() then
@@ -62,14 +83,54 @@ local function ShowEntryTooltip(control, entry)
     end
     AddTooltipLine(tooltip, entry.kind .. "  ·  +" .. ZO_CommaDelimitNumber(entry.amount))
     AddTooltipLine(tooltip, entry.detail)
-    AddTooltipLine(tooltip, entry.character)
-    AddTooltipLine(tooltip, entry.zone)
-    local date = GetDateStringFromTimestamp(entry.timestamp)
-    AddTooltipLine(tooltip, date .. "  " .. entry.time)
+    if settings.showLootTooltipContext then
+        AddTooltipLine(tooltip, entry.character)
+        AddTooltipLine(tooltip, entry.zone)
+    end
+    if settings.showLootTooltipTimestamp and entry.timestamp and entry.time then
+        local date = GetDateStringFromTimestamp(entry.timestamp)
+        AddTooltipLine(tooltip, date .. "  " .. entry.time)
+    end
 end
 
 function log:MaximumOffset()
-    return math.max(0, #self.entries - self.visibleRows)
+    return math.max(0, #self.viewEntries - self.visibleRows)
+end
+
+function log:RebuildView()
+    local filter = filtersById[self.settings.lootHistoryFilter] or HISTORY_FILTERS[1]
+    local characterOnly = self.settings.lootHistoryCharacterOnly
+    local character, name = characterOnly and GetCurrentCharacterId() or nil,
+        characterOnly and GetUnitName("player") or nil
+    local oldest = self.settings.lootHistoryOrder == "oldest"
+    local viewChanged = self.activeFilter ~= filter or self.activeOldest ~= oldest
+        or self.activeCharacterOnly ~= characterOnly or self.activeCharacter ~= character
+        or self.activeCharacterName ~= name
+    local anchor = not viewChanged and self.offset > 0 and self.viewEntries[self.offset + 1] or nil
+    self.activeFilter, self.activeOldest, self.activeCharacterOnly = filter, oldest, characterOnly
+    self.activeCharacter, self.activeCharacterName = character, name
+
+    local first, last, step = 1, #self.entries, 1
+    if oldest then first, last, step = last, first, -1 end
+    local view, count, anchorOffset = self.viewEntries, 0, nil
+    for index = first, last, step do
+        local entry = self.entries[index]
+        local matchesCharacter = not characterOnly or (character and character ~= "" and entry.characterId == character)
+            or (not entry.characterId and name and name ~= "" and entry.character == name)
+        if matchesCharacter and (not filter.kinds or filter.kinds[entry.kind]) then
+            if entry == anchor then anchorOffset = count end
+            count = count + 1
+            view[count] = entry
+        end
+    end
+    for index = count + 1, #view do view[index] = nil end
+    self.offset = viewChanged and 0 or math.min(anchorOffset or self.offset, self:MaximumOffset())
+end
+
+function log:SetHistoryFilter(value)
+    self.settings.lootHistoryFilter = (filtersById[value] or HISTORY_FILTERS[1]).id
+    self:RebuildView()
+    self:Render()
 end
 
 function log:HighlightRecent()
@@ -120,9 +181,11 @@ function log:Render()
     self.scrollTrack:SetHidden(not showScroll)
     self.syncingScroll = false
 
-    self.empty:SetHidden(#self.entries > 0)
+    self.empty:SetText(#self.entries == 0 and "No loot recorded yet" or "No matching rewards")
+    self.empty:SetHidden(#self.viewEntries > 0)
+    self.filterLabel:SetText(self.activeFilter.label .. (self.activeCharacterOnly and " *" or ""))
     for index, row in ipairs(self.rows) do
-        local entry = index <= self.visibleRows and self.entries[self.offset + index] or nil
+        local entry = index <= self.visibleRows and self.viewEntries[self.offset + index] or nil
         if row.entry ~= entry then
             local hovered = ItemTooltip:GetOwner() == row.control or InformationTooltip:GetOwner() == row.control
             HideTooltip(row.control)
@@ -131,12 +194,22 @@ function log:Render()
             if entry then
                 row.name:SetText(entry.name)
                 row.amount:SetText("+" .. ZO_CommaDelimitNumber(entry.amount))
-                row.icon:SetHidden(not entry.icon or entry.icon == "")
                 if entry.icon and entry.icon ~= "" then row.icon:SetTexture(entry.icon) end
                 local color = entry.kind == "Player XP" and colors.xp
                     or entry.kind == "Companion XP" and colors.green or colors.gold
                 self.style.Color(row.amount, color)
-                if hovered then ShowEntryTooltip(row.control, entry) end
+                if hovered and self.settings.showLootTooltips then ShowEntryTooltip(row.control, entry, self.settings) end
+            end
+        end
+        if entry then
+            local showIcons = self.settings.showLootIcons
+            row.icon:SetHidden(not showIcons or not entry.icon or entry.icon == "")
+            if row.showIcons ~= showIcons then
+                local inset = showIcons and 28 or 5
+                row.name:ClearAnchors()
+                row.name:SetAnchor(TOPLEFT, row.control, TOPLEFT, inset, 0)
+                row.name:SetWidth(row.control:GetWidth() - 72 - inset)
+                row.showIcons = showIcons
             end
         end
     end
@@ -154,15 +227,26 @@ end
 
 function log:Trim()
     for index = #self.entries, self.settings.lootLogLimit + 1, -1 do self.entries[index] = nil end
-    self.offset = math.min(self.offset, self:MaximumOffset())
 end
 
 function log:SetLimit(value)
     local limit = NormalizeLimit(value)
     self.settings.lootLogLimit = limit
+    self.capacity:SetValue(limit)
     self.limitLabel:SetText("Keep " .. limit)
     self:Trim()
+    self:RebuildView()
     self:Render()
+end
+
+function log:LimitOption()
+    return {
+        type = "slider", name = "Saved rewards limit", settingKey = "lootLogLimit",
+        min = MIN_LIMIT, max = MAX_LIMIT, step = LIMIT_STEP, default = DEFAULT_LIMIT,
+        tooltip = "Lowering this limit removes the oldest saved rewards.",
+        getFunc = function() return self.settings.lootLogLimit end,
+        setFunc = function(value) self:SetLimit(value) end,
+    }
 end
 
 function log:Clear()
@@ -170,6 +254,7 @@ function log:Clear()
     self.entries = self.settings.lootLogEntries
     self.offset = 0
     self:StopPulse()
+    self:RebuildView()
     self:Render()
 end
 
@@ -178,15 +263,21 @@ function log:Record(kind, name, amount, icon, detail, link)
     if not name or name == "" or not amount or amount <= 0 then return end
     local entry = {
         kind = kind, name = name, amount = amount, icon = icon, detail = detail, link = link,
-        character = GetUnitName("player"), zone = GetUnitZone("player"),
+        character = GetUnitName("player"), characterId = GetCurrentCharacterId(), zone = GetUnitZone("player"),
         timestamp = GetTimeStamp(), time = GetTimeString(),
     }
     table.insert(self.entries, 1, entry)
-    if self.offset > 0 then self.offset = self.offset + 1 end
     self:Trim()
-    -- Rewards delivered together share one pulse. Each entry keeps its own highlight.
-    if self.visible and self.settings.lootLogPulse and not self.pulseStarted then
-        self.pulseStarted = GetFrameTimeSeconds()
+    self:RebuildView()
+    local newest = self.activeOldest and self.viewEntries[#self.viewEntries] or self.viewEntries[1]
+    if newest == entry then
+        if self.settings.lootFollowNewRewards then
+            self.offset = self.activeOldest and self:MaximumOffset() or 0
+        end
+        -- Rewards delivered together share one pulse. Each entry keeps its own highlight.
+        if self.visible and self.settings.lootLogPulse and not self.pulseStarted then
+            self.pulseStarted = GetFrameTimeSeconds()
+        end
     end
     self:Render()
 end
@@ -264,7 +355,7 @@ function log:CreateRow(index)
     control:SetHandler("OnMouseWheel", self.onWheel)
     local row = {control = control, icon = icon, name = name, amount = amount, highlight = highlight}
     BindTooltip(control, function(owner)
-        if row.entry then ShowEntryTooltip(owner, row.entry) end
+        if row.entry and self.settings.showLootTooltips then ShowEntryTooltip(owner, row.entry, self.settings) end
     end)
     return row
 end
@@ -329,11 +420,12 @@ end
 
 function log:Initialize(parent, settings, style)
     self.settings, self.style, self.rows, self.offset = settings, style, {}, 0
-    self.visibleRows, self.height = DEFAULT_ROWS, nil
+    self.visibleRows, self.height, self.viewEntries = DEFAULT_ROWS, nil, {}
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
     if type(settings.lootLogEntries) ~= "table" then settings.lootLogEntries = {} end
     self.entries = settings.lootLogEntries
     self:Trim()
+    self:RebuildView()
 
     local colors = style.colors
     -- Only the face animates. The outer control reserves space at the largest pulse size.
@@ -352,11 +444,31 @@ function log:Initialize(parent, settings, style)
     panel:SetMouseEnabled(true)
     holder:SetHidden(true)
 
-    local title = style.Label(panel, 222, 22, INSET + 2, 7, 15, colors.gold, nil, true, true)
+    local title = style.Label(panel, 98, 22, INSET + 2, 7, 15, colors.gold, nil, true, true)
     title:SetText("Loot Log")
     title:SetDrawLayer(DL_TEXT)
     title:SetMouseEnabled(true)
 
+    local filterButton, filterLabel
+    filterButton, filterLabel = style.Button(panel, 142, 20, INSET + 109, 8, function()
+        ClearMenu()
+        for _, filter in ipairs(HISTORY_FILTERS) do
+            AddMenuItem(filter.label, function() self:SetHistoryFilter(filter.id) end)
+        end
+        local characterLabel = self.activeCharacterOnly and "Show all characters" or "Show current character only"
+        AddMenuItem(characterLabel, function()
+            self.settings.lootHistoryCharacterOnly = not self.settings.lootHistoryCharacterOnly
+            self:RebuildView()
+            self:Render()
+        end)
+        ShowMenu(filterButton)
+    end, {rounded = true, stretch = true})
+    self.filterButton, self.filterLabel = filterButton, filterLabel
+    BindTooltip(filterButton, function(owner)
+        local detail = self.activeCharacterOnly and "Current character only. Select to change the history filters." or
+            "Filter saved rewards by type or character."
+        ZO_Tooltips_ShowTextTooltip(owner, TOP, detail)
+    end)
     local clear, clearLabel = style.Button(panel, 61, 20, WIDTH - INSET - 61, 8,
         function() ZO_Dialogs_ShowPlatformDialog(NAME .. "Clear") end, {rounded = true, stretch = true})
     self.clear = clear
@@ -402,6 +514,7 @@ function log:Initialize(parent, settings, style)
     local limitTrack = style.Backdrop(panel, sliderWidth, 2, 0, 0, colors.border, colors.border)
     AnchorFooter(limitTrack, sliderX, 8)
     local capacity = CreateSlider(style, panel, sliderWidth, 18, 0, 0, ORIENTATION_HORIZONTAL)
+    self.capacity = capacity
     AnchorFooter(capacity, sliderX, 0)
     capacity:SetMinMax(MIN_LIMIT, MAX_LIMIT)
     capacity:SetValueStep(LIMIT_STEP)
@@ -421,7 +534,10 @@ end
 
 function log:ApplyAppearance(opacity)
     self.panel:SetAlpha(opacity)
+    self.filterButton:SetHidden(not self.settings.showLootHistoryFilter)
     if not self.settings.lootLogPulse then self:StopPulse() end
+    for _, row in ipairs(self.rows) do HideTooltip(row.control) end
+    self:RebuildView()
     self:Anchor()
     self:Render()
 end
@@ -432,6 +548,7 @@ function log:SetVisible(visible)
     self.visible = visible
     self.panel:SetHidden(not visible)
     if visible then
+        self:RebuildView()
         self:Render()
     else
         self:StopPulse()

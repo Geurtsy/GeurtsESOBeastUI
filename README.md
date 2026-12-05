@@ -34,6 +34,10 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 - **Minimap** — Type **/beastmapsettings** or open **Settings > Addons > Geurts ESOBeast Minimap**. Set the size, opacity, zoom, pin size and world guide range. Pick which objectives and available quest givers get world guides independently of map pins. Choose combat visibility for the minimap and its 3D guides. The minimap's **Options** button also gives quick access to pin visibility and range. Expand **Advanced** for world labels and frame padding.
 - **Build Snapshot** — Open **Settings > Addons > Geurts > Build Snapshot** for automatic capture, manual capture and guild export settings. Expand **Advanced** for snapshot contents, capture timing and individual automatic capture triggers.
 
+### Loot Log history
+
+Use the filter on the Loot Log to switch between reward categories or show the current character. In **Loot Log** settings you can also set retention and decide which new rewards to record. **Advanced > Loot Log** holds sort order, scrolling, icons, and tooltip details.
+
 ## QuickSlots
 
 Free the HUD cursor, then left-click an empty QuickSlot or right-click a filled QuickSlot to open the picker. Filter by **Items**, **Food**, **Potions**, **Collectibles**, **Quest Items**, **Emotes**, or **Quick Chat**. Search within that category and click an option to assign it to the slot.
