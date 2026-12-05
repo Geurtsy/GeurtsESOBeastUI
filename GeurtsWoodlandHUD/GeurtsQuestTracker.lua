@@ -163,7 +163,7 @@ function tracker:SyncCompassOffers(hide)
     local settings = self.settings
     local shown = GetSetting_Bool(SETTING_TYPE_UI, UI_SETTING_COMPASS_QUEST_GIVERS)
     if hide then
-        if shown and not settings.questOfferCompassChanged then
+        if shown then
             settings.questOfferCompassChanged = true
             SetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_QUEST_GIVERS, tostring(false))
         end
@@ -223,6 +223,44 @@ function tracker:SyncWorldMapMarkerColor(pin, pinType)
     end
 end
 
+function tracker:SyncWorldMapPinVisibility(pin, pinType, tag)
+    local previous = self.hiddenMapPins[pin]
+    if not self.filterWorldMap and not previous then return end
+    local accepted = ZO_MapPin.QUEST_PIN_TYPES[pinType]
+    local samePin = previous and previous.tag == tag and (previous.pinType == pinType
+        or (accepted and ZO_MapPin.QUEST_PIN_TYPES[previous.pinType]))
+    local hide = self.filterWorldMap and self.offerTypes[pinType]
+    if self.filterWorldMap and not hide and accepted and not self.endingTypes[pinType] then
+        local index = pin:GetQuestIndex()
+        local hiddenQuestId = self.mapHiddenQuests[index]
+        if hiddenQuestId and GetJournalQuestId(index) == hiddenQuestId then
+            local level = GetTrackingLevel(TRACK_TYPE_QUEST, index)
+            hide = level ~= TRACKING_LEVEL_TRACKED and level ~= TRACKING_LEVEL_ASSISTED
+        end
+    end
+
+    if not hide and not samePin then
+        self.hiddenMapPins[pin] = nil
+        return
+    end
+    local restore = not hide and pin:IsLocationValid()
+    -- Map search areas are separate pooled controls, so hide them along with the icon.
+    local controls = {icon = pin:GetControl(), area = pin.pinBlob, polygon = pin.polygonBlob}
+    local hidden = {}
+    for part, control in pairs(controls) do
+        local wasHiddenByUs = samePin and previous.controls[part] == control
+        if hide and not control:IsHidden() then
+            control:SetHidden(true)
+            hidden[part] = control
+        elseif wasHiddenByUs and restore then
+            if control:IsHidden() then control:SetHidden(false) end
+        elseif wasHiddenByUs then
+            hidden[part] = control
+        end
+    end
+    self.hiddenMapPins[pin] = next(hidden) and {pinType = pinType, tag = tag, controls = hidden} or nil
+end
+
 function tracker:SyncWorldMap()
     if not self.hasCharacter then return end
     if not self.filterWorldMap and not self.markerQuests and not next(self.hiddenMapPins)
@@ -233,33 +271,8 @@ function tracker:SyncWorldMap()
     for _, pin in pairs(manager:GetActiveObjects()) do
         local pinType, tag = pin:GetPinTypeAndTag()
         self:SyncWorldMapMarkerColor(pin, pinType)
-        local accepted = ZO_MapPin.QUEST_PIN_TYPES[pinType]
-        local previous = self.hiddenMapPins[pin]
-        local samePin = previous and previous.tag == tag and (previous.pinType == pinType
-            or (accepted and ZO_MapPin.QUEST_PIN_TYPES[previous.pinType]))
-        local hide = self.filterWorldMap and (self.offerTypes[pinType]
-            or (accepted and not self.endingTypes[pinType] and self.mapHiddenQuests[pin:GetQuestIndex()]))
-        -- Map search areas are separate pooled controls, so hide them along with the icon.
-        if hide or samePin then
-            local controls = {icon = pin:GetControl(), area = pin.pinBlob, polygon = pin.polygonBlob}
-            local hidden = {}
-            for part, control in pairs(controls) do
-                local wasHiddenByUs = samePin and previous.controls[part] == control
-                if hide then
-                    if not control:IsHidden() then
-                        control:SetHidden(true)
-                        hidden[part] = control
-                    elseif wasHiddenByUs then
-                        hidden[part] = control
-                    end
-                elseif wasHiddenByUs and pin:IsLocationValid() then
-                    control:SetHidden(false)
-                end
-            end
-            if next(hidden) then
-                applied[pin] = {pinType = pinType, tag = tag, controls = hidden}
-            end
-        end
+        self:SyncWorldMapPinVisibility(pin, pinType, tag)
+        applied[pin] = self.hiddenMapPins[pin]
     end
     self.hiddenMapPins = applied
 end
@@ -731,7 +744,7 @@ function tracker:Refresh()
     for _, quest in ipairs(quests) do
         if self.markerQuests then self.markerQuests[quest.index] = quest end
         if HideByDefault(quest, global) and self.overrides[tostring(quest.id)] ~= SHOW then
-            self.mapHiddenQuests[quest.index] = true
+            self.mapHiddenQuests[quest.index] = quest.id
         end
     end
     self:SyncCompassMarkerColors(quests)
@@ -782,11 +795,12 @@ function tracker:RegisterEvents()
         self:QueueRefresh()
     end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INTERFACE_SETTING_CHANGED, function(_, settingType, settingId)
-        if self.hasCharacter and self.settings.enabled and settingType == SETTING_TYPE_UI
-            and settingId == UI_SETTING_COMPASS_ACTIVE_QUESTS
-            and tonumber(GetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS)) ~= COMPASS_ACTIVE_QUESTS_CHOICE_ON then
-            self:QueueRefresh()
-        end
+        if not self.hasCharacter or not self.settings.enabled or settingType ~= SETTING_TYPE_UI then return end
+        local questModeChanged = settingId == UI_SETTING_COMPASS_ACTIVE_QUESTS
+            and tonumber(GetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS)) ~= COMPASS_ACTIVE_QUESTS_CHOICE_ON
+        local offersReenabled = settingId == UI_SETTING_COMPASS_QUEST_GIVERS and self.filterWorldMap
+            and GetSetting_Bool(settingType, settingId)
+        if questModeChanged or offersReenabled then self:QueueRefresh() end
     end)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerAssistStateChanged", function() self:QueueRefresh() end)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerTrackingStateChanged", function() self:QueueRefresh() end)
@@ -802,7 +816,13 @@ function tracker:RegisterEvents()
     SecurePostHook(ZO_MapPin, "SetData", function(pin, pinType)
         -- A pooled pin has its base tint set by ESO again when it gets new data.
         self.mapMarkerColors[pin] = nil
+        self.hiddenMapPins[pin] = nil
         self:SyncWorldMapMarkerColor(pin, pinType)
+    end)
+    SecurePostHook(ZO_MapPin, "SetLocation", function(pin)
+        if not self.hasCharacter or (not self.filterWorldMap and not self.hiddenMapPins[pin]) then return end
+        local pinType, tag = pin:GetPinTypeAndTag()
+        self:SyncWorldMapPinVisibility(pin, pinType, tag)
     end)
     if WORLD_MAP_QUEST_BREADCRUMBS then
         WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() self:QueueRefresh() end)
