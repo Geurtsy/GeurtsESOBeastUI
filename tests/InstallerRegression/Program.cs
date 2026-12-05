@@ -23,6 +23,7 @@ await CheckDamagedHudAsync("MatrixPanel.dds", missing: true);
 await CheckDamagedHudAsync("IBMPlexMono-Medium.slug", missing: false);
 await CheckBackupRecoveryAsync(useLegacy: false);
 await CheckBackupRecoveryAsync(useLegacy: true);
+await CheckRepairPreservesRecoveryAsync();
 
 async Task CheckFailedUpdateAsync(string name, Fault fault, Type expectedException, bool fresh = false)
 {
@@ -161,6 +162,62 @@ async Task CheckBackupRecoveryAsync(bool useLegacy)
     Console.WriteLine($"Passed: recover the {(useLegacy ? "legacy" : "older versioned")} backup while offline");
 }
 
+async Task CheckRepairPreservesRecoveryAsync()
+{
+    using var fixture = new Fixture();
+    foreach (var archive in archives)
+        fixture.Install(archive, archive.Version);
+
+    var hud = archives[0];
+    var destination = Path.GetFullPath(Path.Combine(fixture.AddOns, hud.Folder));
+    var prefix = $".{hud.Folder}.previous";
+    var oldest = Path.GetFullPath(Path.Combine(fixture.AddOns, $"{prefix}-{1:D19}-{Guid.NewGuid():N}"));
+    var lastComplete = Path.GetFullPath(Path.Combine(fixture.AddOns, $"{prefix}-{2:D19}-{Guid.NewGuid():N}"));
+    var emptyScript = Path.GetFullPath(Path.Combine(fixture.AddOns, $"{prefix}-{3:D19}-{Guid.NewGuid():N}"));
+    var displaced = Path.GetFullPath(Path.Combine(fixture.AddOns, ".repaired-hud"));
+    Require(new[] {destination, oldest, lastComplete, emptyScript, displaced}.All(path => Path.GetDirectoryName(path) == fixture.AddOns),
+        "Backup fixture paths must stay inside the temporary AddOns directory.");
+    Directory.Move(destination, oldest);
+    fixture.Install(hud, hud.Version);
+    Directory.Move(destination, lastComplete);
+    fixture.Install(hud, hud.Version);
+    Directory.Move(destination, emptyScript);
+    File.WriteAllBytes(Path.Combine(emptyScript, "GeurtsQuestTracker.lua"), []);
+    fixture.Install(hud, hud.Version);
+    File.Delete(Path.Combine(destination, "MatrixPanel.dds"));
+
+    var transport = new FixtureTransport(archives, fixture, null);
+    using var releases = new GitHubReleases(transport);
+    var installer = new AddonInstaller(releases);
+    var release = transport.GetRelease();
+    var repaired = await installer.UpdateAsync(fixture.AddOns, release, CancellationToken.None);
+    Require(repaired.InstalledAddons.Count == 1, "The damaged HUD should be repaired.");
+    Require(Directory.Exists(lastComplete), "Repair pruned the last complete backup.");
+    Require(!Directory.Exists(oldest) && !Directory.Exists(emptyScript), "Repair kept a redundant or incomplete backup.");
+    Require(Directory.EnumerateDirectories(fixture.AddOns, $"{prefix}-*").Count() == 2,
+        "Repair did not keep both the replaced folder and the complete fallback.");
+
+    Directory.Move(destination, displaced);
+    transport.Offline = true;
+    transport.Downloads.Clear();
+    var (offlineRelease, recoveryMessage) = await installer.GetReleaseOrRestoreHudAsync(fixture.AddOns, CancellationToken.None);
+    fixture.CheckInstalled(hud, hud.Version, expectOriginalDirectory: true);
+    Require(File.Exists(Path.Combine(destination, "MatrixPanel.dds")), "The restored HUD is missing its texture.");
+    Require(new FileInfo(Path.Combine(destination, "GeurtsQuestTracker.lua")).Length > 0, "The restored tracker script is empty.");
+    Require(offlineRelease is null && recoveryMessage.Contains($"v{hud.Version}")
+        && transport.MetadataRequests == 1 && transport.Downloads.Count == 0,
+        "Recovery after repair should use the complete backup without release metadata or package downloads.");
+    try
+    {
+        await installer.GetReleaseOrRestoreHudAsync(fixture.AddOns, CancellationToken.None);
+        throw new InvalidOperationException("An offline check should report a network failure when the HUD is already installed.");
+    }
+    catch (HttpRequestException) { }
+    fixture.CheckInstalled(hud, hud.Version, expectOriginalDirectory: true);
+    fixture.CheckNoStagingDirectories();
+    Console.WriteLine("Passed: preserved the last complete backup during repair and restored it offline");
+}
+
 static void Require(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
@@ -233,6 +290,7 @@ file sealed class FixtureTransport(Archive[] archives, Fixture fixture, Cancella
     private FileStream? companionLock;
     internal Fault Fault { get; set; }
     internal bool Offline { get; set; }
+    internal int MetadataRequests { get; private set; }
     internal Action? BeforeCompanionDownload { get; set; }
     internal List<string> Downloads { get; } = [];
 
@@ -249,6 +307,12 @@ file sealed class FixtureTransport(Archive[] archives, Fixture fixture, Cancella
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        if (request.RequestUri!.Host == "api.github.com")
+        {
+            MetadataRequests++;
+            if (!Offline) throw new InvalidOperationException("The fixture must supply metadata for online updates.");
+            return Task.FromException<HttpResponseMessage>(new HttpRequestException("Network is unavailable."));
+        }
         var archive = archives.Single(package => package.FileName == Path.GetFileName(request.RequestUri!.AbsolutePath));
         Downloads.Add(archive.FileName);
         if (Offline)

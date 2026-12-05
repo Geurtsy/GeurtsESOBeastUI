@@ -69,17 +69,43 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         var installed = ReadVersion(manifest);
         if (installed is null || installed < package.Version) return true;
         return installed == package.Version &&
-            (!HasManifestFiles(directory, manifest) || !HasRequiredFiles(directory, package.Folder, installed));
+            (!HasManifestFiles(directory, manifest, requireContent: true) || !HasRequiredFiles(directory, package.Folder, installed));
     }
 
-    internal async Task<UpdateResult> UpdateAsync(
-        string addOnsPath, Release? release, CancellationToken cancellationToken)
+    private static string GetAddOnsDirectory(string addOnsPath)
     {
         var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(addOnsPath));
         if (!Path.GetFileName(parent).Equals("AddOns", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Select ESO's live AddOns folder.");
+        return parent;
+    }
 
-        release ??= await releases.GetLatestAsync(cancellationToken);
+    internal async Task<(Release? Release, string RecoveryMessage)> GetReleaseOrRestoreHudAsync(
+        string addOnsPath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await releases.GetLatestAsync(cancellationToken), "");
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested
+            && (error is HttpRequestException or OperationCanceledException))
+        {
+            var parent = GetAddOnsDirectory(addOnsPath);
+            if (!Directory.Exists(parent)) throw;
+            await using var updateLock = await AcquireLockAsync(parent, cancellationToken);
+            var restored = false;
+            await RetryFileAccessAsync(() => restored = RecoverPackage(parent, Folder), cancellationToken);
+            if (!restored) throw;
+            var version = GetInstalledVersion(parent);
+            var message = version is null ? "Restored the ESO Beast HUD backup." : $"Restored the ESO Beast HUD backup (v{version}).";
+            return (null, message + " GitHub could not be reached.");
+        }
+    }
+
+    internal async Task<UpdateResult> UpdateAsync(
+        string addOnsPath, Release release, CancellationToken cancellationToken)
+    {
+        var parent = GetAddOnsDirectory(addOnsPath);
         UpdaterSettings.Log($"Installer update requested for suite v{release.Version}.");
         try
         {
@@ -210,11 +236,11 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         Directory.EnumerateDirectories(parent, PreviousFolder(folder) + "-*")
             .Where(path => IsVersionedBackup(Path.GetFileName(path), folder));
 
-    private static void RecoverPackage(string parent, string folder)
+    private static bool RecoverPackage(string parent, string folder)
     {
         var destination = Path.Combine(parent, folder);
         EnsureRegularDirectory(destination);
-        if (Directory.Exists(destination)) return;
+        if (Directory.Exists(destination)) return false;
 
         var backups = VersionedBackups(parent, folder).OrderDescending(StringComparer.Ordinal)
             .Append(Path.Combine(parent, PreviousFolder(folder)));
@@ -230,13 +256,14 @@ internal sealed class AddonInstaller(GitHubReleases releases)
                     continue;
                 }
                 Directory.Move(previous, destination);
-                return;
+                return true;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 UpdaterSettings.Log($"Could not restore a {folder} backup. {error.Message}");
             }
         }
+        return false;
     }
 
     private static bool IsCompleteBackup(string directory, string folder)
@@ -245,8 +272,8 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         var manifest = Path.Combine(directory, folder + ".addon");
         var version = ReadVersion(manifest);
         return version is not null
-            && File.Exists(Path.Combine(directory, folder + ".lua"))
-            && HasManifestFiles(directory, manifest)
+            && HasFileContent(Path.Combine(directory, folder + ".lua"))
+            && HasManifestFiles(directory, manifest, requireContent: true)
             && (folder != Folder || version < MatrixFontVersion || HasRequiredFiles(directory, folder, version));
     }
 
@@ -334,9 +361,22 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     {
         try
         {
-            foreach (var path in VersionedBackups(parent, folder))
+            var backups = VersionedBackups(parent, folder)
+                .Where(path => !string.Equals(path, currentBackup, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (backups.Length == 0) return;
+
+            // Repair can back up a damaged installation. Keep the last usable fallback as well.
+            EnsureRegularDirectory(currentBackup);
+            var fallback = IsCompleteBackup(currentBackup, folder) ? null
+                : backups.OrderDescending(StringComparer.Ordinal).FirstOrDefault(path =>
+                {
+                    EnsureRegularDirectory(path);
+                    return IsCompleteBackup(path, folder);
+                });
+            foreach (var path in backups)
             {
-                if (string.Equals(path, currentBackup, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(path, fallback, StringComparison.OrdinalIgnoreCase)) continue;
                 try
                 {
                     DeleteOwnedDirectory(parent, path, folder);
@@ -349,7 +389,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            UpdaterSettings.Log($"Could not list older {folder} backups. {error.Message}");
+            UpdaterSettings.Log($"Could not review older {folder} backups. {error.Message}");
         }
     }
 
@@ -393,28 +433,30 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         return HasManifestFiles(folder, manifest) ? version : 0;
     }
 
-    private static bool HasManifestFiles(string folder, string manifest)
+    private static bool HasManifestFiles(string folder, string manifest, bool requireContent = false)
     {
         var files = File.ReadLines(manifest).Select(line => line.Trim())
             .Where(line => line.Length > 0 && line[0] is not ('#' or ';')).ToArray();
-        return files.Length > 0 && files.All(file => IsPresentInFolder(folder, file));
+        return files.Length > 0 && files.All(file => IsPresentInFolder(folder, file, requireContent));
     }
 
     private static bool HasRequiredFiles(string directory, string folder, Version version) =>
-        GetRequiredFiles(folder, version).All(file =>
-        {
-            var info = new FileInfo(Path.Combine(directory, file));
-            return info.Exists && info.Length > 0;
-        });
+        GetRequiredFiles(folder, version).All(file => HasFileContent(Path.Combine(directory, file)));
 
-    private static bool IsPresentInFolder(string folder, string file)
+    private static bool HasFileContent(string path)
+    {
+        var info = new FileInfo(path);
+        return info.Exists && info.Length > 0;
+    }
+
+    private static bool IsPresentInFolder(string folder, string file, bool requireContent)
     {
         if (Path.IsPathRooted(file)) return false;
         try
         {
             var resolved = Path.GetFullPath(Path.Combine(folder, file));
             return resolved.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(resolved);
+                (requireContent ? HasFileContent(resolved) : File.Exists(resolved));
         }
         catch (ArgumentException)
         {

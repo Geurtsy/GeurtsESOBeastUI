@@ -94,7 +94,15 @@ internal sealed partial class InstallerForm : Form
         RefreshFolder();
         if (path.Text.Length == 0) throw new InvalidOperationException(MissingFolder);
         SetActivity("Checking GitHub for updates.", 0);
-        var release = await github.GetLatestAsync(closing.Token);
+        var installer = new AddonInstaller(github);
+        var (release, recoveryMessage) = await installer.GetReleaseOrRestoreHudAsync(path.Text, closing.Token);
+        if (release is null)
+        {
+            UpdateInstalledStatus();
+            SetActivity(recoveryMessage, 100);
+            UpdaterSettings.Log(status.Text);
+            return;
+        }
         ShowRelease(release);
         var preferences = new UpdaterSettings(autoDetectFolder ? null : path.Text, automatic.Checked, autoDetectFolder, crashReports.Checked);
         SetActivity("Checking for a new installer.", 20);
@@ -107,7 +115,7 @@ internal sealed partial class InstallerForm : Form
             return;
         }
         SetActivity("Checking and installing the ESO Beast add-ons.", 40);
-        var result = await new AddonInstaller(github).UpdateAsync(path.Text, release, closing.Token);
+        var result = await installer.UpdateAsync(path.Text, release, closing.Token);
         UpdateInstalledStatus();
         SetActivity("Saving update preferences.", 85);
         try
