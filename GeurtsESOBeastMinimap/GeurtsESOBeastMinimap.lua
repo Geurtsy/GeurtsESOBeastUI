@@ -27,7 +27,7 @@ local maxZoomMultiplier = 2
 local sliderRailWidth = 2 * sliderColumnWidth
 local cornerInset, panelRadius, mapRadius = 8, 10, 10
 local mapButtonWidth, filterButtonWidth, buttonGap = 51, 88, 5
-local questPinSize = 27
+local questPinSize = 18
 local questArrowSize = 12
 local waypointPinSize = 29
 local playerPinSize = 28
@@ -51,6 +51,7 @@ local filterOptions = {
     {"dungeon", "Dungeons & delves"},
     {"house", "Homes"},
     {"landmark", "Other landmarks"},
+    {"townServices", "Town services", true, "Show stables, crafting stations, merchants, guild traders, banks, and other services."},
     {"replaceNativeMarkers", "World quest guides", true,
         "Show through-wall reticles for distant objectives. ESO places the nearby reticles on the targets."},
 }
@@ -1046,6 +1047,21 @@ local function POIFilter(zone, index)
     return "landmark"
 end
 
+local function ReadTownServices()
+    if not settings.pinFilters.townServices then return end
+    for index = 1, GetNumMapLocations() do
+        if IsMapLocationVisible(index) then
+            local icon, x, y = GetMapLocationIcon(index)
+            if icon and icon:lower():match("^/?esoui/art/icons/servicemappins/servicepin_")
+                and IsFinitePoint(x, y) and ZO_WorldMap_IsNormalizedPointInsideMapBounds(x, y) then
+                poiData[#poiData + 1] = {
+                    x = x, y = y, icon = icon, mapId = map.id, locationIndex = index, filter = "townServices",
+                }
+            end
+        end
+    end
+end
+
 local function ReadData()
     trace.Sample("refresh-pois-and-quests", map and map.id or 0)
     local previousByIndex = {}
@@ -1108,6 +1124,7 @@ local function ReadData()
             end
         end
     end
+    ReadTownServices()
 end
 
 local function Project(x, y, px, py)
@@ -1220,9 +1237,35 @@ local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale)
     return x, y
 end
 
+local function ReadTownServiceTooltip(index)
+    local title = zo_strformat("<<1>>", GetMapLocationTooltipHeader(index))
+    local lines, seen = {}, {}
+    for line = 1, GetNumMapLocationTooltipLines(index) do
+        if IsMapLocationTooltipLineVisible(index, line) then
+            local _, name, _, category = GetMapLocationTooltipLineInfo(index, line)
+            local entry = zo_strformat("<<1>>", name)
+            if category and category ~= "" then
+                category = zo_strformat("<<1>>", category)
+                if entry == "" then
+                    entry = category
+                elseif category ~= entry then
+                    entry = entry .. " (" .. category .. ")"
+                end
+            end
+            if entry ~= "" and entry ~= title and not seen[entry] then
+                seen[entry] = true
+                lines[#lines + 1] = entry
+            end
+        end
+    end
+    if title == "" then return lines[1], table.concat(lines, "\n", 2) end
+    return title, table.concat(lines, "\n")
+end
+
 local function ReadPOITooltip(control)
     local poi = control.poi
     if not poi then return end
+    if poi.locationIndex then return ReadTownServiceTooltip(poi.locationIndex) end
     local name, _, description = GetPOIInfo(poi.zone, poi.index)
     return name, poi.discovered and description or nil
 end
@@ -1247,6 +1290,7 @@ local function RenderPOIs(px, py)
             pois[count] = control
             local oldPOI = control.poi
             local samePOI = oldPOI and oldPOI.zone == poi.zone and oldPOI.index == poi.index
+                and oldPOI.mapId == poi.mapId and oldPOI.locationIndex == poi.locationIndex
             if oldPOI and not samePOI then ClearOwnedTooltip(control) end
             control.poi = poi
             if control.icon ~= poi.icon then
