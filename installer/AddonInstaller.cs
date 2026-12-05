@@ -120,11 +120,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             }
 
             // Finish verifying the suite before replacing any installed files.
-            foreach (var package in staged)
-            {
-                await InstallStagedPackageAsync(parent, package, cancellationToken);
-                UpdaterSettings.Log($"Installed {package.Label}.");
-            }
+            await CommitStagedPackagesAsync(parent, staged, cancellationToken);
 
             return new UpdateResult(GetInstalledVersion(parent) ?? release.Version,
                 staged.Select(package => package.Label).ToArray());
@@ -226,44 +222,84 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         }
     }
 
-    private sealed record StagedPackage(string Folder, string Label, string Stage);
+    private sealed record StagedPackage(string Folder, string Label, string Stage, string Destination, string Previous);
 
     private static void StagePackage(
         string parent, string folder, string label, List<StagedPackage> staged, Action<string> prepare)
     {
         var stage = Path.Combine(parent, $".{folder}.stage-{Guid.NewGuid():N}");
+        var destination = Path.Combine(parent, folder);
+        var previous = Path.Combine(parent, $"{PreviousFolder(folder)}-{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stage);
-        staged.Add(new StagedPackage(folder, label, stage));
+        staged.Add(new StagedPackage(folder, label, stage, destination, previous));
         prepare(stage);
     }
 
-    private static async Task InstallStagedPackageAsync(
-        string parent, StagedPackage package, CancellationToken cancellationToken)
+    private static async Task CommitStagedPackagesAsync(
+        string parent, List<StagedPackage> staged, CancellationToken cancellationToken)
     {
-        var folder = package.Folder;
-        var destination = Path.Combine(parent, folder);
-        var previous = Path.Combine(parent, $"{PreviousFolder(folder)}-{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid():N}");
-        await RetryFileAccessAsync(() => CommitPackage(parent, folder, package.Stage, destination, previous), cancellationToken);
-        if (Directory.Exists(previous))
-            PruneBackups(parent, folder, previous);
-    }
-
-    private static void CommitPackage(string parent, string folder, string stage, string destination, string previous)
-    {
-        RecoverPackage(parent, folder);
-        if (Directory.Exists(destination))
-            Directory.Move(destination, previous);
-
+        var committed = new List<(StagedPackage Package, bool HadPrevious)>();
         try
         {
-            Directory.Move(stage, destination);
+            foreach (var package in staged)
+            {
+                var hadPrevious = false;
+                await RetryFileAccessAsync(() =>
+                {
+                    RecoverPackage(parent, package.Folder);
+                    hadPrevious = ReplaceDirectory(package.Destination, package.Stage, package.Previous);
+                }, cancellationToken);
+                committed.Add((package, hadPrevious));
+            }
         }
         catch
         {
-            if (!Directory.Exists(destination) && Directory.Exists(previous))
-                Directory.Move(previous, destination);
+            // Undo completed replacements while the update lock is still held, even on cancellation.
+            for (var i = committed.Count - 1; i >= 0; i--)
+            {
+                var (package, hadPrevious) = committed[i];
+                try
+                {
+                    await RetryFileAccessAsync(() =>
+                    {
+                        EnsureRegularDirectory(package.Destination);
+                        if (hadPrevious) EnsureRegularDirectory(package.Previous);
+                        ReplaceDirectory(package.Destination, hadPrevious ? package.Previous : null, package.Stage);
+                    }, CancellationToken.None);
+                    UpdaterSettings.Log($"Rolled back the {package.Folder} replacement.");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    UpdaterSettings.Log($"Could not roll back {package.Folder}. {error.Message}");
+                }
+            }
             throw;
         }
+
+        foreach (var (package, hadPrevious) in committed)
+        {
+            if (hadPrevious) PruneBackups(parent, package.Folder, package.Previous);
+            UpdaterSettings.Log($"Installed {package.Label}.");
+        }
+    }
+
+    private static bool ReplaceDirectory(string destination, string? replacement, string backup)
+    {
+        var hadDestination = Directory.Exists(destination);
+        if (hadDestination)
+            Directory.Move(destination, backup);
+
+        try
+        {
+            if (replacement is not null) Directory.Move(replacement, destination);
+        }
+        catch
+        {
+            if (hadDestination && !Directory.Exists(destination) && Directory.Exists(backup))
+                Directory.Move(backup, destination);
+            throw;
+        }
+        return hadDestination;
     }
 
     private static void PruneBackups(string parent, string folder, string currentBackup)
