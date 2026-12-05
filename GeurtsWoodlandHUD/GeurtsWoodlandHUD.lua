@@ -56,7 +56,7 @@ local GROUP_PREVIEW_UPDATE = ADDON .. "GroupAlertPreview"
 local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
-local indicatorLayout = { width = 360, height = 91, inset = 9, statusX = 93, matrixPaddingX = 8, matrixPaddingY = 6 }
+local indicatorLayout = { width = 360, inset = 9, statusX = 93, matrixPaddingX = 8, matrixPaddingY = 6 }
 local cursorHotkey = { action = "TOGGLE_HUD_UI" }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
@@ -176,8 +176,10 @@ local DEFAULTS = {
     buffTooltips = true, skillTooltips = true, quickslotTooltips = true, showBuffAbilityIds = false,
     attributeMax = false, attributePercent = false, groupMax = false, groupPercent = true,
     healthSectionWidth = 100,
-    showIndicators = true, repairWarningPercent = 20, lowBagSpaceWarning = 0,
-    showFoodCountdown = true, foodExpiryWarningMinutes = 0,
+    showIndicators = true, showUpkeepFood = true, showUpkeepGear = true, showUpkeepBackpack = true, showUpkeepBank = true,
+    showFoodCountdown = true, foodExpiryWarningMinutes = 0, warnMissingFood = true, upkeepFoodTimerFormat = "clock",
+    repairWarningPercent = 20, upkeepGearFormat = "theme",
+    lowBagSpaceWarning = 0, lowBankSpaceWarning = 0, upkeepCapacityFormat = "used", showUpkeepDividers = true,
     showQuestTracker = true, hideStockQuestTracker = true, unlockQuestTracker = true,
     questTrackerScale = 100, questTrackerTrackedOnly = true, showQuestLocation = true,
     showQuestHoverDetails = true, showQuestAbandonButton = true,
@@ -282,7 +284,7 @@ function playerLayout:IsMode()
 end
 
 function playerLayout:UpkeepVisible()
-    return settings.enabled and settings.showIndicators
+    return settings.enabled and settings.showIndicators and indicatorLayout.HasContent()
         and (self:IsMode() or self:ShowsForCombat(settings.upkeepCombatVisibility))
 end
 
@@ -1229,20 +1231,42 @@ local function ReadEquipmentCondition()
     return lowest
 end
 
-function indicatorLayout.SetCapacity(label, used, usable)
-    local separator = activePalette == THEMES.matrix and "/" or " / "
-    label:SetText(usable > 0 and (NumberText(used) .. separator .. NumberText(usable)) or "–")
+function indicatorLayout.HasContent()
+    return settings.showUpkeepFood or settings.showUpkeepGear or settings.showUpkeepBackpack or settings.showUpkeepBank
+        or settings.showReloadButton
+        or settings.showInventoryShortcuts and (settings.showEatShortcut or settings.showDrinkShortcut or settings.showRepairShortcut)
 end
 
-local function UpdateIndicators()
-    local visible = playerLayout:UpkeepVisible()
-    indicators.control:SetHidden(not visible or playerLayout:IsMode() and playerLayout.mode.progress == 1)
-    if not visible then return end
-    local foodName, foodTime = ReadFoodStatus()
+function indicatorLayout.SetCapacity(label, bag, extraBag, threshold)
+    local used, capacity = GetNumBagUsedSlots(bag), GetBagUseableSize(bag)
+    if extraBag then
+        used = used + GetNumBagUsedSlots(extraBag)
+        capacity = capacity + GetBagUseableSize(extraBag)
+    end
+    local available = math.max(0, capacity - used)
+    local text = "–"
+    if capacity > 0 then
+        if settings.upkeepCapacityFormat == "free" then
+            text = NumberText(available) .. " free"
+        elseif settings.upkeepCapacityFormat == "percent" then
+            text = PercentText(used / capacity)
+        else
+            local separator = activePalette == THEMES.matrix and "/" or " / "
+            text = NumberText(used) .. separator .. NumberText(capacity)
+        end
+    end
+    label:SetText(text)
+    local warn = threshold > 0 and capacity > 0 and available <= threshold
+    SetThemedColor(label, warn and COLORS.cooldownText or COLORS.text)
+end
+
+function indicatorLayout.UpdateFood(foodName, foodTime)
     local showTimer = settings.showFoodCountdown and foodTime ~= nil
     local timerWidth = 0
     if showTimer then
-        local _, time = FormatBuffTime(math.ceil(foodTime))
+        local seconds = math.ceil(foodTime)
+        local short, clock = FormatBuffTime(seconds)
+        local time = settings.upkeepFoodTimerFormat == "compact" and seconds >= 60 and short or clock
         local timerText = "·  " .. time
         timerWidth = math.ceil(indicators.foodTimer:GetStringWidth(timerText)) + 2
         indicators.foodTimer:SetWidth(timerWidth)
@@ -1252,7 +1276,7 @@ local function UpdateIndicators()
     local statusX = activePalette == THEMES.matrix and 105 or indicatorLayout.statusX
     local statusWidth = indicatorLayout.width - statusX - indicatorLayout.inset
     local nameWidth = statusWidth - (showTimer and timerWidth + 6 or 0)
-    local nameLabel = indicators.food
+    local nameLabel = indicators.readouts.food.value
     local nameText = foodName or "Eat or Drink"
     if nameLabel:GetText() ~= nameText or nameLabel:GetWidth() ~= nameWidth then
         nameLabel:SetWidth(nameWidth)
@@ -1263,32 +1287,47 @@ local function UpdateIndicators()
         end
         nameLabel:SetText(nameText)
     end
-    local foodExpiring = foodTime and foodTime <= settings.foodExpiryWarningMinutes * 60
-    local foodColor = foodName and not foodExpiring and COLORS.text or COLORS.cooldownText
-    SetThemedColor(nameLabel, foodColor)
-    SetThemedColor(indicators.foodTimer, foodExpiring and COLORS.cooldownText or COLORS.text)
+    local expiresSoon = foodTime and foodTime <= settings.foodExpiryWarningMinutes * 60
+    local warn = expiresSoon or not foodName and settings.warnMissingFood
+    SetThemedColor(nameLabel, warn and COLORS.cooldownText or COLORS.text)
+    SetThemedColor(indicators.foodTimer, expiresSoon and COLORS.cooldownText or COLORS.text)
+end
 
-    local condition = ReadEquipmentCondition()
-    local repair = condition and condition < settings.repairWarningPercent
-    playerLayout.trace.Sample("upkeep", "food-active", foodTime ~= nil, "condition", condition, "repair-needed", repair == true)
+function indicatorLayout.UpdateGear(condition, repair)
+    local terse = activePalette == THEMES.matrix or settings.upkeepGearFormat == "percent"
+    local text = terse and "–" or "No repairable gear"
     if condition then
-        if activePalette == THEMES.matrix then
-            indicators.gear:SetText(condition .. "%")
-        else
-            indicators.gear:SetText((repair and "Repair gear" or "OK") .. "  ·  " .. condition .. "%")
-        end
-    else
-        indicators.gear:SetText(activePalette == THEMES.matrix and "–" or "No repairable gear")
+        text = condition .. "%"
+        if not terse then text = (repair and "Repair gear" or "OK") .. "  ·  " .. text end
     end
-    SetThemedColor(indicators.gear, repair and COLORS.cooldownText or COLORS.text)
+    local label = indicators.readouts.gear.value
+    label:SetText(text)
+    SetThemedColor(label, repair and COLORS.cooldownText or COLORS.text)
+end
 
-    local used, capacity = GetNumBagUsedSlots(BAG_BACKPACK), GetBagUseableSize(BAG_BACKPACK)
-    indicatorLayout.SetCapacity(indicators.bagSpace, used, capacity)
-    local warnBag = settings.lowBagSpaceWarning > 0 and capacity > 0 and capacity - used <= settings.lowBagSpaceWarning
-    SetThemedColor(indicators.bagSpace, warnBag and COLORS.cooldownText or COLORS.text)
-    indicatorLayout.SetCapacity(indicators.bankSpace,
-        GetNumBagUsedSlots(BAG_BANK) + GetNumBagUsedSlots(BAG_SUBSCRIBER_BANK),
-        GetBagUseableSize(BAG_BANK) + GetBagUseableSize(BAG_SUBSCRIBER_BANK))
+local function UpdateIndicators()
+    local visible = playerLayout:UpkeepVisible()
+    indicators.control:SetHidden(not visible or playerLayout:IsMode() and playerLayout.mode.progress == 1)
+    if not visible then return end
+
+    local foodTime, condition, repair
+    if settings.showUpkeepFood then
+        local foodName
+        foodName, foodTime = ReadFoodStatus()
+        indicatorLayout.UpdateFood(foodName, foodTime)
+    end
+    if settings.showUpkeepGear then
+        condition = ReadEquipmentCondition()
+        repair = condition and condition < settings.repairWarningPercent
+        indicatorLayout.UpdateGear(condition, repair)
+    end
+    if settings.showUpkeepBackpack then
+        indicatorLayout.SetCapacity(indicators.readouts.bag.value, BAG_BACKPACK, nil, settings.lowBagSpaceWarning)
+    end
+    if settings.showUpkeepBank then
+        indicatorLayout.SetCapacity(indicators.readouts.bank.value, BAG_BANK, BAG_SUBSCRIBER_BANK, settings.lowBankSpaceWarning)
+    end
+    playerLayout.trace.Sample("upkeep", "food-active", foodTime ~= nil, "condition", condition, "repair-needed", repair == true)
 end
 
 function matrix.PositionIndicators()
@@ -1300,26 +1339,77 @@ function matrix.PositionIndicators()
     for _, shortcut in ipairs(buttons.shortcuts) do
         if showShortcuts and settings[shortcut.key] then shortcutCount = shortcutCount + 1 end
     end
+    local showButtons = shortcutCount > 0 or showReload
     local paddingX = isMatrix and indicatorLayout.matrixPaddingX or 0
     local paddingY = isMatrix and indicatorLayout.matrixPaddingY or 0
-    local width = indicatorLayout.width + 2 * paddingX
-    local height = isMatrix and 80 or indicatorLayout.height
-    if shortcutCount == 0 and not showReload then height = height - 25 end
-    height = height + 2 * paddingY
+    local inset, contentWidth = indicatorLayout.inset, indicatorLayout.width
+    local width = contentWidth + 2 * paddingX
+    local y = 5
+    local function PositionReadout(readout, enabled, titleX, valueX, rightX)
+        readout.title:SetHidden(not enabled)
+        readout.value:SetHidden(not enabled)
+        if enabled then
+            AnchorControl(readout.title, TOPLEFT, panel, titleX + paddingX, y + paddingY)
+            AnchorControl(readout.value, TOPLEFT, panel, valueX + paddingX, y + paddingY)
+            readout.title:SetWidth(valueX - titleX - 2)
+            readout.value:SetWidth(rightX - valueX)
+        end
+    end
+
+    local readouts = indicators.readouts
+    PositionReadout(readouts.food, settings.showUpkeepFood, inset, isMatrix and 105 or indicatorLayout.statusX, contentWidth - inset)
+    if settings.showUpkeepFood then
+        AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -inset - paddingX, y + paddingY)
+        y = y + (isMatrix and 24 or 19)
+    else
+        indicators.foodTimer:SetHidden(true)
+    end
+    local showBag, showBank = settings.showUpkeepBackpack, settings.showUpkeepBank
+    local showSummary = settings.showUpkeepGear or showBag or showBank
+    local showDividers = isMatrix and settings.showUpkeepDividers
+    local dividers = indicators.dividers
+    dividers[1]:SetHidden(not (showDividers and settings.showUpkeepFood and showSummary))
+    AnchorControl(dividers[1], TOPLEFT, panel, inset + paddingX, y - 4 + paddingY)
+    local columns = 0
+    if isMatrix then
+        local positions = {{inset, 43, 82}, {108, 140, 200}, {227, 270, contentWidth - inset}}
+        if not (settings.showUpkeepGear and showBag and showBank) then
+            positions = {{inset, 51, 139}, {157, 200, 288}}
+        end
+        for _, readout in ipairs({readouts.gear, readouts.bag, readouts.bank}) do
+            local enabled = settings[readout.key]
+            if enabled then columns = columns + 1 end
+            PositionReadout(readout, enabled, unpack(positions[math.max(1, columns)]))
+        end
+        if showSummary then y = y + 26 end
+    else
+        PositionReadout(readouts.gear, settings.showUpkeepGear, inset, indicatorLayout.statusX, contentWidth - inset)
+        if settings.showUpkeepGear then y = y + 19 end
+        local leftWidth = (contentWidth - 2 * inset - 20) / 2
+        local bagColumn = inset
+        local bankColumn = showBag and contentWidth - inset - leftWidth or inset
+        PositionReadout(readouts.bag, showBag, bagColumn, bagColumn + 82, bagColumn + leftWidth)
+        PositionReadout(readouts.bank, showBank, bankColumn, bankColumn + 82, bankColumn + leftWidth)
+        if showBag or showBank then y = y + 22 end
+    end
+    dividers[2]:SetHidden(not (showDividers and (settings.showUpkeepFood or showSummary) and showButtons))
+    AnchorControl(dividers[2], TOPLEFT, panel, inset + paddingX, y - 5 + paddingY)
+    for index = 1, 2 do
+        local divider = dividers[index + 2]
+        divider:SetHidden(not (showDividers and columns > index))
+        local dividerX = columns == 2 and 148 or (index == 1 and 94 or 213)
+        AnchorControl(divider, TOPLEFT, panel, dividerX + paddingX, (settings.showUpkeepFood and 31 or 7) + paddingY)
+    end
+    local height = y + 2 * paddingY + (showButtons and 25 or 0) + (not isMatrix and 1 or 0)
     panel:SetDimensions(width, height)
     indicators.background:SetDimensions(width, height)
-    for _, item in ipairs(indicators.positions) do
-        local control, standard, terminal = unpack(item)
-        local x, y, labelWidth = unpack(isMatrix and terminal or standard)
-        AnchorControl(control, TOPLEFT, panel, x + paddingX, y + paddingY)
-        control:SetWidth(labelWidth)
-    end
-    AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -indicatorLayout.inset - paddingX, 5 + paddingY)
+
     local shortcutWidth = shortcutCount * buttons.width + math.max(0, shortcutCount - 1) * buttons.gap
     local reloadGap = shortcutCount > 0 and showReload and buttons.reloadGap or 0
     local rowWidth = shortcutWidth + reloadGap + (showReload and buttons.reloadWidth or 0)
     local left = (width - rowWidth) / 2
-    local x, y = left, isMatrix and 55 + paddingY or 65
+    local x = left
+    y = y + paddingY
     for _, shortcut in ipairs(buttons.shortcuts) do
         local visible = showShortcuts and settings[shortcut.key]
         shortcut.control:SetHidden(not visible)
@@ -1530,52 +1620,37 @@ function indicatorLayout.OpenInventory(filter)
 end
 
 local function CreateIndicators()
-    local width, height = indicatorLayout.width, indicatorLayout.height
-    local inset, statusX = indicatorLayout.inset, indicatorLayout.statusX
-    local paddingX, paddingY = indicatorLayout.matrixPaddingX, indicatorLayout.matrixPaddingY
-    local titleWidth, statusWidth = statusX - inset - 2, width - statusX - inset
-    local capacityWidth = (width - 2 * inset - 20) / 2
-    local bankX = width - inset - capacityWidth
-    local panel = Control(root, CT_CONTROL, width, height, 0, 0)
-    local background = Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
+    local width = indicatorLayout.width
+    local panel = Control(root, CT_CONTROL, width, 1, 0, 0)
+    local background = Backdrop(panel, width, 1, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(background)
-    for _, y in ipairs({25, 50}) do
-        local line = matrix.Decoration(matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
-        line:SetDimensions(width - 2 * inset, 1)
-        line:SetAnchor(TOPLEFT, panel, TOPLEFT, inset + paddingX, y + paddingY)
-    end
     panel:SetClampedToScreen(true)
-    local foodTitle = Label(panel, titleWidth, 17, inset, 5, 12, COLORS.gold, nil, true, true)
-    local gearTitle = Label(panel, titleWidth, 17, inset, 24, 12, COLORS.gold, nil, true, true)
-    local bagTitle = Label(panel, titleWidth, 17, inset, 43, 12, COLORS.gold, nil, true, true)
-    local bankTitle = Label(panel, titleWidth, 17, bankX, 43, 12, COLORS.gold, nil, true, true)
-    matrix.Caption(foodTitle, "Food / drink")
-    matrix.Caption(gearTitle, "Gear")
-    matrix.Caption(bagTitle, "Bag space", "BAG")
-    matrix.Caption(bankTitle, "Bank space", "BANK")
-    indicators = {
-        control = panel, background = background,
-        food = Label(panel, statusWidth, 17, statusX, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true),
-        foodTimer = Label(panel, 1, 17, 0, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
-        gear = Label(panel, statusWidth, 17, statusX, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
-        bagSpace = Label(panel, capacityWidth - titleWidth, 17, inset + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
-        bankSpace = Label(panel, capacityWidth - titleWidth, 17, bankX + titleWidth, 43, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
-    }
-    indicators.positions = {
-        {foodTitle, {inset, 5, titleWidth}, {inset, 5, 90}},
-        {indicators.food, {statusX, 5, statusWidth}, {105, 5, width - 105 - inset}},
-        {gearTitle, {inset, 24, titleWidth}, {inset, 29, 35}},
-        {indicators.gear, {statusX, 24, statusWidth}, {43, 29, 39}},
-        {bagTitle, {inset, 43, titleWidth}, {108, 29, 30}},
-        {indicators.bagSpace, {inset + titleWidth, 43, capacityWidth - titleWidth}, {140, 29, 60}},
-        {bankTitle, {bankX, 43, titleWidth}, {227, 29, 35}},
-        {indicators.bankSpace, {bankX + titleWidth, 43, capacityWidth - titleWidth}, {270, 29, 81}},
-    }
-    for _, x in ipairs({94, 213}) do
-        local line = matrix.Decoration(matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
-        line:SetDimensions(1, 12)
-        line:SetAnchor(TOPLEFT, panel, TOPLEFT, x + paddingX, 31 + paddingY)
+    local function CreateReadout(key, title, shortTitle)
+        local caption = Label(panel, 1, 17, 0, 0, 12, COLORS.gold, nil, true, true)
+        local value = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, key ~= "showUpkeepFood")
+        matrix.Caption(caption, title, shortTitle)
+        return {key = key, title = caption, value = value}
     end
+    local readouts = {
+        food = CreateReadout("showUpkeepFood", "Food / drink"),
+        gear = CreateReadout("showUpkeepGear", "Gear"),
+        bag = CreateReadout("showUpkeepBackpack", "Bag space", "BAG"),
+        bank = CreateReadout("showUpkeepBank", "Bank space", "BANK"),
+    }
+    local dividers = {}
+    for index = 1, 4 do
+        local divider = matrix.Solid(panel, DL_BACKGROUND, 0.17, 0.36, 0.24, 1)
+        if index <= 2 then
+            divider:SetDimensions(width - 2 * indicatorLayout.inset, 1)
+        else
+            divider:SetDimensions(1, 12)
+        end
+        dividers[index] = divider
+    end
+    indicators = {
+        control = panel, background = background, readouts = readouts, dividers = dividers,
+        foodTimer = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+    }
     indicators.foodTimer:SetHidden(true)
     local buttonWidth, buttonGap = 64, 7
     local reloadWidth, reloadGap = 74, 14
@@ -4851,9 +4926,9 @@ local function RegisterSettings()
             setFunc = function(value) SetOption(key, value) end }
     end
     local function ModeLocksLayout() return playerLayout:IsMode() end
-    local function Slider(name, key, minimum, maximum, tooltip, step, decimals)
+    local function Slider(name, key, minimum, maximum, tooltip, step, decimals, disabled)
         return { type = "slider", name = name, min = minimum, max = maximum, step = step or 1, decimals = decimals, settingKey = key,
-            tooltip = tooltip, default = DEFAULTS[key],
+            tooltip = tooltip, default = DEFAULTS[key], disabled = disabled,
             getFunc = function() return settings[key] end,
             setFunc = function(value) SetOption(key, value) end }
     end
@@ -4982,6 +5057,17 @@ local function RegisterSettings()
             end,
         }
     end
+    local function UpkeepReadoutDisabled(key)
+        return function() return not settings.showIndicators or not settings[key] end
+    end
+    local function UpkeepFormat(name, key, choices, values, tooltip, disabled)
+        return {
+            type = "dropdown", name = name, settingKey = key, default = DEFAULTS[key],
+            choices = choices, choicesValues = values, tooltip = tooltip, disabled = disabled,
+            getFunc = function() return settings[key] end,
+            setFunc = function(value) SetOption(key, value) end,
+        }
+    end
     local pickerChoices, pickerValues = GeurtsWoodlandQuickslotPicker.FilterChoices()
     local lootChoices, lootValues = playerLayout.lootLog.HistoryChoices()
     local features = {
@@ -5089,16 +5175,25 @@ local function RegisterSettings()
         } },
         { name = "Upkeep Panel", controls = {
             Checkbox("Upkeep panel", "showIndicators", "Food, equipment condition, inventory space and shortcuts."),
-            { type = "header", name = "Shortcuts and warnings" },
+            { type = "header", name = "Status readouts" },
+            Checkbox("Food and drink status", "showUpkeepFood"),
+            Checkbox("Equipment condition", "showUpkeepGear"),
+            Checkbox("Backpack capacity", "showUpkeepBackpack"),
+            Checkbox("Bank capacity", "showUpkeepBank"),
+            { type = "header", name = "Countdown and warnings" },
+            Checkbox("Food and drink countdown", "showFoodCountdown", nil, nil, UpkeepReadoutDisabled("showUpkeepFood")),
+            Slider("Food and drink warning (minutes left)", "foodExpiryWarningMinutes", 0, 15,
+                "Highlight the current buff when it is about to expire. Zero disables the early warning.",
+                nil, nil, UpkeepReadoutDisabled("showUpkeepFood")),
+            Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
+                "Warns when any equipped item's durability falls below this percentage.",
+                nil, nil, UpkeepReadoutDisabled("showUpkeepGear")),
+            Slider("Low backpack space warning (free slots)", "lowBagSpaceWarning", 0, 30,
+                "Highlight backpack capacity when free slots reach this number. Zero disables the warning.",
+                nil, nil, UpkeepReadoutDisabled("showUpkeepBackpack")),
+            { type = "header", name = "Shortcuts" },
             Checkbox("Eat, Drink and Repair buttons", "showInventoryShortcuts"),
             Checkbox("Reload UI button", "showReloadButton"),
-            Checkbox("Food and drink countdown", "showFoodCountdown"),
-            Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
-                "Warns when any equipped item's durability falls below this percentage."),
-            Slider("Low backpack space warning (free slots)", "lowBagSpaceWarning", 0, 30,
-                "Highlight backpack capacity when free slots reach this number. Zero disables the warning."),
-            Slider("Food and drink warning (minutes left)", "foodExpiryWarningMinutes", 0, 15,
-                "Highlight the current buff when it is about to expire. Zero disables the early warning."),
             {
                 type = "button", name = "Reset indicator position", disabled = ModeLocksLayout,
                 func = function()
@@ -5262,10 +5357,32 @@ local function RegisterSettings()
                 "Higher values pulse faster. Zero keeps the highlight steady."),
             ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
         } },
-        { name = "Upkeep shortcuts", controls = {
-            Checkbox("Show Eat button", "showEatShortcut"),
-            Checkbox("Show Drink button", "showDrinkShortcut"),
-            Checkbox("Show Repair button", "showRepairShortcut"),
+        { name = "Upkeep panel", controls = {
+            { type = "header", name = "Readout formats" },
+            UpkeepFormat("Food countdown format", "upkeepFoodTimerFormat", {"Clock", "Compact"}, {"clock", "compact"},
+                "Compact timers show whole minutes or hours for longer buffs.", function()
+                    return not settings.showIndicators or not settings.showUpkeepFood or not settings.showFoodCountdown
+                end),
+            UpkeepFormat("Equipment condition format", "upkeepGearFormat", {"Theme default", "Percentage only"}, {"theme", "percent"},
+                "Woodland normally shows the repair status alongside the percentage. Matrix always shows the percentage.",
+                UpkeepReadoutDisabled("showUpkeepGear")),
+            UpkeepFormat("Backpack and bank capacity format", "upkeepCapacityFormat",
+                {"Used / total slots", "Free slots", "Percentage used"}, {"used", "free", "percent"},
+                "Choose how both capacity readouts show space.", function()
+                    return not settings.showIndicators or not (settings.showUpkeepBackpack or settings.showUpkeepBank)
+                end),
+            Checkbox("Show Matrix readout dividers", "showUpkeepDividers", nil, nil, function()
+                return not settings.showIndicators or activePalette ~= THEMES.matrix
+            end),
+            { type = "header", name = "Warnings" },
+            Checkbox("Highlight missing food or drink", "warnMissingFood", nil, nil, UpkeepReadoutDisabled("showUpkeepFood")),
+            Slider("Low bank space warning (free slots)", "lowBankSpaceWarning", 0, 50,
+                "Highlight bank capacity when free slots reach this number. Zero disables the warning.",
+                nil, nil, UpkeepReadoutDisabled("showUpkeepBank")),
+            { type = "header", name = "Inventory shortcut buttons" },
+            Checkbox("Show Eat button", "showEatShortcut", nil, nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
+            Checkbox("Show Drink button", "showDrinkShortcut", nil, nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
+            Checkbox("Show Repair button", "showRepairShortcut", nil, nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
         } },
         { name = "Quest marker colours", controls = {
             ColorPicker("Tracked quest marker colour", "trackedQuestMarkerColor",
