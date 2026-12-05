@@ -2852,10 +2852,10 @@ function groupActions.Activate(action)
     })
 end
 
-function groupActions.TravelTarget(tag, ownTag)
+function groupActions.TravelTarget(tag, ownTag, account)
     if not tag or tag == "" or not ownTag or ownTag == "" or tag == ownTag
         or not IsUnitOnline(tag) or not CanJumpToGroupMember(tag) then return end
-    local account = GetUnitDisplayName(tag)
+    account = account or GetUnitDisplayName(tag)
     if account and account ~= "" then return account end
     local name = GetUnitName(tag)
     if name and name ~= "" then return name end
@@ -2883,14 +2883,13 @@ function groupActions.Create(details)
     return action
 end
 
-function groupActions.Update(row, tag, mode, ownTag)
+function groupActions.Update(row, tag, mode, ownTag, character, account)
     local action = row.action
     if mode and mode ~= "Leave Group" then
-        action.character = GetRawUnitName(tag) or ""
-        action.account = GetUnitDisplayName(tag) or ""
+        action.character, action.account = character, account
         if action.character == "" and action.account == "" then mode = nil end
     end
-    local travelTarget = groupActions.TravelTarget(tag, ownTag)
+    local travelTarget = groupActions.TravelTarget(tag, ownTag, account)
     action.tag = tag
     if action.mode == mode and action.travelTarget == travelTarget then return end
     action.mode = mode
@@ -2970,10 +2969,14 @@ local function GroupMemberLevelText(unit)
 end
 
 local function SetGroupMemberName(row, name, role, levelText)
+    local showRoles = settings.showGroupRoles
+    if row.memberName == name and row.memberRole == role and row.memberLevelText == levelText
+        and row.showMemberRole == showRoles then return end
+    row.memberName, row.memberRole, row.memberLevelText, row.showMemberRole = name, role, levelText, showRoles
     if levelText then name = levelText .. "  " .. name end
     row.name.tooltip = nil
     local roleText = ""
-    if settings.showGroupRoles then
+    if showRoles then
         local roleName = role and role ~= LFG_ROLE_INVALID and GetString("SI_LFGROLE", role)
         if roleName and roleName ~= "" then
             roleText = roleName
@@ -2986,7 +2989,7 @@ local function SetGroupMemberName(row, name, role, levelText)
         end
     end
     row.roleName:SetText(roleText)
-    row.roleName:SetHidden(not settings.showGroupRoles)
+    row.roleName:SetHidden(not showRoles)
     row.name:SetText(name)
 end
 
@@ -3391,13 +3394,17 @@ function groupLayout:PositionFrames()
     groupWindow:SetHeight(totalHeight)
 end
 
+function groupLayout.HideRow(row, now)
+    row.control:SetHidden(true)
+    row.unit, row.nearby, row.character, row.account = nil, nil, nil, nil
+    groupActions.Update(row)
+    UpdateGroupHealthAlert(row, false, now, true)
+end
+
 local function UpdateGroup(now, refreshBuffs)
     local size = settings.showGroup and GetGroupSize() or 0
     for index = size + 1, groupLayout.size do
-        local row = groupRows[index]
-        row.control:SetHidden(true)
-        groupActions.Update(row)
-        UpdateGroupHealthAlert(row, false, now, true)
+        groupLayout.HideRow(groupRows[index], now)
     end
     groupLayout.size = size
     local ownTag = size > 0 and GetLocalPlayerGroupUnitTag()
@@ -3417,19 +3424,21 @@ local function UpdateGroup(now, refreshBuffs)
             groupRows[index] = row
         end
         local tag = GetGroupUnitTagByIndex(index)
-        row.control:SetHidden(not tag)
-        groupActions.Update(row, tag, tag and (tag == ownTag and "Leave Group" or removalMode), ownTag)
-        local lowHealth = false
-        if tag then
-            local unit = tag == ownTag and PLAYER or tag
-            local isLocal = unit == PLAYER
+        if tag and tag ~= "" then
+            row.control:SetHidden(false)
+            local isLocal = tag == ownTag
+            local unit = isLocal and PLAYER or tag
+            local character, account = GetRawUnitName(tag) or "", GetUnitDisplayName(tag) or ""
+            local memberChanged = row.unit ~= unit or row.character ~= character or row.account ~= account
+            if memberChanged and row.unit then UpdateGroupHealthAlert(row, false, now, true) end
+            groupActions.Update(row, tag, isLocal and "Leave Group" or removalMode, ownTag, character, account)
             local online = isLocal or IsUnitOnline(tag)
             local nearby = online and (isLocal or IsGroupMemberInSameWorldAsPlayer(tag))
             local current, maximum = 0, 0
             if nearby then current, maximum = ReadPower(unit, POWER_HEALTH) end
             local ratio = Ratio(current, maximum)
             local hasHealth = nearby and maximum > 0
-            lowHealth = settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
+            local lowHealth = settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
             local name = UnitName(unit)
             local role = settings.showGroupRoles and GetGroupMemberSelectedRole(tag)
             SetGroupMemberName(row, IsUnitGroupLeader(tag) and "◆ " .. name or name, role, GroupMemberLevelText(unit))
@@ -3440,12 +3449,14 @@ local function UpdateGroup(now, refreshBuffs)
             SetMeter(row.health, ratio, HealthColor(ratio))
             row.shield.control:SetHidden(not settings.showGroupShield)
             if settings.showGroupShield then SetShield(row.shield, hasHealth and ReadShield(unit) or nil, maximum) end
-            if refreshBuffs or row.unit ~= unit or row.nearby ~= nearby then
+            if refreshBuffs or memberChanged or row.nearby ~= nearby then
                 UpdateBuffs(row.buffs, unit, now, nearby and settings.showGroupBuffs)
             end
-            row.unit, row.nearby = unit, nearby
+            row.unit, row.nearby, row.character, row.account = unit, nearby, character, account
+            UpdateGroupHealthAlert(row, lowHealth, now)
+        else
+            groupLayout.HideRow(row, now)
         end
-        UpdateGroupHealthAlert(row, lowHealth, now, not tag)
     end
     groupLayout:PositionFrames()
 end
