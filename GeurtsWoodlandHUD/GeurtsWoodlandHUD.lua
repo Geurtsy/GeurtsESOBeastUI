@@ -171,6 +171,12 @@ local DEFAULTS = {
     quickslotPickerScale = 100, quickslotPickerSort = "ascending", rememberQuickslotSearch = false, keepQuickslotPickerOpen = false,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
+    showPlayerBeneficialBuffs = true, showPlayerDebuffs = true, showLongPlayerBuffs = true,
+    showMundusBuffs = true, showESOPlusBuff = true, showRecallBuff = true, showArtificialPlayerEffects = true,
+    playerBuffOrder = "priority", playerBuffColumns = 12, playerBuffRows = 2, playerBuffAlignment = "center",
+    showPlayerBuffOverflow = true, playerBuffTimeFormat = "compact", playerBuffExpiryWarning = 0,
+    showGroupPermanentBuffs = true, showGroupBuffTimers = true, showGroupBuffStacks = true, groupBuffTooltips = true,
+    showBuffDescriptions = true, showBuffTooltipTiming = true, showBuffTooltipSource = true,
     showSkillHotkeys = true, showSkillDurations = false, showSkillDurationBars = true,
     showBackBarHotkeys = true,
     skillDurationBarWidth = 5,
@@ -292,6 +298,11 @@ end
 
 function playerLayout:IsMode()
     return not not (settings and settings.enabled and settings.geurtsyMode)
+end
+
+function playerLayout:BuffsVisible()
+    return (settings.showPlayerBeneficialBuffs or settings.showPlayerDebuffs or settings.showRecallBuff)
+        and (self:IsMode() or settings.showBuffs and self:ShowsForCombat(settings.buffsCombatVisibility))
 end
 
 function playerLayout:UpkeepVisible()
@@ -1710,26 +1721,31 @@ end
 local function AddBuffDetails(tooltip, slot, now)
     local effect = slot.effect
     if not effect then return end
-    local description
-    if effect.recallCooldown then
-        description = "Time until the wayshrine recall cost returns to normal."
-    elseif effect.artificialId then
-        description = GetArtificialEffectTooltipText(effect.artificialId)
-    elseif effect.abilityId and effect.abilityId > 0 then
-        description = GetAbilityDescription(effect.abilityId)
-        if effect.abilityId == ESO_PLUS_BUFF and (not description or description == "") then
-            description = "ESO Plus membership benefits are active."
+    if effect.harmful then AddTooltipLine(tooltip, "Debuff") end
+    if settings.showBuffDescriptions then
+        local description
+        if effect.recallCooldown then
+            description = "Time until the wayshrine recall cost returns to normal."
+        elseif effect.artificialId then
+            description = GetArtificialEffectTooltipText(effect.artificialId)
+        elseif effect.abilityId and effect.abilityId > 0 then
+            description = GetAbilityDescription(effect.abilityId)
+            if effect.abilityId == ESO_PLUS_BUFF and (not description or description == "") then
+                description = "ESO Plus membership benefits are active."
+            end
+        end
+        AddTooltipLine(tooltip, description)
+    end
+    if settings.showBuffTooltipTiming then
+        if effect.ends == math.huge then
+            AddTooltipLine(tooltip, "No expiry timer")
+        else
+            AddTimeLine(tooltip, "Remaining: ", math.max(0, effect.ends - now))
+            if effect.duration and not effect.recallCooldown then AddTimeLine(tooltip, "Duration: ", effect.duration) end
         end
     end
-    AddTooltipLine(tooltip, description)
-    if effect.ends == math.huge then
-        AddTooltipLine(tooltip, "No expiry timer")
-    else
-        AddTimeLine(tooltip, "Remaining: ", math.max(0, effect.ends - now))
-        if effect.duration and not effect.recallCooldown then AddTimeLine(tooltip, "Duration: ", effect.duration) end
-    end
     if (effect.stacks or 0) > 1 then AddTooltipLine(tooltip, "Stacks: " .. effect.stacks) end
-    if effect.castByPlayer then AddTooltipLine(tooltip, "Source: You") end
+    if settings.showBuffTooltipSource and effect.castByPlayer then AddTooltipLine(tooltip, "Source: You") end
     if settings.showBuffAbilityIds and effect.abilityId and effect.abilityId > 0 then
         AddTooltipLine(tooltip, "Ability ID: " .. effect.abilityId)
     end
@@ -1851,18 +1867,17 @@ local function SetIconTexture(slot, texture)
     end
 end
 
-local function CreateBuffs(parent, columns, size, width, x, y, centered, rows)
+local function CreateBuffs(parent, columns, size, width, x, y, isPlayerStrip, rows)
     local control = Control(parent, CT_CONTROL, width, size, x, y)
     local slots = {}
     for index = 1, columns * (rows or 1) do
         local slot = CreateIcon(control, size, 0, 0, COLORS.border)
-        slot.tooltipSetting = "buffTooltips"
+        slot.tooltipSetting = isPlayerStrip and "buffTooltips" or "groupBuffTooltips"
         slot.stacks = Label(slot.frame, size - 5, 10, 2, 1, 9, COLORS.gold, TEXT_ALIGN_LEFT, true)
         slot.frame:SetHidden(true)
         slots[index] = slot
     end
-    return { control = control, slots = slots, columns = columns, size = size, width = width, height = size,
-        centered = centered, effects = {} }
+    return { control = control, slots = slots, columns = columns, size = size, width = width, height = 0, effects = {} }
 end
 
 local function BuffOrder(left, right)
@@ -1871,10 +1886,10 @@ local function BuffOrder(left, right)
     return left.ends < right.ends
 end
 
-local function AddBuff(effects, count, name, started, ending, stacks, icon, priority, now)
+local function AddBuff(effects, count, name, started, ending, stacks, icon, priority, now, showPermanent)
     if not name or name == "" or not icon or icon == "" or not ending then return count end
     local permanent = ending == 0 or ending == started
-    if permanent and not settings.showPermanentBuffs then return count end
+    if permanent and not showPermanent then return count end
     if not permanent and ending <= now then return count end
 
     count = count + 1
@@ -1882,123 +1897,196 @@ local function AddBuff(effects, count, name, started, ending, stacks, icon, prio
     effect.name, effect.ends, effect.stacks = name, permanent and math.huge or ending, stacks
     effect.icon, effect.index, effect.priority = icon, count, priority
     effect.duration = not permanent and started and ending - started or nil
-    effect.abilityId, effect.artificialId, effect.castByPlayer, effect.recallCooldown = nil, nil, nil, nil
+    effect.abilityId, effect.artificialId, effect.castByPlayer, effect.recallCooldown, effect.harmful = nil, nil, nil, nil, nil
     effects[count] = effect
     return count
 end
 
-local function ReadBuffs(effects, unit, now, includeUtility)
+local function ReadBuffs(effects, unit, now, isPlayerStrip)
     local count, hasESOPlus, recallIndex = 0, false, nil
-    local mundus = {}
-    if includeUtility then
-        for _, index in ipairs({GetUnitActiveMundusStoneBuffIndices(unit)}) do mundus[index] = true end
+    local showPermanent = settings.showGroupPermanentBuffs
+    local mundus, plusName, recallName
+    if isPlayerStrip then
+        showPermanent = settings.showPermanentBuffs
+        mundus = {}
+        if settings.showPlayerBeneficialBuffs then
+            for _, index in ipairs({GetUnitActiveMundusStoneBuffIndices(unit)}) do mundus[index] = true end
+        end
+        plusName = GetAbilityName(ESO_PLUS_BUFF, PLAYER)
+        if not plusName or plusName == "" then plusName = "ESO Plus" end
+        recallName = GetAbilityName(RECALL_BUFF, PLAYER)
     end
+
+    local function PlayerEffectPriority(effectType, started, ending, isMundus, isESOPlus, isRecall)
+        if isRecall then return settings.showRecallBuff and not recallIndex and 1 or nil end
+        if isESOPlus then
+            return settings.showPlayerBeneficialBuffs and settings.showESOPlusBuff and not hasESOPlus and 1 or nil
+        end
+        if isMundus then return settings.showPlayerBeneficialBuffs and settings.showMundusBuffs and 1 or nil end
+        if effectType == BUFF_EFFECT_TYPE_DEBUFF then return settings.showPlayerDebuffs and 0 or nil end
+        if not settings.showPlayerBeneficialBuffs then return end
+        if effectType ~= BUFF_EFFECT_TYPE_BUFF then return end
+        if started and ending and ending - started >= LONG_BUFF_SECONDS then
+            return settings.showLongPlayerBuffs and 2 or nil
+        end
+        return 3
+    end
+
     for index = 1, GetNumBuffs(unit) do
         local name, started, ending, _, stacks, icon, _, effectType, _, _, abilityId, _, castByPlayer = GetUnitBuffInfo(unit, index)
-        local esoPlus = includeUtility and abilityId == ESO_PLUS_BUFF
-        if (effectType == BUFF_EFFECT_TYPE_BUFF or mundus[index] or esoPlus) and not (esoPlus and hasESOPlus) then
-            local priority = 3
-            if mundus[index] or esoPlus then
-                priority = 1
-            elseif includeUtility and started and ending and ending - started >= LONG_BUFF_SECONDS then
-                priority = 2
-            end
+        local priority, isESOPlus, isRecall
+        if isPlayerStrip then
+            isESOPlus = abilityId == ESO_PLUS_BUFF or icon == ESO_PLUS_ICON
+            isRecall = abilityId == RECALL_BUFF or icon == RECALL_ICON and name == recallName
+            priority = PlayerEffectPriority(effectType, started, ending, mundus[index], isESOPlus, isRecall)
+        elseif effectType == BUFF_EFFECT_TYPE_BUFF then
+            priority = 3
+        end
+        if priority then
             local previousCount = count
-            count = AddBuff(effects, count, name, started, ending, stacks, icon, priority, now)
+            count = AddBuff(effects, count, name, started, ending, stacks, icon, priority, now, showPermanent)
             if count > previousCount then
-                effects[count].abilityId, effects[count].castByPlayer = abilityId, castByPlayer
-                if esoPlus then hasESOPlus = true end
-                if abilityId == RECALL_BUFF then recallIndex = count end
+                local effect = effects[count]
+                effect.abilityId, effect.castByPlayer = abilityId, castByPlayer
+                effect.harmful = priority == 0
+                hasESOPlus = hasESOPlus or isESOPlus
+                if isRecall then recallIndex = count end
             end
         end
     end
 
-    if includeUtility then
-        local plusName = GetAbilityName(ESO_PLUS_BUFF, PLAYER)
-        if not plusName or plusName == "" then plusName = "ESO Plus" end
-        local effectId = GetNextActiveArtificialEffectId()
-        while effectId do
-            local name, icon, effectType, _, started, ending = GetArtificialEffectInfo(effectId)
-            local esoPlus = name == plusName or icon == ESO_PLUS_ICON
-            if effectType == BUFF_EFFECT_TYPE_BUFF and not (esoPlus and hasESOPlus) then
-                local previousCount = count
-                count = AddBuff(effects, count, name, started, ending, 0, icon, esoPlus and 1 or 2, now)
-                if count > previousCount then effects[count].artificialId = effectId end
-                if esoPlus and count > previousCount then hasESOPlus = true end
-            end
-            effectId = GetNextActiveArtificialEffectId(effectId)
-        end
-        if not hasESOPlus and IsESOPlusSubscriber() then
-            local previousCount = count
-            count = AddBuff(effects, count, plusName, 0, 0, 0, ESO_PLUS_ICON, 1, now)
-            if count > previousCount then effects[count].abilityId = ESO_PLUS_BUFF end
-        end
-        local recallMS = GetRecallCooldown()
-        if recallMS and recallMS > 0 then
-            if not recallIndex then
-                local recallName = GetAbilityName(RECALL_BUFF, PLAYER)
-                for index = 1, count do
-                    local effect = effects[index]
-                    if effect.name == recallName and effect.icon == RECALL_ICON then
-                        recallIndex = index
-                        break
+    if isPlayerStrip then
+        if settings.showArtificialPlayerEffects then
+            local effectId = GetNextActiveArtificialEffectId()
+            while effectId do
+                local name, icon, effectType, _, started, ending = GetArtificialEffectInfo(effectId)
+                local isESOPlus = name == plusName or icon == ESO_PLUS_ICON
+                local isRecall = icon == RECALL_ICON and name == recallName
+                local priority = PlayerEffectPriority(effectType, started, ending, false, isESOPlus, isRecall)
+                if priority then
+                    local previousCount = count
+                    count = AddBuff(effects, count, name, started, ending, 0, icon, math.min(priority, 2), now, showPermanent)
+                    if count > previousCount then
+                        effects[count].artificialId = effectId
+                        effects[count].harmful = priority == 0
+                        hasESOPlus = hasESOPlus or isESOPlus
+                        if isRecall then recallIndex = count end
                     end
                 end
+                effectId = GetNextActiveArtificialEffectId(effectId)
             end
+        end
+        if settings.showPlayerBeneficialBuffs and settings.showESOPlusBuff and showPermanent
+            and not hasESOPlus and IsESOPlusSubscriber() then
+            local previousCount = count
+            count = AddBuff(effects, count, plusName, 0, 0, 0, ESO_PLUS_ICON, 1, now, showPermanent)
+            if count > previousCount then effects[count].abilityId = ESO_PLUS_BUFF end
+        end
+        local recallMS = settings.showRecallBuff and GetRecallCooldown()
+        if recallMS and recallMS > 0 then
             local ending = now + recallMS / 1000
             if recallIndex then
                 effects[recallIndex].ends, effects[recallIndex].priority = ending, 1
                 effects[recallIndex].recallCooldown = true
             else
                 local previousCount = count
-                count = AddBuff(effects, count, "Recall cooldown", now, ending, 0, RECALL_ICON, 1, now)
+                count = AddBuff(effects, count, "Recall cooldown", now, ending, 0, RECALL_ICON, 1, now, showPermanent)
                 if count > previousCount then effects[count].recallCooldown = true end
             end
         end
     end
     for index = #effects, count + 1, -1 do effects[index] = nil end
-    table.sort(effects, BuffOrder)
+    local order = isPlayerStrip and settings.playerBuffOrder
+    if order == "expiry" then
+        table.sort(effects, function(left, right)
+            if left.ends == right.ends then return BuffOrder(left, right) end
+            return left.ends < right.ends
+        end)
+    elseif order == "name" then
+        for _, effect in ipairs(effects) do effect.sortName = zo_strlower(effect.name) end
+        table.sort(effects, function(left, right)
+            if left.sortName == right.sortName then return BuffOrder(left, right) end
+            return left.sortName < right.sortName
+        end)
+    else
+        table.sort(effects, BuffOrder)
+    end
     return count
 end
 
-local function UpdateBuffs(strip, unit, now, visible, includeUtility)
-    strip.control:SetHidden(not visible)
-    if not visible then return end
+local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
+    if not visible then
+        strip.control:SetHidden(true)
+        strip.height = 0
+        return
+    end
     local effects = strip.effects
-    local count = ReadBuffs(effects, unit, now, includeUtility)
-    local feature = unit == PLAYER and "player-buffs" or (unit == "companion" and "companion-buffs" or "group-buffs")
-    playerLayout.trace.Sample(feature, "count", count, "utility", includeUtility)
+    local count = ReadBuffs(effects, unit, now, isPlayerStrip)
+    local feature = isPlayerStrip and "player-buffs" or "group-buffs"
+    playerLayout.trace.Sample(feature, "count", count, "player-strip", isPlayerStrip)
 
-    local size = strip.size
-    local shown = math.min(count, #strip.slots)
-    local step = size + BUFF_GAP
-    strip.height = math.max(1, math.ceil(shown / strip.columns)) * step - BUFF_GAP
-    strip.control:SetHeight(strip.height)
+    local columns = isPlayerStrip and settings.playerBuffColumns or strip.columns
+    local limit = isPlayerStrip and columns * settings.playerBuffRows or #strip.slots
+    local alignment = isPlayerStrip and settings.playerBuffAlignment or "left"
+    local showTimers, showStacks = settings.showGroupBuffTimers, settings.showGroupBuffStacks
+    if isPlayerStrip then showTimers, showStacks = settings.showBuffTimers, settings.showBuffStacks end
+    local shown = math.min(count, limit, #strip.slots)
+    local step = strip.size + BUFF_GAP
+    strip.height = shown > 0 and math.ceil(shown / columns) * step - BUFF_GAP or 0
+    strip.control:SetHeight(math.max(1, strip.height))
+    strip.control:SetHidden(shown == 0)
     for index, slot in ipairs(strip.slots) do
-        local effect = effects[index]
+        local effect = index <= shown and effects[index] or nil
         slot.frame:SetHidden(not effect)
         slot.frame.tooltip = effect and effect.name or nil
         slot.effect = effect
         if effect then
-            local row = math.floor((index - 1) / strip.columns)
-            local inRow = math.min(strip.columns, shown - row * strip.columns)
-            local firstX = strip.centered and (strip.width - inRow * step + BUFF_GAP) / 2 or 0
-            AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % strip.columns) * step, row * step)
-            local overflow = includeUtility and index == shown and count > shown
+            local row = math.floor((index - 1) / columns)
+            local inRow = math.min(columns, shown - row * columns)
+            local freeWidth = strip.width - inRow * step + BUFF_GAP
+            local firstX = alignment == "right" and freeWidth or (alignment == "center" and freeWidth / 2 or 0)
+            AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % columns) * step, row * step)
+            local overflow = isPlayerStrip and settings.showPlayerBuffOverflow and index == shown and count > shown
             slot.icon:SetHidden(overflow)
+            local text, color, fontSize = "", COLORS.text, strip.size < 29 and 10 or 12
+            local border = COLORS.border
             if overflow then
                 slot.effect = nil
                 slot.stacks:SetText("")
                 local names = {}
                 for extra = index, count do names[#names + 1] = effects[extra].name end
-                slot.text:SetText("+" .. #names)
+                text = "+" .. #names
                 slot.frame.tooltip = table.concat(names, "\n")
             else
                 SetIconTexture(slot, effect.icon)
-                local hasTimer = settings.showBuffTimers and effect.ends < math.huge
-                local stacks = settings.showBuffStacks and (effect.stacks or 0) > 1 and tostring(effect.stacks) or ""
-                slot.text:SetText(hasTimer and FormatBuffTime(math.ceil(effect.ends - now)) or stacks)
+                local hasTimer = showTimers and effect.ends < math.huge
+                local stacks = showStacks and (effect.stacks or 0) > 1 and tostring(effect.stacks) or ""
+                text = stacks
+                if hasTimer then
+                    local remaining = math.ceil(effect.ends - now)
+                    if isPlayerStrip and settings.playerBuffTimeFormat == "clock" and remaining >= 60 and remaining < 3600 then
+                        text = string.format("%d:%02d", math.floor(remaining / 60), remaining % 60)
+                        fontSize = #text > 4 and 8 or 9
+                    else
+                        text = FormatBuffTime(remaining)
+                    end
+                    if isPlayerStrip and remaining <= settings.playerBuffExpiryWarning then color = COLORS.cooldownText end
+                end
+                if effect.harmful then border = COLORS.red end
                 slot.stacks:SetText(hasTimer and stacks or "")
+            end
+            slot.text:SetText(text)
+            if isPlayerStrip then
+                local bounds = controlLayout[slot.text]
+                if bounds.fontSize ~= fontSize then
+                    bounds.fontSize = fontSize
+                    SetFontForWidth(slot.text, bounds.font, fontSize, bounds.layout.widthRatio)
+                end
+                if themedControls[slot.text] ~= color then SetThemedColor(slot.text, color) end
+                if themedBackdrops[slot.backdrop].edge ~= border then
+                    themedBackdrops[slot.backdrop].edge = border
+                    slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
+                end
             end
         end
     end
@@ -3944,7 +4032,7 @@ function playerLayout:PositionPanels()
     playerName:SetScale(buffScale)
     playerBuffs.control:SetScale(buffScale)
     local nameHeight = settings.showPlayerName and PLAYER_NAME_HEIGHT or 0
-    local buffHeight = settings.showBuffs and #playerBuffs.effects > 0 and playerBuffs.height or 0
+    local buffHeight = self:BuffsVisible() and playerBuffs.height or 0
     local buffSectionHeight = nameHeight + buffHeight
     local buffX, buffTop = self:SectionPosition("buffs", y)
     AnchorControl(playerName, TOP, playerWindow, buffX, buffTop)
@@ -4013,7 +4101,7 @@ local function UpdatePlayer(now, refreshDetails)
     end
     local showingInteraction = interaction:UpdateHud(interactionTargetVisible)
     local hideAbilities = not skillsVisible or (showingInteraction and placement == "abilities")
-    local buffsVisible = mode or settings.showBuffs and playerLayout:ShowsForCombat(settings.buffsCombatVisibility)
+    local buffsVisible = playerLayout:BuffsVisible()
     local quickslotsVisible = playerLayout:QuickslotsVisible()
     playerWindow:SetHidden(not (nameVisible or attributesVisible or skillsVisible or buffsVisible or quickslotsVisible))
     playerName:SetHidden(not nameVisible)
@@ -4162,7 +4250,7 @@ function nativePanels:Update()
             add(controls, ZO_PlayerAttributeStamina)
             if mode or settings.showMountStamina then add(controls, ZO_PlayerAttributeMountStamina) end
         end
-        if mode or settings.hideDefaultBuffs and settings.showBuffs then
+        if (mode or settings.hideDefaultBuffs) and playerLayout:BuffsVisible() then
             add(controls, ZO_BuffDebuffTopLevelSelfContainer)
         end
 
@@ -5186,9 +5274,15 @@ local function RegisterSettings()
         } },
         { name = "Player Buffs", controls = {
             Checkbox("Character name", "showPlayerName"),
-            Checkbox("Player buffs", "showBuffs"),
-            { type = "header", name = "Buff readouts" },
-            Checkbox("Permanent buffs", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
+            Checkbox("Player effect bar", "showBuffs"),
+            { type = "header", name = "Effects on screen" },
+            Checkbox("Beneficial effects", "showPlayerBeneficialBuffs"),
+            Checkbox("Debuffs", "showPlayerDebuffs", "Show harmful effects with red borders."),
+            Checkbox("Permanent effects", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
+            Checkbox("Recall cooldown", "showRecallBuff", "Show when your wayshrine recall cost will return to normal."),
+            SettingsChoice("Player effect order", "playerBuffOrder",
+                {"Debuffs and utility first", "Soonest expiry first", "Name A–Z"}, {"priority", "expiry", "name"}),
+            { type = "header", name = "Effect readouts" },
             Checkbox("Buff countdowns", "showBuffTimers"), Checkbox("Buff stack counts", "showBuffStacks"),
             Checkbox("Buff hover tooltips", "buffTooltips"),
         } },
@@ -5442,7 +5536,30 @@ local function RegisterSettings()
                 setFunc = function(value) SetOption("primaryStat", value) end,
             },
         } },
-        { name = "Player buffs", controls = {
+        { name = "Player Buffs", controls = {
+            { type = "header", name = "Effect categories" },
+            Checkbox("Long-duration buffs", "showLongPlayerBuffs", "Include temporary buffs that last at least 15 minutes."),
+            Checkbox("Mundus boons", "showMundusBuffs"),
+            Checkbox("ESO Plus membership effect", "showESOPlusBuff"),
+            Checkbox("Other effects reported by ESO", "showArtificialPlayerEffects",
+                "Include extra effects from ESO's artificial-effect list. Recall and active ESO Plus membership have their own switches."),
+            { type = "header", name = "Bar layout and timers" },
+            Slider("Player buff icons per row", "playerBuffColumns", 4, 12),
+            Slider("Maximum player buff rows", "playerBuffRows", 1, 2),
+            SettingsChoice("Player buff row alignment", "playerBuffAlignment", {"Left", "Centered", "Right"},
+                {"left", "center", "right"}),
+            Checkbox("Show hidden-effect count", "showPlayerBuffOverflow",
+                "Use the final tile to show how many additional effects are off the bar. Hover that tile for their names."),
+            SettingsChoice("Player buff countdown format", "playerBuffTimeFormat", {"Compact", "Minutes and seconds"},
+                {"compact", "clock"}, "Effects lasting an hour or longer display hours.",
+                function() return not settings.showBuffTimers end),
+            Slider("Highlight expiring buffs (seconds left)", "playerBuffExpiryWarning", 0, 30,
+                "Highlight visible countdowns at or below this time. Zero disables the highlight.",
+                nil, nil, function() return not settings.showBuffTimers end),
+            { type = "header", name = "Effect tooltips" },
+            Checkbox("Show effect descriptions", "showBuffDescriptions", "Applies to player and party tooltips."),
+            Checkbox("Show effect timing details", "showBuffTooltipTiming", "Applies to player and party tooltips."),
+            Checkbox("Show when you applied an effect", "showBuffTooltipSource", "Applies to player and party tooltips."),
             Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
         } },
         { name = "Ability bars", controls = {
@@ -5498,6 +5615,11 @@ local function RegisterSettings()
             Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
                 "Higher values pulse faster. Zero keeps the highlight steady."),
             ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
+            { type = "header", name = "Party buffs" },
+            Checkbox("Include permanent party buffs", "showGroupPermanentBuffs"),
+            Checkbox("Show party buff countdowns", "showGroupBuffTimers"),
+            Checkbox("Show party buff stack counts", "showGroupBuffStacks"),
+            Checkbox("Show party buff hover tooltips", "groupBuffTooltips"),
         } },
         { name = "Upkeep panel", controls = {
             { type = "header", name = "Readout formats" },
@@ -5659,8 +5781,16 @@ local function OnLoaded(_, addonName)
     local defaults = playerLayout.CopyDefault(DEFAULTS)
     defaults.interactionPlacement = nil -- Let existing profiles migrate their legacy toggle first.
     defaults.questTrackerView = nil
+    local partyBuffSettings = {
+        showGroupPermanentBuffs = "showPermanentBuffs", showGroupBuffTimers = "showBuffTimers",
+        showGroupBuffStacks = "showBuffStacks", groupBuffTooltips = "buffTooltips",
+    }
+    for key in pairs(partyBuffSettings) do defaults[key] = nil end
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
     questTracker.MigrateView(settings)
+    for key, previousKey in pairs(partyBuffSettings) do
+        if settings[key] == nil then settings[key] = settings[previousKey] end
+    end
     if not settings.interactionPlacement then
         if settings.showInteractionPanel == false then
             settings.interactionPlacement = "off"

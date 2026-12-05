@@ -36,6 +36,8 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 **Upkeep Panel** lets you choose which food, gear, backpack and bank readouts appear. Countdowns, common warning thresholds and shortcut visibility are on the main page. Open **Advanced > Upkeep panel** for readout formats, the low-bank warning and individual shortcut buttons.
 
+**Player Buffs** gives you separate switches for beneficial effects, debuffs, permanent effects and the recall cooldown. **Advanced > Player Buffs** holds utility categories, row and countdown options, and tooltip details. Party buff counters and tooltips have independent controls under **Advanced > Party & Companion**.
+
 **Party & Companion** controls which members appear, their order and names, travel and group-management shortcuts, and the companion's away and shield readouts. Use **Advanced > Party & Companion** for columns, party labels, companion placement, and alert details.
 
 **Quest Tracker** can show the focused quest, tracked quests, quests ready to turn in or the full journal. Use its main page for empty-view behavior, locations, objectives and travel buttons. Open **Advanced > Quest Tracker** for sorting, page limits, objective detail and individual buttons.
