@@ -1565,9 +1565,13 @@ local function OnLoad(_, name)
         questOffers.Invalidate()
         dataAt = 0
     end
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADDED, RefreshQuestOffers)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_COMPLETE, RefreshQuestOffers)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, RefreshQuestOffers)
+    for _, event in ipairs({EVENT_QUEST_ADDED, EVENT_QUEST_COMPLETE, EVENT_QUEST_REMOVED,
+            EVENT_COMPANION_ACTIVATED, EVENT_COMPANION_DEACTIVATED, EVENT_COMPANION_RAPPORT_UPDATE}) do
+        EVENT_MANAGER:RegisterForEvent(addonName, event, RefreshQuestOffers)
+    end
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_SKILL_RANK_UPDATE, function(_, skillType)
+        if skillType == SKILL_TYPE_GUILD then RefreshQuestOffers() end
+    end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_TRACKING_UPDATE, function(_, trackType)
         if trackType == TRACK_TYPE_QUEST then dataAt = 0 end
     end)
