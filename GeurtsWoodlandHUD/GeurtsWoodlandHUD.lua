@@ -160,8 +160,11 @@ local DEFAULTS = {
     lootHistoryFilter = "all", lootHistoryOrder = "newest", lootHistoryCharacterOnly = false,
     lootFollowNewRewards = false, showLootHistoryFilter = true, showLootIcons = true,
     showLootTooltips = true, showLootTooltipContext = true, showLootTooltipTimestamp = true,
-    showQuickslotWheel = true, showActiveQuickslot = true, allowQuickslotDrag = true,
+    showQuickslotWheel = true, showActiveQuickslot = true, allowQuickslotDrag = true, lockQuickslotAssignments = false,
+    highlightSelectedQuickslot = true, showEmptyQuickslotHint = true, quickslotLowCountWarning = 0,
+    quickslotCounterPriority = "cooldown",
     quickslotPickerCategory = "all", lastQuickslotFilter = "all", focusQuickslotSearch = false,
+    quickslotPickerScale = 100, quickslotPickerSort = "ascending", rememberQuickslotSearch = false, keepQuickslotPickerOpen = false,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
     showSkillHotkeys = true, showSkillDurations = false, showSkillDurationBars = true,
@@ -1785,7 +1788,7 @@ local function RefreshHoveredTooltip(now)
     if slot.cooldownRemaining and slot.cooldownRemaining > 0 then AddTimeLine(tooltip, "Cooldown: ", slot.cooldownRemaining / 1000) end
     if hasItem and slot.itemCount then AddTooltipLine(tooltip, "In inventory: " .. NumberText(slot.itemCount)) end
     if slot.quickslotIndex and slot.selected then AddTooltipLine(tooltip, "Selected quickslot") end
-    if settings.allowQuickslotDrag and slot.wheelSlot and slot.quickslotIndex then
+    if not settings.lockQuickslotAssignments and settings.allowQuickslotDrag and slot.wheelSlot and slot.quickslotIndex then
         AddTooltipLine(tooltip, "Drag to rearrange")
     end
 end
@@ -2589,6 +2592,7 @@ local function CreateQuickslots(parent)
             local wheelSlot = slot.wheelSlot
             if button == MOUSE_BUTTON_INDEX_RIGHT or
                 (button == MOUSE_BUTTON_INDEX_LEFT and not IsSlotUsed(wheelSlot, QUICKSLOT_CATEGORY)) then
+                if settings.lockQuickslotAssignments then return end
                 CloseHoveredTooltip()
                 hoveredSlot = nil
                 GeurtsWoodlandQuickslotPicker:Open(wheelSlot, QUICKSLOT_BINDING_PREFIX .. wheelSlot)
@@ -2602,14 +2606,14 @@ local function CreateQuickslots(parent)
         CloseHoveredTooltip()
         hoveredSlot = nil
         GeurtsWoodlandQuickslotPicker:Close()
-    end, function() return settings.allowQuickslotDrag end)
+    end, function() return not settings.lockQuickslotAssignments and settings.allowQuickslotDrag end)
     local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
     active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true, true)
     active.frame.geurtsHandlesRightClick = true
     active.frame:SetHandler("OnMouseUp", function(_, button, upInside)
         local wheelSlot = GetCurrentQuickslot()
-        if upInside and wheelSlot and wheelSlot > 0 and (button == MOUSE_BUTTON_INDEX_RIGHT or
+        if not settings.lockQuickslotAssignments and upInside and wheelSlot and wheelSlot > 0 and (button == MOUSE_BUTTON_INDEX_RIGHT or
             (button == MOUSE_BUTTON_INDEX_LEFT and not IsSlotUsed(wheelSlot, QUICKSLOT_CATEGORY))) then
             CloseHoveredTooltip()
             hoveredSlot = nil
@@ -2658,14 +2662,17 @@ local function UpdateQuickslot(slot, index, selected)
     slot.key:SetHidden(not showKey)
     if slot.keyBackground then slot.keyBackground:SetHidden(not showKey) end
     slot.icon:SetHidden(not used)
-    local border = selected and COLORS.gold or COLORS.border
+    local highlighted = selected and (not slot.wheelSlot or settings.highlightSelectedQuickslot)
+    local border = highlighted and COLORS.gold or COLORS.border
     themedBackdrops[slot.backdrop].edge = border
     slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
-    slot.bevel:SetAlpha(selected and 1 or 0.8)
+    slot.bevel:SetAlpha(highlighted and 1 or 0.8)
     if not used then
         slot.quickslotIndex, slot.itemCount, slot.cooldownRemaining, slot.selected = nil, nil, nil, nil
-        slot.frame.tooltip = "Empty quickslot. Click to assign."
-        slot.text:SetText("+")
+        slot.frame.tooltip = settings.lockQuickslotAssignments and "Empty quickslot. Assignments locked."
+            or "Empty quickslot. Click to assign."
+        slot.text:SetText(not settings.lockQuickslotAssignments and settings.showEmptyQuickslotHint and "+" or "")
+        if themedControls[slot.text] ~= COLORS.text then SetThemedColor(slot.text, COLORS.text) end
         return
     end
 
@@ -2674,13 +2681,17 @@ local function UpdateQuickslot(slot, index, selected)
     slot.itemCount = GetSlotItemCount(index, QUICKSLOT_CATEGORY)
     slot.cooldownRemaining = ReadSlotCooldown(index, QUICKSLOT_CATEGORY)
     slot.frame.tooltip = GetSlotName(index, QUICKSLOT_CATEGORY)
-    local status = ""
-    if settings.showQuickslotCooldowns and slot.cooldownRemaining > 0 then
-        status = math.ceil(slot.cooldownRemaining / 1000) .. "s"
-    elseif settings.showQuickslotCount and slot.itemCount and slot.itemCount > 0 then
+    local showCount = settings.showQuickslotCount and slot.itemCount and slot.itemCount > 0
+    local showCooldown = settings.showQuickslotCooldowns and slot.cooldownRemaining > 0
+    local status, color = "", COLORS.text
+    if showCount and (not showCooldown or settings.quickslotCounterPriority == "count") then
         status = NumberText(slot.itemCount)
+        if slot.itemCount <= settings.quickslotLowCountWarning then color = COLORS.cooldownText end
+    elseif showCooldown then
+        status = math.ceil(slot.cooldownRemaining / 1000) .. "s"
     end
     slot.text:SetText(status)
+    if themedControls[slot.text] ~= color then SetThemedColor(slot.text, color) end
 end
 
 local function UpdateQuickslots(refreshBindings)
@@ -4180,6 +4191,7 @@ local function ApplySettings()
     playerLayout.trace.Event("apply-settings", "enabled", settings.enabled, "scale", settings.scale, "opacity", settings.opacity)
     ApplyTheme()
     if not playerLayout:QuickslotsVisible() then GeurtsWoodlandQuickslotPicker:Close() end
+    GeurtsWoodlandQuickslotPicker:ApplySettings()
     if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
     resources.background:SetHidden(not resources.alertStarted and activePalette == THEMES.woodland)
     local scale = settings.scale / 100
@@ -5060,7 +5072,7 @@ local function RegisterSettings()
     local function UpkeepReadoutDisabled(key)
         return function() return not settings.showIndicators or not settings[key] end
     end
-    local function UpkeepFormat(name, key, choices, values, tooltip, disabled)
+    local function SettingsChoice(name, key, choices, values, tooltip, disabled)
         return {
             type = "dropdown", name = name, settingKey = key, default = DEFAULTS[key],
             choices = choices, choicesValues = values, tooltip = tooltip, disabled = disabled,
@@ -5135,19 +5147,26 @@ local function RegisterSettings()
             { type = "button", name = "Reset Cursor Key position", disabled = ModeLocksLayout,
                 func = function() SetOption("cursorKeyPosition", nil) end },
         } },
-        { name = "Quickslots & Potions", controls = {
+        { name = "QuickSlots & Potions", controls = {
             Checkbox("Potions and quickslots", "showQuickslots"),
             { type = "header", name = "Slots on screen" },
-            Checkbox("Quickslot wheel shortcuts", "showQuickslotWheel"),
-            Checkbox("Selected potion or quickslot", "showActiveQuickslot"),
-            Checkbox("Quickslot hotkeys", "showQuickslotHotkeys"), Checkbox("Quickslot item counts", "showQuickslotCount"),
-            Checkbox("Quickslot cooldowns", "showQuickslotCooldowns"), Checkbox("Quickslot hover tooltips", "quickslotTooltips"),
-            Checkbox("Allow dragging QuickSlot assignments", "allowQuickslotDrag",
-                "Turn off to prevent moving and swapping items while clicking QuickSlots."),
-            { type = "dropdown", name = "Opening picker category", default = DEFAULTS.quickslotPickerCategory,
-                choices = pickerChoices, choicesValues = pickerValues,
-                getFunc = function() return settings.quickslotPickerCategory end,
-                setFunc = function(value) settings.quickslotPickerCategory = value end },
+            Checkbox("QuickSlot wheel shortcuts", "showQuickslotWheel"),
+            Checkbox("Selected potion or QuickSlot", "showActiveQuickslot"),
+            Checkbox("QuickSlot hotkeys", "showQuickslotHotkeys"), Checkbox("QuickSlot item counts", "showQuickslotCount"),
+            Checkbox("QuickSlot cooldowns", "showQuickslotCooldowns"), Checkbox("QuickSlot hover tooltips", "quickslotTooltips"),
+            Slider("Low QuickSlot item count", "quickslotLowCountWarning", 0, 50,
+                "Highlight visible item counts at or below this amount. Zero disables the warning.",
+                nil, nil, function() return not settings.showQuickslotCount end),
+            { type = "header", name = "Assignments" },
+            Checkbox("Lock QuickSlot assignments", "lockQuickslotAssignments",
+                "Prevent the HUD picker and dragging from changing assignments. You can still select and use filled slots."),
+            SettingsChoice("Opening picker category", "quickslotPickerCategory", pickerChoices, pickerValues,
+                "Choose where the assignment picker starts.", function() return settings.lockQuickslotAssignments end),
+            { type = "button", name = "Reset QuickSlot bar layout", disabled = ModeLocksLayout,
+                func = function()
+                    local panels = playerLayout.panels
+                    panels:ResetTarget(panels.targets[quickslots.background])
+                end },
         } },
         { name = "Party & Companion", controls = {
             { type = "header", name = "Party cards" },
@@ -5346,9 +5365,30 @@ local function RegisterSettings()
             Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
                 "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
         } },
-        { name = "QuickSlot picker", controls = {
+        { name = "QuickSlots", controls = {
+            { type = "header", name = "Bar details" },
+            Checkbox("Highlight the selected slot on the wheel", "highlightSelectedQuickslot", nil, nil,
+                function() return not settings.showQuickslotWheel end),
+            Checkbox("Show a plus on empty QuickSlots", "showEmptyQuickslotHint", nil, nil,
+                function() return settings.lockQuickslotAssignments end),
+            SettingsChoice("QuickSlot counter priority", "quickslotCounterPriority",
+                {"Cooldown first", "Item count first"}, {"cooldown", "count"},
+                "Choose what the slot displays when it has both an item count and a cooldown.",
+                function() return not (settings.showQuickslotCount and settings.showQuickslotCooldowns) end),
+            Checkbox("Allow dragging QuickSlot assignments", "allowQuickslotDrag",
+                "Move or swap assignments by dragging wheel slots.", nil,
+                function() return settings.lockQuickslotAssignments or not settings.showQuickslotWheel end),
+            { type = "header", name = "Assignment picker" },
+            Slider("QuickSlot picker size (%)", "quickslotPickerScale", 75, 125,
+                "Resize the picker. It shrinks to fit smaller screens.", 5),
+            SettingsChoice("QuickSlot picker sort order", "quickslotPickerSort",
+                {"Name A–Z", "Name Z–A", "Largest item stacks first"}, {"ascending", "descending", "stack"}),
             Checkbox("Focus search when the picker opens", "focusQuickslotSearch",
                 "Start typing a search as soon as the picker opens."),
+            Checkbox("Keep the last picker search for this session", "rememberQuickslotSearch",
+                "Reuse your search when reopening the picker until you log out or reload the UI."),
+            Checkbox("Keep picker open after assigning a QuickSlot", "keepQuickslotPickerOpen",
+                "Stay on the current slot and browse alternatives after a successful assignment."),
         } },
         { name = "Party alerts", controls = {
             Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
@@ -5359,14 +5399,14 @@ local function RegisterSettings()
         } },
         { name = "Upkeep panel", controls = {
             { type = "header", name = "Readout formats" },
-            UpkeepFormat("Food countdown format", "upkeepFoodTimerFormat", {"Clock", "Compact"}, {"clock", "compact"},
+            SettingsChoice("Food countdown format", "upkeepFoodTimerFormat", {"Clock", "Compact"}, {"clock", "compact"},
                 "Compact timers show whole minutes or hours for longer buffs.", function()
                     return not settings.showIndicators or not settings.showUpkeepFood or not settings.showFoodCountdown
                 end),
-            UpkeepFormat("Equipment condition format", "upkeepGearFormat", {"Theme default", "Percentage only"}, {"theme", "percent"},
+            SettingsChoice("Equipment condition format", "upkeepGearFormat", {"Theme default", "Percentage only"}, {"theme", "percent"},
                 "Woodland normally shows the repair status alongside the percentage. Matrix always shows the percentage.",
                 UpkeepReadoutDisabled("showUpkeepGear")),
-            UpkeepFormat("Backpack and bank capacity format", "upkeepCapacityFormat",
+            SettingsChoice("Backpack and bank capacity format", "upkeepCapacityFormat",
                 {"Used / total slots", "Free slots", "Percentage used"}, {"used", "free", "percent"},
                 "Choose how both capacity readouts show space.", function()
                     return not settings.showIndicators or not (settings.showUpkeepBackpack or settings.showUpkeepBank)

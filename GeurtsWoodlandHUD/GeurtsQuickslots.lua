@@ -34,13 +34,14 @@ local validators = {
     [ACTION_TYPE_QUICK_CHAT] = IsValidQuickChatForSlot,
 }
 
-local function ReadOptions(slot)
+local function ReadOptions(slot, sortOrder)
     local options = {}
     local function Add(kind, name, icon, data)
         if not name or name == "" then return end
         data.kind, data.name, data.icon = kind, name, icon or EMPTY_ICON
         data.search = zo_strlower(name .. " " .. kind)
-        options[#options + 1] = data
+        data.order = #options + 1
+        options[data.order] = data
     end
     local function AddAction(actionType, id, kind, name, icon)
         if id and validators[actionType](id, slot, CATEGORY) then
@@ -90,7 +91,15 @@ local function ReadOptions(slot)
             GetQuickChatCategoryKeyboardIcons())
     end
 
-    table.sort(options, function(left, right) return left.search < right.search end)
+    table.sort(options, function(left, right)
+        if sortOrder == "stack" then
+            local leftCount, rightCount = left.count or 0, right.count or 0
+            if leftCount ~= rightCount then return leftCount > rightCount end
+        end
+        if left.search == right.search then return left.order < right.order end
+        if sortOrder == "descending" then return left.search > right.search end
+        return left.search < right.search
+    end)
     return options
 end
 
@@ -216,8 +225,29 @@ function drag:Attach(bar, slots, onStart, canDrag)
     end)
 end
 
+function picker:CanEdit()
+    return not self.settings.lockQuickslotAssignments
+end
+
+function picker:FitToScreen()
+    local preferred = (tonumber(self.settings.quickslotPickerScale) or 100) / 100
+    local fit = math.min((GuiRoot:GetWidth() - 24) / self.width, (GuiRoot:GetHeight() - 24) / self.height)
+    if fit > 0 then self.control:SetScale(math.min(zo_clamp(preferred, 0.75, 1.25), fit)) end
+end
+
+function picker:ApplySettings()
+    if not self:CanEdit() then self:Close() end
+    if not self.settings.rememberQuickslotSearch then self.lastSearch = nil end
+    self:FitToScreen()
+end
+
+function picker:RememberSearch()
+    if self.slot and self.settings.rememberQuickslotSearch then self.lastSearch = self.search:GetText() end
+end
+
 function picker:Close()
     if not self.slot then return end
+    self:RememberSearch()
     self.slot = nil
     self.search:LoseFocus()
     self.control:SetHidden(true)
@@ -242,7 +272,8 @@ function picker:ShowPage(page)
     self.next:SetEnabled(self.page < pageCount)
 end
 
-function picker:Filter()
+function picker:Filter(page)
+    if not self.slot or not self.activeFilter then return end
     local query = zo_strlower(self.search:GetText())
     local actionType, itemType = self.activeFilter.actionType, self.activeFilter.itemType
     self.matches = {}
@@ -254,7 +285,7 @@ function picker:Filter()
     end
     trace.Sample("search", "active", query ~= "", "matches", #self.matches)
     self.status:SetText("")
-    self:ShowPage(1)
+    self:ShowPage(page or 1)
 end
 
 function picker:SelectFilter(filter)
@@ -268,14 +299,15 @@ function picker:SelectFilter(filter)
 end
 
 function picker:Open(slot, action)
-    if not slot or slot < 1 then return end
+    if not slot or slot < 1 or not self:CanEdit() then return end
+    self:RememberSearch()
     self.slot, self.action = slot, action
-    self.options = ReadOptions(slot)
+    self.options = ReadOptions(slot, self.settings.quickslotPickerSort)
     trace.Event("picker-open", slot, "options", #self.options)
     self.title:SetText("QuickSlot " .. slot)
     self.clear:SetHidden(not IsSlotUsed(slot, CATEGORY))
     self:UpdateBinding()
-    self.search:SetText("", true)
+    self.search:SetText(self.settings.rememberQuickslotSearch and (self.lastSearch or "") or "", true)
     local choice = self.settings.quickslotPickerCategory
     local filterId = choice == "last" and self.settings.lastQuickslotFilter or choice
     self:SelectFilter(filtersById[filterId] or filters[1])
@@ -313,8 +345,9 @@ function picker:Bind()
 end
 
 function picker:ClearSlot()
+    if not self.slot or not self:CanEdit() then return end
     trace.Event("clear-slot", self.slot)
-    if self.slot and CallSecureProtected("ClearSlot", self.slot, CATEGORY) then
+    if CallSecureProtected("ClearSlot", self.slot, CATEGORY) then
         self:Close()
     else
         self.status:SetText("ESO couldn't clear this quickslot.")
@@ -322,14 +355,20 @@ function picker:ClearSlot()
 end
 
 function picker:Choose(option)
-    if not self.slot or not option then return end
-    if AssignOption(option, self.slot) then
-        trace.Event("assignment-succeeded", self.slot)
+    if not self.slot or not option or not self:CanEdit() then return end
+    local assigned = AssignOption(option, self.slot)
+    trace.Event(assigned and "assignment-succeeded" or "assignment-rejected", self.slot)
+    if assigned and not self.settings.keepQuickslotPickerOpen then
         self:Close()
+        return
+    end
+
+    self.options = ReadOptions(self.slot, self.settings.quickslotPickerSort)
+    self.clear:SetHidden(not IsSlotUsed(self.slot, CATEGORY))
+    self:Filter(self.page)
+    if assigned then
+        self.status:SetText("Assigned " .. option.name .. ".")
     else
-        trace.Event("assignment-rejected", self.slot)
-        self.options = ReadOptions(self.slot)
-        self:Filter()
         self.status:SetText("ESO couldn't assign that option. Try another one.")
     end
 end
@@ -349,13 +388,9 @@ function picker:Initialize(parent, ui, settings)
     panel:SetDrawTier(DT_HIGH)
     panel:SetMouseEnabled(true)
     panel:SetHidden(true)
-    self.control = panel
-    local function FitToScreen()
-        local fit = math.min((GuiRoot:GetWidth() - 24) / width, (GuiRoot:GetHeight() - 24) / height)
-        if fit > 0 then panel:SetScale(math.min(1, fit)) end
-    end
-    EVENT_MANAGER:RegisterForEvent("GeurtsWoodlandQuickslotPicker", EVENT_SCREEN_RESIZED, FitToScreen)
-    FitToScreen()
+    self.control, self.width, self.height = panel, width, height
+    EVENT_MANAGER:RegisterForEvent("GeurtsWoodlandQuickslotPicker", EVENT_SCREEN_RESIZED, function() self:FitToScreen() end)
+    self:FitToScreen()
     local background = ui.Backdrop(panel, width, height, 0, 0, colors.panel, colors.border)
     ui.RoundPanel(background)
 

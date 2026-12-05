@@ -50,6 +50,8 @@ With the HUD cursor free, drag a filled QuickSlot onto another wheel position to
 
 Drag **Move** on the left side of the QuickSlot frame to reposition the whole bar. Right-click **Move** for **Reset layout**.
 
+Open **QuickSlots & Potions** for the assignment lock, low-stock warning, starting picker category and layout reset. **Advanced > QuickSlots** holds picker sizing, sorting, search behavior and tile display details.
+
 ## Publishing an update
 
 Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow verifies all three add-on ZIPs with the Windows installer before publishing them with the installer and its version metadata.
