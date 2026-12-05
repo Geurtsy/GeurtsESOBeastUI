@@ -76,7 +76,7 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
         return IsCurrentProcess(ReadResidentPath(run?.GetValue(AppName) as string));
     }
 
-    internal static bool ActivateUpgrade(string replacement)
+    internal static bool ActivateUpgrade(string replacement, bool updateAddonsOnStart)
     {
         using var registrationLock = new Mutex(false, RegistrationMutex);
         AcquireRegistrationLock(registrationLock);
@@ -85,7 +85,7 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
             using var run = Registry.CurrentUser.CreateSubKey(RunKey);
             var registration = run.GetValue(AppName) as string;
             if (!Load().AutoUpdate || !IsCurrentProcess(ReadResidentPath(registration))) return false;
-            RegisterWatcher(run, replacement, registration);
+            RegisterWatcher(run, replacement, registration, updateAddonsOnStart);
             return true;
         }
         finally { registrationLock.ReleaseMutex(); }
@@ -104,12 +104,14 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
             Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) ? path : null;
     }
 
-    private static void RegisterWatcher(RegistryKey run, string resident, string? previous)
+    private static void RegisterWatcher(RegistryKey run, string resident, string? previous, bool updateAddonsOnStart = false)
     {
         run.SetValue(AppName, $"\"{resident}{WatchArguments}");
         try
         {
-            using var watcher = SelfUpdater.Start(resident, "--watch");
+            using var watcher = updateAddonsOnStart
+                ? SelfUpdater.Start(resident, "--watch", "--update-addons")
+                : SelfUpdater.Start(resident, "--watch");
         }
         catch
         {
