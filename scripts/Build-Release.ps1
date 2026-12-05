@@ -68,16 +68,25 @@ $snapshotArchive = New-AddonArchive 'GeurtsBuildSnapshot' "GeurtsBuildSnapshot-$
     'GeurtsBuildSnapshot.addon', 'GeurtsBuildSnapshot.lua', 'GeurtsESOBeastLog.lua', 'GeurtsSettingsMenu.lua'
 )
 
-$project = Join-Path $root 'installer/GeurtsESOBeastUISetup.csproj'
-dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o $publish
-if ($LASTEXITCODE -ne 0) { throw "Installer build failed with exit code $LASTEXITCODE." }
-
-$installer = Join-Path $publish 'GeurtsESOBeastUISetup.exe'
 $packages = @(
     @{ Path = $archive; Version = $version; Folder = 'GeurtsWoodlandHUD' },
     @{ Path = $minimapArchive; Version = $minimapVersion; Folder = 'GeurtsESOBeastMinimap' },
     @{ Path = $snapshotArchive; Version = $snapshotVersion; Folder = 'GeurtsBuildSnapshot' }
 )
+
+$testProject = Join-Path $root 'tests/InstallerRegression/InstallerRegression.csproj'
+$testArguments = foreach ($package in $packages) {
+    $package.Path
+    $package.Version
+}
+dotnet run --project $testProject --configuration Release -- @testArguments
+if ($LASTEXITCODE -ne 0) { throw "Installer regression checks failed with exit code $LASTEXITCODE." }
+
+$project = Join-Path $root 'installer/GeurtsESOBeastUISetup.csproj'
+dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o $publish
+if ($LASTEXITCODE -ne 0) { throw "Installer build failed with exit code $LASTEXITCODE." }
+
+$installer = Join-Path $publish 'GeurtsESOBeastUISetup.exe'
 foreach ($package in $packages) {
     $verification = Start-Process -FilePath $installer -ArgumentList '--verify-package', ('"{0}"' -f $package.Path), $package.Version, $package.Folder -WindowStyle Hidden -Wait -PassThru
     if ($verification.ExitCode -ne 0) { throw "The installer rejected the $($package.Folder) package (exit code $($verification.ExitCode))." }

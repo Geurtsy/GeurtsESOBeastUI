@@ -5,13 +5,13 @@ namespace GeurtsESOBeastUI;
 
 internal static class EsoWatcher
 {
-    internal static void Run()
+    internal static void Run(bool updateAddonsOnStart)
     {
         using var watcherLock = new Mutex(false, UpdaterSettings.WatcherMutex);
         if (!UpdaterSettings.TryAcquire(watcherLock, TimeSpan.FromSeconds(15))) return;
         try
         {
-            RunAsync().GetAwaiter().GetResult();
+            RunAsync(updateAddonsOnStart).GetAwaiter().GetResult();
         }
         finally
         {
@@ -19,12 +19,12 @@ internal static class EsoWatcher
         }
     }
 
-    private static async Task RunAsync()
+    private static async Task RunAsync(bool updateAddonsOnStart)
     {
         using var self = Process.GetCurrentProcess();
         using var stopping = new CancellationTokenSource();
         var crashReporting = EsoCrashReporter.RunAsync(self.SessionId, stopping.Token);
-        try { await RunUpdatesAsync(self.SessionId); }
+        try { await RunUpdatesAsync(self.SessionId, updateAddonsOnStart); }
         finally
         {
             await stopping.CancelAsync();
@@ -32,7 +32,7 @@ internal static class EsoWatcher
         }
     }
 
-    private static async Task RunUpdatesAsync(int session)
+    private static async Task RunUpdatesAsync(int session, bool updateAddonsOnStart)
     {
         using var releases = new GitHubReleases();
         using var interval = new PeriodicTimer(TimeSpan.FromSeconds(2));
@@ -53,14 +53,16 @@ internal static class EsoWatcher
             var running = FindGameProcesses(session);
             var started = running.Except(seen).Any();
             seen = running;
-            var updateAddon = started || (retryWhenGameCloses && running.Count == 0);
+            var updateAddon = started || updateAddonsOnStart || (retryWhenGameCloses && running.Count == 0);
             if (!updateAddon && !firstCheck) continue;
             firstCheck = false;
             if (updateAddon) retryWhenGameCloses = false;
 
             UpdaterSettings.Log(started ? "ESO launched. Checking GitHub for updates."
+                : updateAddonsOnStart ? "Continuing the add-on update after the installer upgrade."
                 : updateAddon ? "ESO closed. Retrying the add-on update."
                 : "Automatic updater started. Checking GitHub for an installer update.");
+            updateAddonsOnStart = false;
             for (var attempt = 1; attempt <= 3; attempt++)
             {
                 try
@@ -71,8 +73,8 @@ internal static class EsoWatcher
                     var replacement = await selfUpdater.StageUpdateAsync(release, CancellationToken.None);
                     if (replacement is not null)
                     {
-                        if (UpdaterSettings.ActivateUpgrade(replacement))
-                            UpdaterSettings.Log($"Automatic installer update. Switched to v{SelfUpdater.ReadVersion(replacement)}.");
+                        if (!UpdaterSettings.ActivateUpgrade(replacement, updateAddon)) break;
+                        UpdaterSettings.Log($"Automatic installer update. Switched to v{SelfUpdater.ReadVersion(replacement)}.");
                         return;
                     }
                     if (!updateAddon) break;

@@ -95,7 +95,7 @@ local map, focus, waypoint, questData, poiData
 local settings
 local pinScale, edge
 local dataAt, syncAt, pauseUntil = 0, 0, 0
-local markerCount, dotCount = 0, 0
+local poiCount, markerCount, dotCount = 0, 0, 0
 local playerActive, inCombat = false, false
 
 local function ShowsForCombat(mode)
@@ -210,9 +210,11 @@ local function FrameCorners(panel)
     end
 end
 
-local function LayoutFooter()
+local objectiveTextHeight
+local function LayoutFooter(textHeight)
     objectiveLabel:SetHidden(not settings.showObjective)
-    local textHeight = settings.showObjective and math.ceil(objectiveLabel:GetTextHeight()) or 0
+    textHeight = settings.showObjective and (textHeight or math.ceil(objectiveLabel:GetTextHeight())) or 0
+    objectiveTextHeight = textHeight
     local rowHeight = math.max(21, textHeight)
     footerHeight = rowHeight + 2 * padding
     Position(objectiveLabel, BOTTOMLEFT, root, BOTTOMLEFT, contentInset,
@@ -225,7 +227,8 @@ end
 local function SetObjectiveText(text)
     if objectiveLabel:GetText() == text then return end
     objectiveLabel:SetText(text)
-    LayoutFooter()
+    local textHeight = math.ceil(objectiveLabel:GetTextHeight())
+    if textHeight ~= objectiveTextHeight then LayoutFooter(textHeight) end
 end
 
 local function ClampInteger(value, minimum, maximum, fallback)
@@ -897,10 +900,14 @@ local function SetMap(mapId)
     end
     for index = cols * rows + 1, #tiles do tiles[index]:SetHidden(true) end
     questData, dataAt = nil, 0
+    return true
 end
 
 local function RenderTiles(px, py)
     local side = map.tileSize
+    if map.renderedX == px and map.renderedY == py and map.renderedTileSize == side
+        and map.renderedViewportSize == size then return end
+
     local left, top = size / 2 - px * map.cols * side, size / 2 - py * map.rows * side
     for index = 1, map.cols * map.rows do
         local tile = tiles[index]
@@ -916,6 +923,13 @@ local function RenderTiles(px, py)
             tile:SetTextureCoords((x1 - x) / side, (x2 - x) / side, (y1 - y) / side, (y2 - y) / side)
         end
     end
+    map.renderedX, map.renderedY = px, py
+    map.renderedTileSize, map.renderedViewportSize = side, size
+end
+
+local function IsFinitePoint(x, y)
+    return type(x) == "number" and x > -math.huge and x < math.huge
+        and type(y) == "number" and y > -math.huge and y < math.huge
 end
 
 local function ConvertPoint(x, y, sourceId, targetId)
@@ -923,20 +937,30 @@ local function ConvertPoint(x, y, sourceId, targetId)
     if not sourceId or sourceId <= 0 then return end
     local sx, sy, sw, sh = GetUniversallyNormalizedMapInfo(sourceId)
     local tx, ty, tw, th = GetUniversallyNormalizedMapInfo(targetId)
-    if not sw or not tw or sw <= 0 or sh <= 0 or tw <= 0 or th <= 0 then return end
+    if not IsFinitePoint(sx, sy) or not IsFinitePoint(tx, ty)
+        or not IsFinitePoint(sw, sh) or not IsFinitePoint(tw, th)
+        or sw <= 0 or sh <= 0 or tw <= 0 or th <= 0 then return end
     return (sx + x * sw - tx) / tw, (sy + y * sh - ty) / th
 end
 
-local function ReadWaypoint()
-    local x, y = GetMapPlayerWaypoint()
-    if x and y and (x ~= 0 or y ~= 0) then
-        waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
+local function RememberWaypoint(x, y)
+    if not IsFinitePoint(x, y) or (x == 0 and y == 0) then return false end
+    local mapId = GetCurrentMapId()
+    if not mapId or mapId <= 0 then return false end
+    if not waypoint or waypoint.x ~= x or waypoint.y ~= y or waypoint.mapId ~= mapId then
+        waypoint = {x = x, y = y, mapId = mapId}
     end
+    return true
 end
 
-local function IsFinitePoint(x, y)
-    return type(x) == "number" and x > -math.huge and x < math.huge
-        and type(y) == "number" and y > -math.huge and y < math.huge
+local function IsMeasuringMap()
+    return LibGPS3 and LibGPS3.IsMeasuring and LibGPS3:IsMeasuring()
+end
+
+local function ReadWaypoint()
+    if IsMeasuringMap() then return end
+    -- A waypoint on another map may have no coordinates on the current map.
+    RememberWaypoint(GetMapPlayerWaypoint())
 end
 
 local function ReadQuestConditionPoint(condition)
@@ -1076,7 +1100,7 @@ local function ReadData()
     if map.zone and map.zone > 0 then
         for index = 1, GetNumPOIs(map.zone) do
             local x, y, _, icon, shown, _, discovered, nearby = GetPOIMapInfo(map.zone, index)
-            if shown and (discovered or nearby) and icon and icon ~= "" then
+            if shown and (discovered or nearby) and icon and icon ~= "" and IsFinitePoint(x, y) then
                 poiData[#poiData + 1] = {
                     x = x, y = y, icon = icon, zone = map.zone, index = index, discovered = discovered,
                     filter = POIFilter(map.zone, index),
@@ -1196,40 +1220,53 @@ local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale)
     return x, y
 end
 
+local function ReadPOITooltip(control)
+    local poi = control.poi
+    if not poi then return end
+    local name, _, description = GetPOIInfo(poi.zone, poi.index)
+    return name, poi.discovered and description or nil
+end
+
 local function MakePOIMarker()
     -- Keep location pins above the route dots and below the navigation markers.
     local marker = MapPin(25, 29, colors.text, 8, poiFrame)
     marker.glyph = Texture(marker, poiGlyphSize * pinScale, poiGlyphSize * pinScale, {1, 1, 1, 1}, 9)
     marker.glyph:SetAnchor(CENTER, marker, CENTER, 0, 0)
-    BindPinTooltip(marker, function(control)
-        local poi = control.poi
-        if not poi then return end
-        local name, _, description = GetPOIInfo(poi.zone, poi.index)
-        return name, poi.discovered and description or nil
-    end)
+    BindPinTooltip(marker, ReadPOITooltip)
     return marker
 end
 
 local function RenderPOIs(px, py)
     local count = 0
     for _, poi in ipairs(poiData or {}) do
-        local x, y = Project(poi.x, poi.y, px, py)
-        if settings.pinFilters[poi.filter] and math.abs(x) < edge and math.abs(y) < edge then
+        local x, y
+        if settings.pinFilters[poi.filter] then x, y = Project(poi.x, poi.y, px, py) end
+        if x and math.abs(x) < edge and math.abs(y) < edge then
             count = count + 1
             local control = pois[count] or MakePOIMarker()
             pois[count] = control
             local oldPOI = control.poi
-            if oldPOI and (oldPOI.zone ~= poi.zone or oldPOI.index ~= poi.index) then ClearOwnedTooltip(control) end
+            local samePOI = oldPOI and oldPOI.zone == poi.zone and oldPOI.index == poi.index
+            if oldPOI and not samePOI then ClearOwnedTooltip(control) end
             control.poi = poi
             if control.icon ~= poi.icon then
                 control.icon = poi.icon
                 control.glyph:SetTexture(poi.icon)
             end
-            Position(control, CENTER, viewport, CENTER, x, y)
-            control:SetHidden(false)
+            if control.renderedX ~= x or control.renderedY ~= y then
+                Position(control, CENTER, viewport, CENTER, x, y)
+                control.renderedX, control.renderedY = x, y
+            end
+            if count > poiCount then control:SetHidden(false) end
+            if settings.showMapPinTooltips and samePOI and oldPOI.discovered ~= poi.discovered
+                and InformationTooltip:GetOwner() == control then
+                ClearOwnedTooltip(control)
+                ShowTooltip(control, ReadPOITooltip(control))
+            end
         end
     end
-    for index = count + 1, #pois do pois[index]:SetHidden(true) end
+    for index = count + 1, poiCount do pois[index]:SetHidden(true) end
+    poiCount = count
 end
 
 local function CollectQuestNavigation(px, py)
@@ -1310,18 +1347,20 @@ local function QuestReadout(target)
         or (target.searchArea and "SEARCH AREA" or "TRACKED OBJECTIVE")
 end
 
-local function RenderNavigation(px, py, project)
+local function RenderNavigation(px, py, measureDistance)
     local occupied, targetX, targetY = {}, nil, nil
     local pins, target, edgeCount = CollectQuestNavigation(px, py)
-    local showWaypoint = waypoint and settings.pinFilters.waypoint
-    waypointMarker:SetHidden(not showWaypoint)
     local wx, wy, waypointAtEdge
-    if showWaypoint then
-        wx, wy = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
-        if wx and wy then wx, wy = Project(wx, wy, px, py) end
-        waypointAtEdge = IsAtEdge(wx, wy, false, edge)
-        if waypointAtEdge then edgeCount = edgeCount + 1 end
+    if waypoint and settings.pinFilters.waypoint then
+        local x, y = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
+        if x then
+            wx, wy = Project(x, y, px, py)
+            waypointAtEdge = IsAtEdge(wx, wy, false, edge)
+            if waypointAtEdge then edgeCount = edgeCount + 1 end
+        end
     end
+    local showWaypoint = wx ~= nil
+    waypointMarker:SetHidden(not showWaypoint)
     local edgeScale = EdgeScale(edgeCount)
 
     for index, pin in ipairs(pins) do
@@ -1361,9 +1400,8 @@ local function RenderNavigation(px, py, project)
     local objective, meters, approximate = "", nil, false
     if showWaypoint and (settings.preferWaypointReadout or not target) then
         objective = "PLAYER WAYPOINT"
-        if settings.showObjectiveDistance and settings.showWaypointDistance and project and waypoint.mapId == map.id then
-            local point = project(waypoint)
-            meters = point and point.distance
+        if settings.showObjectiveDistance and settings.showWaypointDistance and measureDistance and waypoint.mapId == map.id then
+            meters = measureDistance(waypoint)
             approximate = true
         end
         objectiveLabel:SetColor(unpack(colors.blue))
@@ -1371,9 +1409,8 @@ local function RenderNavigation(px, py, project)
         objective = QuestReadout(target)
         if settings.showObjectiveDistance then
             meters = questMarkersStyle.GetFocusedCompassDistance(target)
-            if not meters and project and target.exact then
-                local point = project(target)
-                meters = point and point.distance
+            if not meters and measureDistance and target.exact then
+                meters = measureDistance(target)
                 approximate = true
             end
         end
@@ -1418,12 +1455,14 @@ local function UpdateMinimap(worldReady)
     end
     local px, py, heading, shown = GetMapPlayerPosition("player")
     local mapId = GetCurrentMapId()
-    if not shown or mapId == 0 then
+    if not shown or mapId == 0 or not IsFinitePoint(px, py) then
         viewport:SetHidden(true)
         return
     end
-    if not map or map.id ~= mapId then SetMap(mapId) end
-    if not map or map.id ~= mapId then return end
+    if (not map or map.id ~= mapId) and not SetMap(mapId) then
+        viewport:SetHidden(true)
+        return
+    end
     viewport:SetHidden(false)
     if now >= dataAt then
         dataAt = now + dataMs
@@ -1433,8 +1472,9 @@ local function UpdateMinimap(worldReady)
     RenderPOIs(px, py)
     player:SetHidden(not settings.pinFilters.player)
     if settings.pinFilters.player then player:SetTextureRotation(GetPlayerCameraHeading() or heading or 0) end
-    local project = worldReady and worldGuide.CreateProjector(px, py)
-    RenderNavigation(px, py, project)
+    local project, measureDistance
+    if worldReady then project, measureDistance = worldGuide.CreateProjector(px, py) end
+    RenderNavigation(px, py, measureDistance)
     return project
 end
 
@@ -1453,10 +1493,10 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
         local showGuide = isOffer and settings.worldQuestOffers
             or not isOffer and (not settings.worldTrackedOnly or quest.category == "quest")
         if quest.exact and showGuide then
+            local nativeRange = not isOffer and nativeQuestMarkerRange or nil
             for _, target in ipairs(quest.objectives or {quest}) do
-                local point = project(target, maxDistance)
-                -- Nearby native markers can identify the actual object inside a search area.
-                if point and (isOffer or point.distance > math.max(nativeQuestMarkerRange, point.areaRadius or 0)) then
+                local point = project(target, maxDistance, nativeRange)
+                if point then
                     candidates[#candidates + 1] = {quest = quest, target = target, point = point}
                 end
             end
@@ -1752,12 +1792,11 @@ local function RegisterSettings()
 end
 
 local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
-    if pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner then return end
+    if pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner or IsMeasuringMap() then return end
     if eventType == PING_EVENT_REMOVED then
         waypoint = nil
         trace.Event("waypoint-removed")
-    elseif renderingReady and eventType == PING_EVENT_ADDED then
-        waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
+    elseif eventType == PING_EVENT_ADDED and RememberWaypoint(x, y) then
         trace.Event("waypoint-added", waypoint.mapId)
     end
 end
@@ -1841,9 +1880,13 @@ local function OnLoad(_, name)
         questOffers.Invalidate()
         dataAt = 0
     end
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADDED, RefreshQuestOffers)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_COMPLETE, RefreshQuestOffers)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, RefreshQuestOffers)
+    for _, event in ipairs({EVENT_QUEST_ADDED, EVENT_QUEST_COMPLETE, EVENT_QUEST_REMOVED,
+            EVENT_COMPANION_ACTIVATED, EVENT_COMPANION_DEACTIVATED, EVENT_COMPANION_RAPPORT_UPDATE}) do
+        EVENT_MANAGER:RegisterForEvent(addonName, event, RefreshQuestOffers)
+    end
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_SKILL_RANK_UPDATE, function(_, skillType)
+        if skillType == SKILL_TYPE_GUILD then RefreshQuestOffers() end
+    end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_TRACKING_UPDATE, function(_, trackType)
         if trackType == TRACK_TYPE_QUEST then dataAt = 0 end
     end)

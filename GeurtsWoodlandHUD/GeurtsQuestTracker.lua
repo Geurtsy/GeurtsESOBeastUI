@@ -174,7 +174,7 @@ function tracker:SyncCompassOffers(hide)
     local settings = self.settings
     local shown = GetSetting_Bool(SETTING_TYPE_UI, UI_SETTING_COMPASS_QUEST_GIVERS)
     if hide then
-        if shown and not settings.questOfferCompassChanged then
+        if shown then
             settings.questOfferCompassChanged = true
             SetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_QUEST_GIVERS, tostring(false))
         end
@@ -234,6 +234,44 @@ function tracker:SyncWorldMapMarkerColor(pin, pinType)
     end
 end
 
+function tracker:SyncWorldMapPinVisibility(pin, pinType, tag)
+    local previous = self.hiddenMapPins[pin]
+    if not self.filterWorldMap and not previous then return end
+    local accepted = ZO_MapPin.QUEST_PIN_TYPES[pinType]
+    local samePin = previous and previous.tag == tag and (previous.pinType == pinType
+        or (accepted and ZO_MapPin.QUEST_PIN_TYPES[previous.pinType]))
+    local hide = self.filterWorldMap and self.offerTypes[pinType]
+    if self.filterWorldMap and not hide and accepted and not self.endingTypes[pinType] then
+        local index = pin:GetQuestIndex()
+        local hiddenQuestId = self.mapHiddenQuests[index]
+        if hiddenQuestId and GetJournalQuestId(index) == hiddenQuestId then
+            local level = GetTrackingLevel(TRACK_TYPE_QUEST, index)
+            hide = level ~= TRACKING_LEVEL_TRACKED and level ~= TRACKING_LEVEL_ASSISTED
+        end
+    end
+
+    if not hide and not samePin then
+        self.hiddenMapPins[pin] = nil
+        return
+    end
+    local restore = not hide and pin:IsLocationValid()
+    -- Map search areas are separate pooled controls, so hide them along with the icon.
+    local controls = {icon = pin:GetControl(), area = pin.pinBlob, polygon = pin.polygonBlob}
+    local hidden = {}
+    for part, control in pairs(controls) do
+        local wasHiddenByUs = samePin and previous.controls[part] == control
+        if hide and not control:IsHidden() then
+            control:SetHidden(true)
+            hidden[part] = control
+        elseif wasHiddenByUs and restore then
+            if control:IsHidden() then control:SetHidden(false) end
+        elseif wasHiddenByUs then
+            hidden[part] = control
+        end
+    end
+    self.hiddenMapPins[pin] = next(hidden) and {pinType = pinType, tag = tag, controls = hidden} or nil
+end
+
 function tracker:SyncWorldMap()
     if not self.hasCharacter then return end
     if not self.filterWorldMap and not self.markerQuests and not next(self.hiddenMapPins)
@@ -244,33 +282,8 @@ function tracker:SyncWorldMap()
     for _, pin in pairs(manager:GetActiveObjects()) do
         local pinType, tag = pin:GetPinTypeAndTag()
         self:SyncWorldMapMarkerColor(pin, pinType)
-        local accepted = ZO_MapPin.QUEST_PIN_TYPES[pinType]
-        local previous = self.hiddenMapPins[pin]
-        local samePin = previous and previous.tag == tag and (previous.pinType == pinType
-            or (accepted and ZO_MapPin.QUEST_PIN_TYPES[previous.pinType]))
-        local hide = self.filterWorldMap and (self.offerTypes[pinType]
-            or (accepted and not self.endingTypes[pinType] and self.mapHiddenQuests[pin:GetQuestIndex()]))
-        -- Map search areas are separate pooled controls, so hide them along with the icon.
-        if hide or samePin then
-            local controls = {icon = pin:GetControl(), area = pin.pinBlob, polygon = pin.polygonBlob}
-            local hidden = {}
-            for part, control in pairs(controls) do
-                local wasHiddenByUs = samePin and previous.controls[part] == control
-                if hide then
-                    if not control:IsHidden() then
-                        control:SetHidden(true)
-                        hidden[part] = control
-                    elseif wasHiddenByUs then
-                        hidden[part] = control
-                    end
-                elseif wasHiddenByUs and pin:IsLocationValid() then
-                    control:SetHidden(false)
-                end
-            end
-            if next(hidden) then
-                applied[pin] = {pinType = pinType, tag = tag, controls = hidden}
-            end
-        end
+        self:SyncWorldMapPinVisibility(pin, pinType, tag)
+        applied[pin] = self.hiddenMapPins[pin]
     end
     self.hiddenMapPins = applied
 end
@@ -308,6 +321,16 @@ function tracker:Anchor(position)
     end
 end
 
+function tracker:SetPosition(position)
+    local drag = self.resizeDrag
+    if drag then
+        drag.position = position
+    else
+        self.settings.questTrackerPosition = position
+    end
+    self:Anchor(position)
+end
+
 local function BindTooltip(control, text)
     control:SetHandler("OnMouseEnter", function(button) ZO_Tooltips_ShowTextTooltip(button, TOP, text) end)
     control:SetHandler("OnMouseExit", function(button)
@@ -324,10 +347,10 @@ function tracker:UpdateResize()
         drag.startHeight + drag.vertical * (mouseY - drag.mouseY) / drag.scaleY))
     if width == drag.width and height == drag.height then return end
     drag.width, drag.height = width, height
-    drag.position = {
-        x = drag.horizontal < 0 and drag.right - width * drag.scaleX or drag.left,
-        y = drag.vertical < 0 and drag.bottom - height * drag.scaleY or drag.top,
-    }
+    local left = drag.horizontal < 0 and drag.right - width * drag.scaleX or drag.left
+    local top = drag.vertical < 0 and drag.bottom - height * drag.scaleY or drag.top
+    -- Resize from screen pixels and anchor in the parent's UI coordinates.
+    drag.position = {x = left / drag.parentScaleX, y = top / drag.parentScaleY}
     self:Render(self.quests, true, self.filterWorldMap)
     self:Anchor(drag.position)
     if self.layoutTarget then
@@ -346,6 +369,9 @@ function tracker:FinishResize(save)
     if save and (drag.width ~= drag.startWidth or drag.height ~= drag.startHeight) then
         self.settings.questTrackerDimensions = {width = drag.width, height = drag.height}
         self.settings.questTrackerPosition = drag.position
+    else
+        self.page, self.pageSize = drag.startPage, drag.startPageSize
+        self.pageQuestId = drag.startQuestId
     end
     self:Anchor()
     if save then
@@ -360,9 +386,14 @@ function tracker:StartResize(horizontal, vertical)
     if GeurtsWoodlandPanelLayout:IsLocked() or self.resizeDrag then return end
     local left, top, right, bottom = self.panel:GetScreenRect()
     local parentLeft, parentTop, parentRight, parentBottom = self.parent:GetScreenRect()
+    local parentWidth, parentHeight = self.parent:GetWidth(), self.parent:GetHeight()
+    if parentWidth <= 0 or parentHeight <= 0 then return end
+
+    local parentScaleX = (parentRight - parentLeft) / parentWidth
+    local parentScaleY = (parentBottom - parentTop) / parentHeight
     local scaleX = (right - left) / self.layoutWidth
     local scaleY = (bottom - top) / self.layoutHeight
-    if scaleX <= 0 or scaleY <= 0 then return end
+    if parentScaleX <= 0 or parentScaleY <= 0 or scaleX <= 0 or scaleY <= 0 then return end
 
     local mouseX, mouseY = GetUIMousePosition()
     self.resizeDrag = {
@@ -370,9 +401,11 @@ function tracker:StartResize(horizontal, vertical)
         left = left - parentLeft, top = top - parentTop,
         right = right - parentLeft, bottom = bottom - parentTop,
         scaleX = scaleX, scaleY = scaleY,
+        parentScaleX = parentScaleX, parentScaleY = parentScaleY,
         maxWidth = (horizontal < 0 and right - parentLeft or parentRight - left) / scaleX,
         maxHeight = (vertical < 0 and bottom - parentTop or parentBottom - top) / scaleY,
         startWidth = self.layoutWidth, startHeight = self.layoutHeight,
+        startPage = self.page, startPageSize = self.pageSize, startQuestId = self.pageQuestId,
         width = self.layoutWidth, height = self.layoutHeight,
     }
     self:HideQuestTooltip()
@@ -675,6 +708,8 @@ end
 function tracker:Render(quests, visible, global)
     local panel, style, settings = self.panel, self.style, self.settings
     local view = settings.questTrackerView
+    local tooltipRow = self.tooltipRow
+    local tooltipQuestId = tooltipRow and tooltipRow.quest and tooltipRow.quest.id
     quests = ReadVisibleQuests(quests, view, settings.questTrackerSort)
     local questCount = #quests
     local showEmpty = questCount == 0
@@ -706,14 +741,30 @@ function tracker:Render(quests, visible, global)
     end
 
     local pages = math.max(1, math.ceil(questCount / pageSize))
+    local anchorId, anchorIndex
     if self.layoutView ~= view or self.layoutSort ~= settings.questTrackerSort then
         self.page = 1
-    elseif self.pageSize and self.pageSize ~= pageSize then
-        self.page = math.floor((self.page - 1) * self.pageSize / pageSize) + 1
+    else
+        anchorId = self.pageQuestId
+        if self.resizeDrag then anchorId = self.resizeDrag.startQuestId end
+        if anchorId then
+            for index, quest in ipairs(quests) do
+                if quest.id == anchorId then
+                    anchorIndex = index
+                    break
+                end
+            end
+        end
+        if anchorIndex then
+            self.page = math.ceil(anchorIndex / pageSize)
+        elseif self.pageSize and self.pageSize ~= pageSize then
+            self.page = math.floor((self.page - 1) * self.pageSize / pageSize) + 1
+        end
     end
     self.layoutView, self.layoutSort = view, settings.questTrackerSort
     self.page, self.pageSize = math.min(self.page, pages), pageSize
     local first = (self.page - 1) * pageSize
+    self.pageQuestId = self.page > 1 and (anchorIndex and anchorId or quests[first + 1].id) or nil
     local count = math.min(pageSize, questCount - first)
 
     for index = #self.rows + 1, count do self.rows[index] = self:CreateRow() end
@@ -769,9 +820,9 @@ function tracker:Render(quests, visible, global)
     panel:SetAlpha(settings.opacity / 100 * (self.modeFade or 1))
     for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible or GeurtsWoodlandPanelLayout:IsLocked()) end
     panel:SetHidden(not visible)
-    local tooltipRow = self.tooltipRow
-    if tooltipRow then
-        if settings.showQuestHoverDetails and visible and tooltipRow.quest and self.questTooltip:GetOwner() == panel then
+    if tooltipRow and self.tooltipRow == tooltipRow then
+        if settings.showQuestHoverDetails and visible and tooltipRow.quest and tooltipRow.quest.id == tooltipQuestId
+            and self.questTooltip:GetOwner() == panel then
             self:ShowQuestTooltip(tooltipRow)
         else
             self:HideQuestTooltip()
@@ -785,6 +836,13 @@ function tracker:SetModeFade(fade)
     panel:SetAlpha(self.settings.opacity / 100 * fade)
     panel:SetHidden(not self.hasCharacter or not self.renderVisible or fade == 0)
     if fade == 0 and self.tooltipRow then self:HideQuestTooltip() end
+end
+
+function tracker:ShowPage(page)
+    if not self.quests then return end
+    self.page, self.pageQuestId = math.max(1, page), nil
+    local visible = self.settings.enabled and (self.settings.showQuestTracker or self.settings.geurtsyMode) and self.hudVisible
+    self:Render(self.quests, visible, self.filterWorldMap)
 end
 
 function tracker:Refresh()
@@ -813,7 +871,7 @@ function tracker:Refresh()
     for _, quest in ipairs(quests) do
         if self.markerQuests then self.markerQuests[quest.index] = quest end
         if HideByDefault(quest, global) and self.overrides[tostring(quest.id)] ~= SHOW then
-            self.mapHiddenQuests[quest.index] = true
+            self.mapHiddenQuests[quest.index] = quest.id
         end
     end
     self:SyncCompassMarkerColors(quests)
@@ -831,7 +889,7 @@ function tracker:SetHUDState(hasCharacter, visible)
         local character = GetCurrentCharacterId()
         if self.character ~= character then
             self.character, self.hiddenQuests = character, {}
-            self.page = 1
+            self.page, self.pageQuestId = 1, nil
         end
         self.rebuiltAll = true
     end
@@ -864,11 +922,12 @@ function tracker:RegisterEvents()
         self:QueueRefresh()
     end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INTERFACE_SETTING_CHANGED, function(_, settingType, settingId)
-        if self.hasCharacter and self.settings.enabled and settingType == SETTING_TYPE_UI
-            and settingId == UI_SETTING_COMPASS_ACTIVE_QUESTS
-            and tonumber(GetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS)) ~= COMPASS_ACTIVE_QUESTS_CHOICE_ON then
-            self:QueueRefresh()
-        end
+        if not self.hasCharacter or not self.settings.enabled or settingType ~= SETTING_TYPE_UI then return end
+        local questModeChanged = settingId == UI_SETTING_COMPASS_ACTIVE_QUESTS
+            and tonumber(GetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS)) ~= COMPASS_ACTIVE_QUESTS_CHOICE_ON
+        local offersReenabled = settingId == UI_SETTING_COMPASS_QUEST_GIVERS and self.filterWorldMap
+            and GetSetting_Bool(settingType, settingId)
+        if questModeChanged or offersReenabled then self:QueueRefresh() end
     end)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerAssistStateChanged", function() self:QueueRefresh() end)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerTrackingStateChanged", function() self:QueueRefresh() end)
@@ -884,7 +943,13 @@ function tracker:RegisterEvents()
     SecurePostHook(ZO_MapPin, "SetData", function(pin, pinType)
         -- A pooled pin has its base tint set by ESO again when it gets new data.
         self.mapMarkerColors[pin] = nil
+        self.hiddenMapPins[pin] = nil
         self:SyncWorldMapMarkerColor(pin, pinType)
+    end)
+    SecurePostHook(ZO_MapPin, "SetLocation", function(pin)
+        if not self.hasCharacter or (not self.filterWorldMap and not self.hiddenMapPins[pin]) then return end
+        local pinType, tag = pin:GetPinTypeAndTag()
+        self:SyncWorldMapPinVisibility(pin, pinType, tag)
     end)
     if WORLD_MAP_QUEST_BREADCRUMBS then
         WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() self:QueueRefresh() end)
@@ -942,12 +1007,10 @@ function tracker:Initialize(parent, settings, style)
     BindTooltip(self.footer, "Filter unfinished quests and native quest offers. Focused quests, turn-ins and explicit Show choices stay visible.")
     self.navigation = style.Control(panel, CT_CONTROL, width, NAV_HEIGHT, INSET, 0)
     local previous, previousLabel = style.Button(self.navigation, 48, 20, 0, 0, function()
-        self.page = math.max(1, self.page - 1)
-        self:Refresh()
+        self:ShowPage(self.page - 1)
     end, {rounded = true})
     local next, nextLabel = style.Button(self.navigation, 48, 20, width - 48, 0, function()
-        self.page = self.page + 1
-        self:Refresh()
+        self:ShowPage(self.page + 1)
     end, {rounded = true})
     self.previous, self.next = previous, next
     previousLabel:SetText("Prev")

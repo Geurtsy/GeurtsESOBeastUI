@@ -57,7 +57,7 @@ function worldGuide.CreateProjector(playerX, playerY)
     local playerOffsetX, playerOffsetZ = WorldOffset(playerX, playerY)
     if playerOffsetX^2 + playerOffsetZ^2 > allowedPlayerOffset^2 then return end
 
-    return function(target, maxDistance)
+    local function Measure(target)
         if not target or not IsFinite(target.x) or not IsFinite(target.y) then return end
         local offsetX, offsetZ = WorldOffset(target.x, target.y)
         -- Map pins provide a horizontal position without altitude.
@@ -67,20 +67,31 @@ function worldGuide.CreateProjector(playerX, playerY)
 
         targetX, targetY, targetZ = Round(targetX), Round(targetY), Round(targetZ)
         local distance = math.sqrt((targetX - worldX)^2 + (targetZ - worldZ)^2) / 100
-        if maxDistance and distance > maxDistance then return end
-        local x, y, z = WorldPositionToGuiRender3DPosition(targetX, targetY, targetZ)
-        if IsFinite(x) and IsFinite(y) and IsFinite(z) then
+        return distance, targetX, targetY, targetZ
+    end
+
+    local function Project(target, maxDistance, nativeRange)
+        local distance, targetX, targetY, targetZ = Measure(target)
+        if not distance or (maxDistance and distance > maxDistance) then return end
+        if nativeRange then
+            -- Nearby native markers can identify the actual object inside a search area.
+            if distance <= nativeRange then return end
             local radius = target.searchArea and target.position and target.position.areaRadius
-            local areaRadius
             if IsFinite(radius) and radius > 0 then
                 -- ESO expresses the search radius as a fraction of the map height.
                 local radiusX, radiusZ = WorldOffset(originX, originY + radius)
                 local meters = math.sqrt(radiusX^2 + radiusZ^2) / 100
-                if IsFinite(meters) then areaRadius = meters end
+                if IsFinite(meters) and distance <= meters then return end
             end
-            return {x = x, y = y, z = z, distance = distance, areaRadius = areaRadius}
+        end
+
+        local x, y, z = WorldPositionToGuiRender3DPosition(targetX, targetY, targetZ)
+        if IsFinite(x) and IsFinite(y) and IsFinite(z) then
+            return {x = x, y = y, z = z, distance = distance}
         end
     end
+
+    return Project, Measure
 end
 
 function worldGuide.CreateCameraReader(parent, name)

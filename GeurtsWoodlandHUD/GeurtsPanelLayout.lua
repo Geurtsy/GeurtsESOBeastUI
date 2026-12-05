@@ -60,12 +60,19 @@ local function Merge(a, b)
         right = math.max(a.right, b.right), bottom = math.max(a.bottom, b.bottom)}
 end
 
-local function IsValid(rect, occupied, gap)
+local function IsValid(left, top, width, height, occupied, gap)
+    local right, bottom = left + width, top + height
     for _, box in ipairs(occupied) do
-        if rect.left < box.right + gap and rect.right + gap > box.left
-            and rect.top < box.bottom + gap and rect.bottom + gap > box.top then return false end
+        if left < box.right + gap and right + gap > box.left
+            and top < box.bottom + gap and bottom + gap > box.top then return false end
     end
     return true
+end
+
+local function AddCandidate(candidates, seen, value)
+    if seen[value] then return end
+    seen[value] = true
+    candidates[#candidates + 1] = value
 end
 
 function layout.FindSpace(rect, viewport, occupied, gap)
@@ -75,23 +82,29 @@ function layout.FindSpace(rect, viewport, occupied, gap)
     local function Clamp(x, low, high) return math.max(low, math.min(high, x)) end
     local x = Clamp(rect.left, viewport.left, limitX)
     local y = Clamp(rect.top, viewport.top, limitY)
-    local function Box(left, top) return {left = left, top = top, right = left + width, bottom = top + height} end
-    local preferred = Box(x, y)
-    if IsValid(preferred, occupied, gap) then return x, y end
+    if IsValid(x, y, width, height, occupied, gap) then return x, y end
 
-    local xs, ys = {x, viewport.left, limitX}, {y, viewport.top, limitY}
+    local xs, ys = {x}, {y}
+    local seenX, seenY = {[x] = true}, {[y] = true}
+    AddCandidate(xs, seenX, viewport.left)
+    AddCandidate(xs, seenX, limitX)
+    AddCandidate(ys, seenY, viewport.top)
+    AddCandidate(ys, seenY, limitY)
     for _, box in ipairs(occupied) do
-        xs[#xs + 1] = Clamp(box.left - gap - width, viewport.left, limitX)
-        xs[#xs + 1] = Clamp(box.right + gap, viewport.left, limitX)
-        ys[#ys + 1] = Clamp(box.top - gap - height, viewport.top, limitY)
-        ys[#ys + 1] = Clamp(box.bottom + gap, viewport.top, limitY)
+        AddCandidate(xs, seenX, Clamp(box.left - gap - width, viewport.left, limitX))
+        AddCandidate(xs, seenX, Clamp(box.right + gap, viewport.left, limitX))
+        AddCandidate(ys, seenY, Clamp(box.top - gap - height, viewport.top, limitY))
+        AddCandidate(ys, seenY, Clamp(box.bottom + gap, viewport.top, limitY))
     end
 
     local bestX, bestY, distance
-    for _, left in ipairs(xs) do
-        for _, top in ipairs(ys) do
-            local candidateDistance = (left - x)^2 + (top - y)^2
-            if (not distance or candidateDistance < distance) and IsValid(Box(left, top), occupied, gap) then
+    for column, left in ipairs(xs) do
+        local horizontalDistance = (left - x)^2
+        -- The first pair is the preferred position, checked above.
+        for row = column == 1 and 2 or 1, #ys do
+            local top = ys[row]
+            local candidateDistance = horizontalDistance + (top - y)^2
+            if (not distance or candidateDistance < distance) and IsValid(left, top, width, height, occupied, gap) then
                 bestX, bestY, distance = left, top, candidateDistance
             end
         end
@@ -184,15 +197,18 @@ function layout:Arrange(lastTarget)
     self.arranging = false
 end
 
-function layout:PositionTarget(control, key, redraw)
+function layout:PositionTarget(control, key, redraw, moveTo)
+    moveTo = moveTo or function(position)
+        self.settings[key] = position
+        redraw()
+    end
     return {
         control = control,
         move = function(dx, dy)
-            self.settings[key] = {
+            moveTo({
                 x = control:GetLeft() - self.root:GetLeft() + dx,
                 y = control:GetTop() - self.root:GetTop() + dy,
-            }
-            redraw()
+            })
         end,
         reset = function()
             local position = self.defaults[key]

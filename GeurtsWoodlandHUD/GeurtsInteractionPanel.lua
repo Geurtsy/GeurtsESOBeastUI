@@ -638,12 +638,22 @@ function panel:UpdateTravel()
             if dialog then break end
         end
     end
+    if not dialog or not dialog.data then
+        self:RestoreTravel()
+        return
+    end
+    -- The panel can be hidden by the map scene and still have usable anchor bounds.
+    local width, height = self.skillPanel:GetDimensions()
+    if width <= 1 or height <= 1 then
+        self:RestoreTravel()
+        return
+    end
+
     local active = self.travel
     if active and (dialog ~= active.dialog or dialog.data ~= active.data or dialog.name ~= active.name) then
         self:RestoreTravel()
         active = nil
     end
-    if not dialog or not dialog.data or self.skillPanel:GetHeight() <= 1 then return end
     local destination = ReadTravelDestination(dialog)
     if not destination or destination == "" then
         self:RestoreTravel()
@@ -688,8 +698,11 @@ function panel:UpdateTravel()
     local colors = self.style.colors
     for index, row in ipairs(view.buttons) do
         local enabled = TravelButtonEnabled(row.native)
-        row.control:SetEnabled(enabled)
-        self.style.Color(row.label, enabled and (index == 1 and colors.gold or colors.text) or colors.muted)
+        if row.enabled ~= enabled then
+            row.enabled = enabled
+            row.control:SetEnabled(enabled)
+            self.style.Color(row.label, enabled and (index == 1 and colors.gold or colors.text) or colors.muted)
+        end
     end
 end
 

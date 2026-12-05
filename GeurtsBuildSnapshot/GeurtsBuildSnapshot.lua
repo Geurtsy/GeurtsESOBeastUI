@@ -30,6 +30,8 @@ local WEAPON_PAIRS = {
 }
 
 local playerActive = false
+local equipmentDirty = true
+local equipmentOptions
 local queuedCaptures
 local skillsDirty = true
 local keybindingsDirty = true
@@ -343,12 +345,13 @@ local function CaptureBuild(forceRefresh)
     local previous = saved.characters[characterId]
     local options = saved.options
     local skillMenu, keybindings
+    local skillsUnavailable, keybindingsUnavailable = false, false
     if options.includeSkillMenu then
         skillMenu = previous and previous.skillMenu
         -- Rebuild the skill tree after skill changes or an explicit capture.
         if forceRefresh or skillsDirty or not skillMenu then
             local refreshedMenu = ReadSkillMenu(capturedAt)
-            skillsDirty = refreshedMenu == nil
+            skillsUnavailable = refreshedMenu == nil
             skillMenu = refreshedMenu or skillMenu
         end
     end
@@ -357,9 +360,24 @@ local function CaptureBuild(forceRefresh)
         keybindings = previous and previous.keybindings
         if forceRefresh or keybindingsDirty or not keybindings then
             local refreshedBindings = ReadKeybindings(capturedAt)
-            keybindingsDirty = refreshedBindings == nil
+            keybindingsUnavailable = refreshedBindings == nil
             keybindings = refreshedBindings or keybindings
         end
+    end
+
+    if forceRefresh and (skillsUnavailable or keybindingsUnavailable) then
+        skillsDirty = skillsDirty or skillsUnavailable
+        keybindingsDirty = keybindingsDirty or keybindingsUnavailable
+        if skillsUnavailable and keybindingsUnavailable then return false, "skill and keybinding data" end
+        return false, skillsUnavailable and "skill data" or "keybinding data"
+    end
+
+    local equipment = previous and previous.equipment
+    local equipmentKey = tostring(options.includeItemLinks) .. ":" .. tostring(options.includeWeaponPoisons)
+        .. ":" .. tostring(options.includeCostumeSlot)
+    if forceRefresh or equipmentDirty or not equipment or equipmentOptions ~= equipmentKey then
+        equipment = ReadEquipment(options)
+        equipmentOptions, equipmentDirty = equipmentKey, false
     end
 
     saved.characters[characterId] = {
@@ -393,12 +411,14 @@ local function CaptureBuild(forceRefresh)
             front = ReadBar(HOTBAR_CATEGORY_PRIMARY),
             back = ReadBar(HOTBAR_CATEGORY_BACKUP),
         },
-        equipment = ReadEquipment(options),
+        equipment = equipment,
         skillMenu = skillMenu,
-        skillMenuUnavailable = options.includeSkillMenu and skillsDirty or nil,
+        skillMenuUnavailable = skillsUnavailable or nil,
         keybindings = keybindings,
-        keybindingsUnavailable = options.includeKeybindings and keybindingsDirty or nil,
+        keybindingsUnavailable = keybindingsUnavailable or nil,
     }
+    skillsDirty = not options.includeSkillMenu or skillsUnavailable
+    keybindingsDirty = not options.includeKeybindings or keybindingsUnavailable
     return true
 end
 
@@ -557,10 +577,13 @@ local function ExportGuildRoster(guildSlotText)
 end
 
 local function ManualCapture(reload)
-    if not playerActive or not CaptureBuild(true) then
-        d("Geurts Build Snapshot: character data is not ready. Try again after loading finishes.")
+    local captured, unavailable
+    if playerActive then captured, unavailable = CaptureBuild(true) end
+    if not captured then
+        d("Geurts Build Snapshot: " .. (unavailable or "character data") .. " is not ready. Try again after loading finishes.")
         return
     end
+    queuedCaptures = nil
     if reload then
         ReloadUI("ingame")
     else
@@ -682,7 +705,9 @@ local function OnLoaded(_, addonName)
 
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
+        queuedCaptures = nil
         playerActive = true
+        equipmentDirty = true
         skillsDirty = true
         UpdateGuildChoices()
         QueueCapture("captureOnLogin", true)
@@ -698,7 +723,10 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_GUILD_SELF_JOINED_GUILD, UpdateGuildChoices)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_GUILD_SELF_LEFT_GUILD, UpdateGuildChoices)
 
-    local function OnEquipmentChanged() QueueCapture("captureEquippedItems") end
+    local function OnEquipmentChanged()
+        equipmentDirty = true
+        QueueCapture("captureEquippedItems")
+    end
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_INVENTORY_FULL_UPDATE, OnEquipmentChanged)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, OnEquipmentChanged)
     local function OnActionBarsChanged() QueueCapture("captureActionBars") end
@@ -737,6 +765,7 @@ local function OnLoaded(_, addonName)
         EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnSkillsChanged)
     end
     if SKILLS_DATA_MANAGER then
+        SKILLS_DATA_MANAGER:RegisterCallback("FullSystemUpdated", OnSkillsChanged)
         SKILLS_DATA_MANAGER:RegisterCallback("CraftedAbilityUpdated", OnSkillsChanged)
     end
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_ATTRIBUTE_UPGRADE_UPDATED, function()

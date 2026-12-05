@@ -16,8 +16,8 @@ internal static class Program
                     AddonInstaller.VerifyPackage(args[1], Version.Parse(args[2]),
                         args.Length == 4 ? args[3] : AddonInstaller.Folder);
                     return 0;
-                case "--watch" when args.Length == 1:
-                    EsoWatcher.Run();
+                case "--watch" when args.Length == 1 || args is [_, "--update-addons"]:
+                    EsoWatcher.Run(updateAddonsOnStart: args.Length == 2);
                     return 0;
                 case "--resume-install" when args.Length is 4 or 5:
                     return RunInstaller(new UpdaterSettings(Path.GetFullPath(args[1]), bool.Parse(args[2]), bool.Parse(args[3]),
@@ -67,9 +67,9 @@ internal static class Program
             ?? throw new InvalidOperationException("The ESO AddOns folder was not found. Open ESO once or choose the folder in the installer.");
         UpdaterSettings.Log($"ESO AddOns folder: {path}");
         using var github = new GitHubReleases();
-        var release = await github.GetLatestAsync(CancellationToken.None);
         if (args[0] == "--check")
         {
+            var release = await github.GetLatestAsync(CancellationToken.None);
             var installed = AddonInstaller.GetInstalledVersion(path)?.ToString() ?? "not installed";
             var status = AddonInstaller.NeedsAddonUpdate(path, release) ? "Add-on updates or repairs are available."
                 : AddonInstaller.NeedsSettingsLibrary(path) ? "LibAddonMenu-2.0 needs to be installed."
@@ -78,6 +78,13 @@ internal static class Program
         }
         else
         {
+            var installer = new AddonInstaller(github);
+            var (release, recoveryMessage) = await installer.GetReleaseOrRestoreHudAsync(path, CancellationToken.None);
+            if (release is null)
+            {
+                UpdaterSettings.Log(recoveryMessage);
+                return 0;
+            }
             var replacement = await new SelfUpdater(github).StageUpdateAsync(release, CancellationToken.None);
             if (replacement is not null)
             {
@@ -85,7 +92,7 @@ internal static class Program
                 await next.WaitForExitAsync();
                 return next.ExitCode;
             }
-            var result = await new AddonInstaller(github).UpdateAsync(path, release, CancellationToken.None);
+            var result = await installer.UpdateAsync(path, release, CancellationToken.None);
             UpdaterSettings.Log(result.InstallMessage ?? result.CurrentMessage);
         }
         return 0;

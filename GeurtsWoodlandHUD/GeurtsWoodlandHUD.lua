@@ -220,8 +220,9 @@ local DEFAULTS = {
     playerBottom = 10, groupLeft = 21.65625, groupTop = 209.9375,
     playerSectionGap = 12, panelScales = {upkeep = 1.5126275548},
     indicatorPosition = {x = 1239.34375, y = 115},
-    buffsOffsetX = -6.1141304515, buffsOffsetY = -9.2638340175, attributesOffsetX = 0, attributesOffsetY = 66.6238099203,
-    quickslotsOffsetX = 0, quickslotsOffsetY = -120.9249660834, abilitiesOffsetX = 0, abilitiesOffsetY = 0,
+    playerSectionOrder = "quickslotsFirst",
+    buffsOffsetX = -6.1141304515, buffsOffsetY = -9.2638340175, attributesOffsetX = 0, attributesOffsetY = 0,
+    quickslotsOffsetX = 0, quickslotsOffsetY = 0, abilitiesOffsetX = 0, abilitiesOffsetY = 0,
     companionOffsetX = 0, companionOffsetY = 0,
 }
 
@@ -1556,7 +1557,7 @@ function matrix.SetCompassChromeHidden(hidden)
     end
 end
 
-function matrix.UpdateCompass()
+function matrix.UpdateCompass(refreshLayout)
     local compass = matrix.compass
     local native = ZO_Compass
     local active = ticking and settings.replaceDefaultCompass and activePalette == THEMES.matrix
@@ -1566,10 +1567,12 @@ function matrix.UpdateCompass()
     if active ~= compass.active then
         if active and not compass.panel then matrix.CreateCompass(native) end
         compass.active = active
-        compass.panel:SetHidden(not active)
+        if compass.panel then compass.panel:SetHidden(not active) end
         matrix.SetCompassChromeHidden(active)
         matrix.AnchorCompass()
         AnchorIndicators()
+    elseif active and refreshLayout then
+        matrix.AnchorCompass()
     end
     playerLayout:FadeModeCompass()
     if not active then return end
@@ -1599,14 +1602,20 @@ function matrix.UpdateCompass()
         local x = delta * pixelsPerDegree
         local inside = math.abs(delta) <= compass.halfSpan
         local cardinal = number % 90 == 0
-        local major = number % 15 == 0
-        tick.mark:SetHidden(not inside or math.abs(x) < 7)
-        if inside then
-            tick.mark:SetDimensions(cardinal and 2 or 1, major and 7 or 4)
+        local showMark = inside and math.abs(x) >= 7
+        if showMark then
+            local markWidth, markHeight = cardinal and 2 or 1, number % 15 == 0 and 7 or 4
+            if tick.markWidth ~= markWidth or tick.markHeight ~= markHeight then
+                tick.mark:SetDimensions(markWidth, markHeight)
+                tick.markWidth, tick.markHeight = markWidth, markHeight
+            end
             AnchorControl(tick.mark, TOP, compass.panel, x, 7)
         end
+        if showMark ~= tick.showMark then
+            tick.mark:SetHidden(not showMark)
+            tick.showMark = showMark
+        end
         local showLabel = inside and math.abs(x) >= headingClearance and (cardinal or number % 30 == 0)
-        tick.label:SetHidden(not showLabel)
         if showLabel then
             AnchorControl(tick.label, BOTTOM, compass.panel, x, -5)
             if tick.number ~= number then
@@ -1614,6 +1623,10 @@ function matrix.UpdateCompass()
                 tick.label:SetText(text)
                 tick.number = number
             end
+        end
+        if showLabel ~= tick.showLabel then
+            tick.label:SetHidden(not showLabel)
+            tick.showLabel = showLabel
         end
     end
 end
@@ -2069,8 +2082,8 @@ end
 
 local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     if not visible then
-        strip.control:SetHidden(true)
-        strip.height = 0
+        if strip.visible ~= false then strip.control:SetHidden(true) end
+        strip.visible, strip.height = false, 0
         return
     end
     local effects = strip.effects
@@ -2085,12 +2098,17 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     if isPlayerStrip then showTimers, showStacks = settings.showBuffTimers, settings.showBuffStacks end
     local shown = math.min(count, limit, #strip.slots)
     local step = strip.size + BUFF_GAP
-    strip.height = shown > 0 and math.ceil(shown / columns) * step - BUFF_GAP or 0
-    strip.control:SetHeight(math.max(1, strip.height))
-    strip.control:SetHidden(shown == 0)
+    local height = shown > 0 and math.ceil(shown / columns) * step - BUFF_GAP or 0
+    if strip.height ~= height then strip.control:SetHeight(math.max(1, height)) end
+    strip.height = height
+    local hasEffects = shown > 0
+    if strip.visible ~= hasEffects then strip.control:SetHidden(not hasEffects) end
+    strip.visible = hasEffects
     for index, slot in ipairs(strip.slots) do
         local effect = index <= shown and effects[index] or nil
-        slot.frame:SetHidden(not effect)
+        local shownSlot = effect ~= nil
+        if slot.shown ~= shownSlot then slot.frame:SetHidden(not shownSlot) end
+        slot.shown = shownSlot
         slot.frame.tooltip = effect and effect.name or nil
         slot.effect = effect
         if effect then
@@ -2100,14 +2118,18 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
             local firstX = alignment == "right" and freeWidth or (alignment == "center" and freeWidth / 2 or 0)
             AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % columns) * step, row * step)
             local overflow = isPlayerStrip and settings.showPlayerBuffOverflow and index == shown and count > shown
-            slot.icon:SetHidden(overflow)
+            if slot.overflow ~= overflow then slot.icon:SetHidden(overflow) end
+            slot.overflow = overflow
             local text, color, fontSize = "", COLORS.text, strip.size < 29 and 10 or 12
             local border = COLORS.border
             if overflow then
                 slot.effect = nil
                 slot.stacks:SetText("")
                 local names = {}
-                for extra = index, count do names[#names + 1] = effects[extra].name end
+                for extra = index, count do
+                    local item = effects[extra]
+                    names[#names + 1] = item.harmful and "Debuff: " .. item.name or item.name
+                end
                 text = "+" .. #names
                 slot.frame.tooltip = table.concat(names, "\n")
             else
@@ -2865,11 +2887,17 @@ local function RefreshQuickslotBindings()
             slot.key:SetText(binding)
         end
     end
-    quickslots.active.key:SetText(ReadQuickslotBinding("ACTION_BUTTON_9") or "")
+    local activeKey = ReadQuickslotBinding("ACTION_BUTTON_9") or ""
+    if quickslots.active.key:GetText() ~= activeKey then quickslots.active.key:SetText(activeKey) end
 end
 
-local function UpdateQuickslot(slot, index, selected)
-    local used = index and index > 0 and IsSlotUsed(index, QUICKSLOT_CATEGORY)
+local function UpdateQuickslot(slot, index, selected, source)
+    local used
+    if source then
+        used = source.quickslotIndex ~= nil
+    else
+        used = index and index > 0 and IsSlotUsed(index, QUICKSLOT_CATEGORY)
+    end
     local showKey = settings.showQuickslotHotkeys and slot.key:GetText() ~= ""
     slot.key:SetHidden(not showKey)
     if slot.keyBackground then slot.keyBackground:SetHidden(not showKey) end
@@ -2888,11 +2916,18 @@ local function UpdateQuickslot(slot, index, selected)
         return
     end
 
-    SetIconTexture(slot, GetSlotTexture(index, QUICKSLOT_CATEGORY))
     slot.quickslotIndex, slot.selected = index, selected
-    slot.itemCount = GetSlotItemCount(index, QUICKSLOT_CATEGORY)
-    slot.cooldownRemaining = ReadSlotCooldown(index, QUICKSLOT_CATEGORY)
-    slot.frame.tooltip = GetSlotName(index, QUICKSLOT_CATEGORY)
+    if source then
+        slot.slotTexture = source.slotTexture
+        slot.itemCount, slot.cooldownRemaining = source.itemCount, source.cooldownRemaining
+        slot.frame.tooltip = source.frame.tooltip
+    else
+        slot.slotTexture = GetSlotTexture(index, QUICKSLOT_CATEGORY)
+        slot.itemCount = GetSlotItemCount(index, QUICKSLOT_CATEGORY)
+        slot.cooldownRemaining = ReadSlotCooldown(index, QUICKSLOT_CATEGORY)
+        slot.frame.tooltip = GetSlotName(index, QUICKSLOT_CATEGORY)
+    end
+    SetIconTexture(slot, slot.slotTexture)
     local showCount = settings.showQuickslotCount and slot.itemCount and slot.itemCount > 0
     local showCooldown = settings.showQuickslotCooldowns and slot.cooldownRemaining > 0
     local status, color = "", COLORS.text
@@ -2907,9 +2942,10 @@ local function UpdateQuickslot(slot, index, selected)
 end
 
 local function UpdateQuickslots(refreshBindings)
-    if refreshBindings then
-        RefreshQuickslotBindings()
-        local wheel, active = settings.showQuickslotWheel, playerLayout:ShowActiveQuickslot()
+    if refreshBindings then RefreshQuickslotBindings() end
+    local wheel, active = settings.showQuickslotWheel, playerLayout:ShowActiveQuickslot()
+    if quickslots.wheelVisible ~= wheel or quickslots.activeVisible ~= active then
+        quickslots.wheelVisible, quickslots.activeVisible = wheel, active
         local activeX = wheel and quickslots.wheelWidth + QUICK_GAP or 0
         local width = active and activeX + quickslots.height or quickslots.wheelWidth
         SetLayoutWidth(quickslots.control, width)
@@ -2918,12 +2954,15 @@ local function UpdateQuickslots(refreshBindings)
         for _, slot in ipairs(quickslots.slots) do slot.cell:SetHidden(not wheel) end
     end
     local current = GetCurrentQuickslot()
-    if settings.showQuickslotWheel then
+    local selectedSlot
+    if wheel then
         for _, slot in ipairs(quickslots.slots) do
-            UpdateQuickslot(slot, slot.wheelSlot, slot.wheelSlot == current)
+            local selected = slot.wheelSlot == current
+            UpdateQuickslot(slot, slot.wheelSlot, selected)
+            if selected then selectedSlot = slot end
         end
     end
-    if playerLayout:ShowActiveQuickslot() then UpdateQuickslot(quickslots.active, current, true) end
+    if active then UpdateQuickslot(quickslots.active, current, true, selectedSlot) end
 end
 
 local function ReadPower(unit, power)
@@ -3174,10 +3213,10 @@ function groupActions.Activate(action)
     })
 end
 
-function groupActions.TravelTarget(tag, ownTag)
+function groupActions.TravelTarget(tag, ownTag, account)
     if not settings.showGroupTravel or not tag or tag == "" or not ownTag or ownTag == "" or tag == ownTag
         or not IsUnitOnline(tag) or not CanJumpToGroupMember(tag) then return end
-    local account = GetUnitDisplayName(tag)
+    account = account or GetUnitDisplayName(tag)
     if account and account ~= "" then return account end
     local name = GetUnitName(tag)
     if name and name ~= "" then return name end
@@ -3206,14 +3245,13 @@ function groupActions.Create(details)
     return action
 end
 
-function groupActions.Update(row, tag, mode, ownTag)
+function groupActions.Update(row, tag, mode, ownTag, character, account)
     local action = row.action
     if mode and mode ~= "Leave Group" then
-        action.character = GetRawUnitName(tag) or ""
-        action.account = GetUnitDisplayName(tag) or ""
+        action.character, action.account = character, account
         if action.character == "" and action.account == "" then mode = nil end
     end
-    local travelTarget = groupActions.TravelTarget(tag, ownTag)
+    local travelTarget = groupActions.TravelTarget(tag, ownTag, account)
     action.tag = tag
     if action.mode == mode and action.travelTarget == travelTarget then return end
     action.mode = mode
@@ -3899,7 +3937,7 @@ local function UpdateGroup(now, refreshBuffs)
         local row = groupRows[index]
         row.control:SetHidden(true)
         groupActions.Update(row)
-        row.unit, row.account = nil, nil
+        row.unit, row.account, row.character, row.nearby = nil, nil, nil, nil
         UpdateGroupHealthAlert(row, false, now, true)
     end
     groupLayout.size = size
@@ -3921,13 +3959,15 @@ local function UpdateGroup(now, refreshBuffs)
         end
         local member = members[index]
         local tag, unit = member.tag, member.unit
-        local changedMember = row.unit ~= unit or row.account ~= member.account
+        local character = GetRawUnitName(tag) or ""
+        local account = GetUnitDisplayName(tag) or ""
+        local changedMember = row.unit ~= unit or row.account ~= account or row.character ~= character
         if changedMember and row.unit then UpdateGroupHealthAlert(row, false, now, true) end
         row.control:SetHidden(false)
         groupLayout.SetRowMode(row, mode)
         local actionMode = removalMode
         if tag == ownTag then actionMode = settings.showGroupManagement and "Leave Group" or nil end
-        groupActions.Update(row, tag, actionMode, ownTag)
+        groupActions.Update(row, tag, actionMode, ownTag, character, account)
         if mode then
             local travelX = row.action.mode and 54 or 142
             AnchorControl(row.action.travelButton, TOPLEFT, row.details, travelX, 38)
@@ -3943,7 +3983,7 @@ local function UpdateGroup(now, refreshBuffs)
         local hasHealth = nearby and maximum > 0
         local lowHealth = (not mode or inCombat) and settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
             and (current > 0 or settings.alertDefeatedGroupMembers)
-        local name = member.name
+        local name = settings.groupNameFormat == "account" and account ~= "" and account or UnitName(unit)
         if not inCombat and settings.showGroupLeaderMark and member.leader then name = "◆ " .. name end
         local level = not inCombat and settings.showGroupLevels and GroupMemberLevelText(unit)
         SetGroupMemberName(row, name, member.role, level, mode)
@@ -3968,7 +4008,7 @@ local function UpdateGroup(now, refreshBuffs)
                 UpdateBuffs(row.buffs, unit, now, nearby and settings.showGroupBuffs)
             end
         end
-        row.unit, row.account, row.nearby = unit, member.account, nearby
+        row.unit, row.account, row.character, row.nearby = unit, account, character, nearby
         UpdateGroupHealthAlert(row, lowHealth, now)
     end
     groupLayout:PositionFrames()
@@ -4130,6 +4170,32 @@ function playerLayout:PositionModePanels()
     if self.interaction.active then self:PositionStandaloneInteraction() end
 end
 
+function playerLayout:PositionAttributes(y, gap, paddingX, paddingY)
+    if not settings.showAttributes then return y end
+    local x, top = self:SectionPosition("attributes", y)
+    local scale = resources.alertScale
+    local attributeScale = self.panels:Scale("attributes")
+    resources.control:SetScale(attributeScale)
+    AnchorControl(resources.control, TOP, playerWindow, x, top + paddingY * scale * attributeScale)
+    local height = (resources.alertHeight + 2 * paddingY) * scale
+    if self.interaction.active and settings.interactionPlacement == "attributes" then
+        local width = (controlLayout[resources.control].width + 2 * paddingX) * scale
+        height = self:PositionInteractionPanel(width, height, x, top, attributeScale)
+    else
+        height = height * attributeScale
+    end
+    return y + height + gap
+end
+
+function playerLayout:PositionQuickslots(y, gap)
+    if not self:QuickslotsVisible() then return y end
+    local x, top = self:SectionPosition("quickslots", y)
+    local _, height, paddingY, gutter = self:QuickslotMetrics()
+    local scale = self.panels:Scale("quickslots")
+    self:PlaceQuickslots(x, top, scale, paddingY, gutter)
+    return y + height * scale + gap
+end
+
 function playerLayout:PositionPanels()
     if self:IsMode() then
         self:PositionModePanels()
@@ -4156,27 +4222,12 @@ function playerLayout:PositionPanels()
         y = y + buffSectionHeight * buffScale + gap
     end
 
-    if settings.showAttributes then
-        local x, top = self:SectionPosition("attributes", y)
-        local attributeScale = self.panels:Scale("attributes")
-        resources.control:SetScale(attributeScale)
-        AnchorControl(resources.control, TOP, playerWindow, x, top + resourcePaddingY * scale * attributeScale)
-        local height = (resources.alertHeight + 2 * resourcePaddingY) * scale
-        if self.interaction.active and settings.interactionPlacement == "attributes" then
-            local width = (resourceWidth + 2 * resourcePaddingX) * scale
-            height = self:PositionInteractionPanel(width, height, x, top, attributeScale)
-        else
-            height = height * attributeScale
-        end
-        y = y + height + gap
-    end
-
-    if self:QuickslotsVisible() then
-        local x, top = self:SectionPosition("quickslots", y)
-        local _, height, paddingY, gutter = self:QuickslotMetrics()
-        local quickslotScale = self.panels:Scale("quickslots")
-        self:PlaceQuickslots(x, top, quickslotScale, paddingY, gutter)
-        y = y + height * quickslotScale + gap
+    if settings.playerSectionOrder == "attributesFirst" then
+        y = self:PositionAttributes(y, gap, resourcePaddingX, resourcePaddingY)
+        y = self:PositionQuickslots(y, gap)
+    else
+        y = self:PositionQuickslots(y, gap)
+        y = self:PositionAttributes(y, gap, resourcePaddingX, resourcePaddingY)
     end
 
     if self:AbilitiesVisible() then
@@ -4511,7 +4562,7 @@ local function ApplySettings()
     matrix.PositionIndicators()
     AnchorIndicators()
     playerLayout:PositionPerformanceMonitor()
-    matrix.UpdateCompass()
+    matrix.UpdateCompass(true)
     matrix.UpdateChatFrame()
     playerLayout:LayoutMinimapStack()
     questTracker:Refresh()
@@ -4755,7 +4806,8 @@ function playerLayout:BindPanelPositions()
     panels:Bind(cursorHotkey.control, cursor)
     panels:AddCorners(cursorHotkey.control)
 
-    local tracker = panels:PositionTarget(questTracker.panel, "questTrackerPosition", function() questTracker:Anchor() end)
+    local tracker = panels:PositionTarget(questTracker.panel, "questTrackerPosition",
+        function() questTracker:Anchor() end, function(position) questTracker:SetPosition(position) end)
     tracker.resetSize = function()
         settings.questTrackerDimensions = self.CopyDefault(DEFAULTS.questTrackerDimensions)
         questTracker:Refresh()
@@ -4874,7 +4926,7 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     })
     playerLayout:BindPanelPositions()
-    root:SetHandler("OnUpdate", matrix.UpdateCompass)
+    root:SetHandler("OnUpdate", function() matrix.UpdateCompass() end)
     skillMotion.CreateFloatLane()
     local fragment = ZO_HUDFadeSceneFragment:New(root)
     fragment:RegisterCallback("StateChange", function(_, newState)
@@ -5650,7 +5702,7 @@ local function RegisterSettings()
                     end
                     ResetLootLayout()
                     settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
-                    settings.interactionPosition, settings.cursorKeyPosition = nil, nil
+                    settings.interactionPosition, settings.cursorKeyPosition, settings.compassPosition = nil, nil, nil
                     questTracker:Anchor()
                     SetOption("enabled", DEFAULTS.enabled)
                 end,
@@ -5925,6 +5977,7 @@ local function RegisterSettings()
     layoutControls[#layoutControls + 1] = {
         type = "button", name = "Reset section positions", disabled = ModeLocksLayout,
         func = function()
+            settings.playerSectionOrder = DEFAULTS.playerSectionOrder
             for _, section in pairs(playerLayout.sections) do
                 settings[section.x], settings[section.y] = DEFAULTS[section.x], DEFAULTS[section.y]
             end
@@ -5964,6 +6017,19 @@ local function OnSlashCommand(arguments)
     end
 end
 
+function playerLayout.MigrateSectionOrder()
+    if settings.playerSectionOrder then return end
+    -- The old offsets swapped Quickslots and Resources using one character's panel heights.
+    local defaultAttributes = settings.attributesOffsetY == 0 or settings.attributesOffsetY == 66.6238099203
+    local defaultQuickslots = settings.quickslotsOffsetY == 0 or settings.quickslotsOffsetY == -120.9249660834
+    if defaultAttributes and defaultQuickslots then
+        settings.playerSectionOrder = DEFAULTS.playerSectionOrder
+        settings.attributesOffsetY, settings.quickslotsOffsetY = 0, 0
+    else
+        settings.playerSectionOrder = "attributesFirst"
+    end
+end
+
 local function OnLoaded(_, addonName)
     if addonName ~= ADDON then return end
     EVENT_MANAGER:UnregisterForEvent(ADDON, EVENT_ADD_ON_LOADED)
@@ -5972,12 +6038,14 @@ local function OnLoaded(_, addonName)
     local defaults = playerLayout.CopyDefault(DEFAULTS)
     defaults.interactionPlacement = nil -- Let existing profiles migrate their legacy toggle first.
     defaults.questTrackerView = nil
+    defaults.playerSectionOrder = nil
     local partyBuffSettings = {
         showGroupPermanentBuffs = "showPermanentBuffs", showGroupBuffTimers = "showBuffTimers",
         showGroupBuffStacks = "showBuffStacks", groupBuffTooltips = "buffTooltips",
     }
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    playerLayout.MigrateSectionOrder()
     questTracker.MigrateView(settings)
     for key, previousKey in pairs(partyBuffSettings) do
         if settings[key] == nil then settings[key] = settings[previousKey] end

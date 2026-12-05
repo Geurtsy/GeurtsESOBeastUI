@@ -1,22 +1,41 @@
 local trace = GeurtsESOBeastLog.For("Minimap", "QuestOffers")
 GeurtsESOBeastQuestOffers = {}
 local questOffers = GeurtsESOBeastQuestOffers
-local cachedMap, cachedRows
+local cachedMap, cachedRows, cachedRepeatTypes
 
 local function IsMapCoordinate(value)
     return type(value) == "number" and value >= 0 and value <= 1
 end
 
-local function IsRepeatable(library, questId)
+local function ReadRepeatType(library, questId)
     local repeatType = GetQuestRepeatableType and GetQuestRepeatableType(questId)
-    if (repeatType == nil or repeatType < 0) and library.get_quest_repeat then
+    if (type(repeatType) ~= "number" or repeatType < 0) and library.get_quest_repeat then
         repeatType = library:get_quest_repeat(questId)
     end
-    return type(repeatType) == "number" and repeatType >= 0 and repeatType ~= QUEST_REPEAT_NOT_REPEATABLE
+    return type(repeatType) == "number" and repeatType or -1
+end
+
+local function ReadOfferDetails(library, hidden, id)
+    local completed, started = library.completed_quests, library.started_quests
+    -- Quest Map tracks active aliases that a single native ID can miss.
+    if (hidden and hidden[id]) or (started and started[id]) or HasQuest(id) then return false end
+
+    local repeatType = cachedRepeatTypes[id]
+    if repeatType == nil then
+        repeatType = ReadRepeatType(library, id)
+        if repeatType >= 0 then cachedRepeatTypes[id] = repeatType end
+    end
+    -- A previous completion does not block an unrestricted repeat.
+    if repeatType ~= QUEST_REPEAT_REPEATABLE and ((completed and completed[id]) or HasCompletedQuest(id)) then
+        return false
+    end
+    local name = GetQuestName(id)
+    if not name or name == "" then return false end
+    return {name = name, repeatable = repeatType >= 0 and repeatType ~= QUEST_REPEAT_NOT_REPEATABLE}
 end
 
 function questOffers.Invalidate()
-    cachedMap, cachedRows = nil, nil
+    cachedMap, cachedRows, cachedRepeatTypes = nil, nil, nil
 end
 
 function questOffers.Read(mapId)
@@ -33,33 +52,36 @@ function questOffers.Read(mapId)
         local success, rows = pcall(library.get_quest_list, library, texture)
         trace.Sample("read-offers-result", "success", success and type(rows) == "table")
         if not success or type(rows) ~= "table" then return {} end
-        cachedMap, cachedRows = mapId, rows
+        cachedMap, cachedRows, cachedRepeatTypes = mapId, rows, {}
     end
 
     local questMapSettings = QuestMap and QuestMap.settings
     local hidden = questMapSettings and questMapSettings.hiddenQuests
-    -- Quest Map also tracks completion and active aliases that a single native ID can miss.
-    local completed, started = library.completed_quests, library.started_quests
-    local available, positions = {}, {}
+    local available, positions, detailsById = {}, {}, {}
     for _, row in ipairs(cachedRows) do
         local id = row[index.quest_id]
-        if type(id) == "number" and id > 0 and not (hidden and hidden[id])
-            and not (completed and completed[id]) and not (started and started[id])
-            and not HasQuest(id) and not HasCompletedQuest(id) then
-            local name = GetQuestName(id)
+        local details
+        if type(id) == "number" and id > 0 then
+            details = detailsById[id]
+            if details == nil then
+                details = ReadOfferDetails(library, hidden, id)
+                detailsById[id] = details
+            end
+        end
+        if details then
             local x, y = row[index.local_x], row[index.local_y]
             local globalX, globalY = row[index.global_x], row[index.global_y]
             if IsMapCoordinate(globalX) and IsMapCoordinate(globalY) and LibGPS3 and LibGPS3.GlobalToLocal then
                 local mapX, mapY = LibGPS3:GlobalToLocal(globalX, globalY)
                 if mapX ~= nil and mapY ~= nil then x, y = mapX, mapY end
             end
-            if name and name ~= "" and IsMapCoordinate(x) and IsMapCoordinate(y) then
+            if IsMapCoordinate(x) and IsMapCoordinate(y) then
                 local key = string.format("%d:%.5f:%.5f", id, x, y)
                 if not positions[key] then
                     positions[key] = true
                     available[#available + 1] = {
-                        id = id, name = name, x = x, y = y, category = "questAvailable", exact = true,
-                        repeatable = IsRepeatable(library, id),
+                        id = id, name = details.name, x = x, y = y, category = "questAvailable", exact = true,
+                        repeatable = details.repeatable,
                     }
                 end
             end
