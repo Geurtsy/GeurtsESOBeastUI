@@ -1540,6 +1540,7 @@ end
 local function AddBuffDetails(tooltip, slot, now)
     local effect = slot.effect
     if not effect then return end
+    if effect.debuff then AddTooltipLine(tooltip, "Debuff") end
     local description
     if effect.recallCooldown then
         description = "Time until the wayshrine recall cost returns to normal."
@@ -1699,7 +1700,7 @@ local function BuffOrder(left, right)
     return left.ends < right.ends
 end
 
-local function AddBuff(effects, count, name, started, ending, stacks, icon, priority, now)
+local function AddBuff(effects, count, name, started, ending, stacks, icon, priority, now, debuff)
     if not name or name == "" or not icon or icon == "" or not ending then return count end
     local permanent = ending == 0 or ending == started
     if permanent and not settings.showPermanentBuffs then return count end
@@ -1708,7 +1709,8 @@ local function AddBuff(effects, count, name, started, ending, stacks, icon, prio
     count = count + 1
     local effect = effects[count] or {}
     effect.name, effect.ends, effect.stacks = name, permanent and math.huge or ending, stacks
-    effect.icon, effect.index, effect.priority = icon, count, priority
+    effect.icon, effect.index, effect.priority = icon, count, debuff and 0 or priority
+    effect.debuff = debuff
     effect.duration = not permanent and started and ending - started or nil
     effect.abilityId, effect.artificialId, effect.castByPlayer, effect.recallCooldown = nil, nil, nil, nil
     effects[count] = effect
@@ -1717,22 +1719,25 @@ end
 
 local function ReadBuffs(effects, unit, now, includeUtility)
     local count, hasESOPlus, recallIndex = 0, false, nil
-    local mundus = {}
+    local mundus
     if includeUtility then
+        mundus = {}
         for _, index in ipairs({GetUnitActiveMundusStoneBuffIndices(unit)}) do mundus[index] = true end
     end
     for index = 1, GetNumBuffs(unit) do
         local name, started, ending, _, stacks, icon, _, effectType, _, _, abilityId, _, castByPlayer = GetUnitBuffInfo(unit, index)
+        local debuff = includeUtility and effectType == BUFF_EFFECT_TYPE_DEBUFF
+        local mundusBuff = mundus and mundus[index]
         local esoPlus = includeUtility and abilityId == ESO_PLUS_BUFF
-        if (effectType == BUFF_EFFECT_TYPE_BUFF or mundus[index] or esoPlus) and not (esoPlus and hasESOPlus) then
+        if (effectType == BUFF_EFFECT_TYPE_BUFF or debuff or mundusBuff or esoPlus) and not (esoPlus and hasESOPlus) then
             local priority = 3
-            if mundus[index] or esoPlus then
+            if mundusBuff or esoPlus then
                 priority = 1
             elseif includeUtility and started and ending and ending - started >= LONG_BUFF_SECONDS then
                 priority = 2
             end
             local previousCount = count
-            count = AddBuff(effects, count, name, started, ending, stacks, icon, priority, now)
+            count = AddBuff(effects, count, name, started, ending, stacks, icon, priority, now, debuff)
             if count > previousCount then
                 effects[count].abilityId, effects[count].castByPlayer = abilityId, castByPlayer
                 if esoPlus then hasESOPlus = true end
@@ -1747,10 +1752,11 @@ local function ReadBuffs(effects, unit, now, includeUtility)
         local effectId = GetNextActiveArtificialEffectId()
         while effectId do
             local name, icon, effectType, _, started, ending = GetArtificialEffectInfo(effectId)
+            local debuff = effectType == BUFF_EFFECT_TYPE_DEBUFF
             local esoPlus = name == plusName or icon == ESO_PLUS_ICON
-            if effectType == BUFF_EFFECT_TYPE_BUFF and not (esoPlus and hasESOPlus) then
+            if (effectType == BUFF_EFFECT_TYPE_BUFF or debuff) and not (esoPlus and hasESOPlus) then
                 local previousCount = count
-                count = AddBuff(effects, count, name, started, ending, 0, icon, esoPlus and 1 or 2, now)
+                count = AddBuff(effects, count, name, started, ending, 0, icon, esoPlus and 1 or 2, now, debuff)
                 if count > previousCount then effects[count].artificialId = effectId end
                 if esoPlus and count > previousCount then hasESOPlus = true end
             end
@@ -1827,6 +1833,12 @@ local function UpdateBuffs(strip, unit, now, visible, includeUtility)
 
     for index = 1, shown do
         local slot, effect = strip.slots[index], effects[index]
+        local border = effect.debuff and COLORS.red or COLORS.border
+        local backdrop = themedBackdrops[slot.backdrop]
+        if backdrop.edge ~= border then
+            backdrop.edge = border
+            slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
+        end
         local overflow = includeUtility and index == shown and count > shown or false
         if slot.overflow ~= overflow then
             slot.icon:SetHidden(overflow)
@@ -1836,7 +1848,10 @@ local function UpdateBuffs(strip, unit, now, visible, includeUtility)
         local text, stackText
         if overflow then
             local names = {}
-            for extra = index, count do names[#names + 1] = effects[extra].name end
+            for extra = index, count do
+                local extraEffect = effects[extra]
+                names[#names + 1] = extraEffect.debuff and "Debuff: " .. extraEffect.name or extraEffect.name
+            end
             text, stackText = "+" .. #names, ""
             slot.frame.tooltip, slot.effect = table.concat(names, "\n"), nil
         else
@@ -4394,9 +4409,9 @@ local function RegisterSettings()
         } },
         { name = "Player Buffs", controls = {
             Checkbox("Character name", "showPlayerName"),
-            Checkbox("Player buffs", "showBuffs"),
+            Checkbox("Player buffs and debuffs", "showBuffs"),
             { type = "header", name = "Buff readouts" },
-            Checkbox("Permanent buffs", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
+            Checkbox("Permanent effects", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
             Checkbox("Buff countdowns", "showBuffTimers"), Checkbox("Buff stack counts", "showBuffStacks"),
             Checkbox("Buff hover tooltips", "buffTooltips"), Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
         } },
