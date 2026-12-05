@@ -1125,7 +1125,7 @@ local function ResizeResource(resource, width)
     SetCapsuleWidth(meter.track, width * trackBounds.layout.widthRatio)
 end
 
-local function ResizeAttributeLayout(view, progress)
+local function ResizeAttributeLayout(view, progress, skillWidth, skillHeight)
     local healthWidth = HealthSectionWidth()
     local layoutWidth = ResourceLayoutWidth(healthWidth)
     local health, stamina = view.primary[2], view.primary[3]
@@ -1134,15 +1134,22 @@ local function ResizeAttributeLayout(view, progress)
         ResizeResource(view.shield, healthWidth)
         SetLayoutX(view.mount.control, RESOURCE_SIDE_WIDTH + healthWidth + 2 * RESOURCE_GAP)
     end
-    local staminaX = RESOURCE_SIDE_WIDTH + healthWidth + 2 * RESOURCE_GAP
+    local paddingX, paddingY = playerLayout:AttributePadding()
+    local staminaX, staminaY = RESOURCE_SIDE_WIDTH + healthWidth + 2 * RESOURCE_GAP, 0
     local xpX, xpY = 0, 42
     if progress then
         local mix = playerLayout.mode.Mix
-        layoutWidth = mix(2 * RESOURCE_SIDE_WIDTH + RESOURCE_GAP, layoutWidth, progress)
-        staminaX = mix(0, staminaX, progress)
-        xpX, xpY = mix(RESOURCE_SIDE_WIDTH + RESOURCE_GAP, 0, progress), 42 * progress
+        local explorationWidth = skillWidth - 2 * paddingX
+        local contentX = (explorationWidth - 2 * RESOURCE_SIDE_WIDTH - RESOURCE_GAP) / 2
+        local contentY = (skillHeight - 2 * paddingY - view.xp.control:GetHeight()) / 2
+        layoutWidth = mix(explorationWidth, layoutWidth, progress)
+        staminaX, staminaY = mix(contentX, staminaX, progress), mix(contentY, staminaY, progress)
+        xpX, xpY = mix(contentX + RESOURCE_SIDE_WIDTH + RESOURCE_GAP, xpX, progress), mix(contentY, xpY, progress)
     end
-    if controlLayout[stamina.control].x ~= staminaX then SetLayoutX(stamina.control, staminaX) end
+    local staminaBounds = controlLayout[stamina.control]
+    if staminaBounds.x ~= staminaX or staminaBounds.y ~= staminaY then
+        AnchorControl(stamina.control, TOPLEFT, view.card, staminaX, staminaY)
+    end
     local xpBounds = controlLayout[view.xp.control]
     if xpBounds.x ~= xpX or xpBounds.y ~= xpY then
         AnchorControl(view.xp.control, TOPLEFT, view.card, xpX, xpY)
@@ -1151,7 +1158,6 @@ local function ResizeAttributeLayout(view, progress)
         SetLayoutWidth(view.control, layoutWidth)
         SetLayoutWidth(view.card, layoutWidth)
     end
-    local paddingX, paddingY = playerLayout:AttributePadding()
     local backgroundWidth = layoutWidth + 2 * paddingX
     local backgroundBounds = controlLayout[view.background]
     if backgroundBounds.width ~= backgroundWidth then SetLayoutWidth(view.background, backgroundWidth) end
@@ -3955,9 +3961,10 @@ function playerLayout:PositionModePanels()
     local progress, mix = self.mode.progress, self.mode.Mix
     local gap = settings.playerSectionGap / playerWindow:GetScale()
     local gapX = gap / self.widthRatio
-    local attributesWidth = ResizeAttributeLayout(resources, progress)
+    local skillWidth, skillHeight, activeY, skillPadding = self:SkillPanelMetrics()
     local paddingX, paddingY = self:AttributePadding()
-    local meterHeight = mix(43, resources.alertHeight, progress)
+    local attributesWidth = ResizeAttributeLayout(resources, progress, skillWidth, skillHeight)
+    local meterHeight = mix(skillHeight - 2 * paddingY, resources.alertHeight, progress)
     resources.card:SetHeight(meterHeight)
     resources.control:SetHeight(meterHeight)
     resources.background:SetHeight(meterHeight + 2 * paddingY)
@@ -3967,51 +3974,46 @@ function playerLayout:PositionModePanels()
         resource.control:SetHidden(restoredAlpha == 0)
     end
 
-    local skillWidth, skillHeight, activeY, skillPadding = self:SkillPanelMetrics()
-    local attributeScale = self.panels:Scale("attributes")
     local skillScale = self.panels:Scale("abilities")
-    local explorationSkillWidth = skillWidth * skillScale
-    local explorationAttributeWidth = (2 * RESOURCE_SIDE_WIDTH + RESOURCE_GAP + 2 * paddingX) * attributeScale
-    local explorationWidth = explorationSkillWidth + explorationAttributeWidth + gapX
+    local attributeScale = self.panels:Scale("attributes")
     local viewportWidth = (root:GetWidth() - 24) / (self.widthRatio * playerWindow:GetScale())
-    local sideBySideScale = math.min(1, viewportWidth / explorationWidth)
+    local explorationWidth = 2 * skillWidth * skillScale + gapX
+    local fit = math.min(1, viewportWidth / explorationWidth)
+    local explorationScale = skillScale * fit
+    local explorationOffset = (skillWidth * skillScale + gapX) * fit / 2
     local battleAttributeScale = math.min(attributeScale * 1.24, viewportWidth / (ResourceLayoutWidth(HealthSectionWidth()) + 2 * paddingX))
     local battleSkillScale = math.min(skillScale * 1.22, viewportWidth / skillWidth)
-    local abilityScale = mix(skillScale * sideBySideScale, battleSkillScale, progress)
-    local meterScale = mix(attributeScale * sideBySideScale, battleAttributeScale, progress)
-    local abilityX = mix(-(explorationAttributeWidth + gapX) * sideBySideScale / 2, 0, progress)
-    local meterX = mix((explorationSkillWidth + gapX) * sideBySideScale / 2, 0, progress)
+    local abilityScale = mix(explorationScale, battleSkillScale, progress)
+    local meterScale = mix(explorationScale, battleAttributeScale, progress)
+    local abilityX = -explorationOffset * (1 - progress)
+    local meterX = explorationOffset * (1 - progress)
     local abilityHeight = skillHeight * abilityScale
     local attributeHeight = (meterHeight + 2 * paddingY) * meterScale
-    local inset = 8 / playerWindow:GetScale()
-    local meterBottom = mix(math.max(0, abilityHeight - attributeHeight - inset), abilityHeight + gap, progress)
+    local meterBottom = (abilityHeight + gap) * progress
     local dockHeight = math.max(abilityHeight, meterBottom + attributeHeight)
 
     local quickWidth, quickHeight, quickPadding, gutter = self:QuickslotMetrics()
-    local quickScale, buffScale = self.panels:Scale("quickslots"), self.panels:Scale("buffs")
-    local nameHeight = settings.showPlayerName and PLAYER_NAME_HEIGHT or 0
-    local buffHeight = nameHeight + playerBuffs.height
+    local quickScale = math.min(self.panels:Scale("quickslots"), viewportWidth / quickWidth)
     local buffWidth = controlLayout[playerBuffs.control].width
-    local accessoryScale = math.min(1, viewportWidth / (buffWidth * buffScale + quickWidth * quickScale + gapX))
-    quickScale, buffScale = quickScale * accessoryScale, buffScale * accessoryScale
-    local accessoryTop = math.max(quickHeight * quickScale, buffHeight * buffScale)
-    local windowHeight = dockHeight + gap + accessoryTop + 7
+    local buffScale = math.min(self.panels:Scale("buffs"), viewportWidth / buffWidth)
+    local nameHeight = settings.showPlayerName and PLAYER_NAME_HEIGHT or 0
+    local buffHeight = (nameHeight + playerBuffs.height) * buffScale
+    local quickTop = dockHeight + gap + quickHeight * quickScale
+    local accessoriesHeight = buffHeight > 0 and gap + buffHeight or 0
+    local windowHeight = quickTop + accessoriesHeight + 7
     local bottom = windowHeight - 7
-    playerWindow:SetWidth(math.min(viewportWidth, math.max(attributesWidth + 2 * paddingX, explorationWidth)) * self.widthRatio)
+    local dockWidth = math.max(explorationWidth * fit, (attributesWidth + 2 * paddingX) * meterScale, skillWidth * abilityScale)
+    playerWindow:SetWidth(math.max(dockWidth, quickWidth * quickScale, buffWidth * buffScale) * self.widthRatio)
     playerWindow:SetHeight(windowHeight)
     self:PlaceSkillPanel(abilityX, bottom - abilityHeight, abilityScale, activeY, skillPadding)
     resources.control:SetScale(meterScale)
     AnchorControl(resources.control, TOP, playerWindow, meterX, bottom - meterBottom - attributeHeight + paddingY * meterScale)
 
-    local accessoryBottom = bottom - dockHeight - gap
-    local buffX = -(quickWidth * quickScale + gapX * accessoryScale) / 2
-    local quickX = (buffWidth * buffScale + gapX * accessoryScale) / 2
-    local buffTop = accessoryBottom - buffHeight * buffScale
-    self:PlaceQuickslots(quickX, accessoryBottom - quickHeight * quickScale, quickScale, quickPadding, gutter)
+    self:PlaceQuickslots(0, bottom - quickTop, quickScale, quickPadding, gutter)
     playerName:SetScale(buffScale)
     playerBuffs.control:SetScale(buffScale)
-    AnchorControl(playerName, TOP, playerWindow, buffX, buffTop)
-    AnchorControl(playerBuffs.control, TOP, playerWindow, buffX, buffTop + nameHeight * buffScale)
+    AnchorControl(playerName, TOP, playerWindow, 0, 0)
+    AnchorControl(playerBuffs.control, TOP, playerWindow, 0, nameHeight * buffScale)
     if self.interaction.active then self:PositionStandaloneInteraction() end
 end
 
@@ -4126,7 +4128,7 @@ local function UpdatePlayer(now, refreshDetails)
     local hasBackup = level >= GetWeaponSwapUnlockedLevel()
     local activeBar = GetActiveHotbarCategory()
     local weaponBar = skillMotion.IsWeaponBar(activeBar)
-    local showBackup = skillsVisible and settings.bothSkills and hasBackup and weaponBar
+    local showBackup = not mode and skillsVisible and settings.bothSkills and hasBackup and weaponBar
     playerLayout.showBackupSkillRow = showBackup
     local shownBar = skillsVisible and activeBar
     local shownBackup = showBackup and (activeBar == HOTBAR_CATEGORY_PRIMARY and HOTBAR_CATEGORY_BACKUP or HOTBAR_CATEGORY_PRIMARY)
