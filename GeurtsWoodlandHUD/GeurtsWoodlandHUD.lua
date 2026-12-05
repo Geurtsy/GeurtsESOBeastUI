@@ -184,8 +184,11 @@ local DEFAULTS = {
     repairWarningPercent = 20, upkeepGearFormat = "theme",
     lowBagSpaceWarning = 0, lowBankSpaceWarning = 0, upkeepCapacityFormat = "used", showUpkeepDividers = true,
     showQuestTracker = true, hideStockQuestTracker = true, unlockQuestTracker = true,
-    questTrackerScale = 100, questTrackerTrackedOnly = true, showQuestLocation = true,
-    showQuestHoverDetails = true, showQuestAbandonButton = true,
+    questTrackerScale = 100, questTrackerView = "focused", questTrackerSort = "journal", questTrackerPageLimit = 0,
+    showQuestLocation = true, showQuestObjectives = true, showQuestHoverDetails = true, hideEmptyQuestTracker = false,
+    showQuestObjectiveProgress = true, questObjectiveLines = 2,
+    showQuestTrackButton = true, showQuestPinsButton = true, showQuestDetailsButton = true,
+    showQuestAbandonButton = true, showQuestTravelButton = true, showQuestMarkerFilterButton = true, showQuestViewButton = true,
     questTrackerPosition = {x = 2601.1875, y = 912.572265625},
     questTrackerDimensions = {width = 391.7812001483, height = 745.734375},
     hideUnfinishedQuests = false, questMarkerOverrides = {},
@@ -5223,13 +5226,16 @@ local function RegisterSettings()
         } },
         { name = "Quest Tracker", controls = {
             Checkbox("Quest tracker", "showQuestTracker", "Show the journal and quest actions on the HUD."),
-            Checkbox("Show tracked quest only", "questTrackerTrackedOnly",
-                "Keep the focused or tracked quest on screen. Turn off to see the full journal."),
+            SettingsChoice("Quests to show", "questTrackerView",
+                {"Focused quest", "Tracked quests", "Ready to turn in", "All quests"}, {"focused", "tracked", "ending", "all"},
+                "Focused quest uses the first tracked quest when no quest has focus. This setting only changes the HUD list."),
+            Checkbox("Hide the tracker when this view is empty", "hideEmptyQuestTracker"),
+            { type = "header", name = "Quest rows" },
+            Checkbox("Show quest objectives", "showQuestObjectives"),
             Checkbox("Show quest locations", "showQuestLocation",
-                "Show a location line alongside each quest objective."),
+                "Show the area or point of interest for each quest."),
             Checkbox("Quest details on hover", "showQuestHoverDetails"),
-            Checkbox("Show abandon buttons", "showQuestAbandonButton",
-                "Hide the Abandon action to keep it out of the tracker. The quest journal still offers it."),
+            Checkbox("Show Travel to Quest buttons", "showQuestTravelButton"),
             Slider("Quest tracker size (%)", "questTrackerScale", 75, 175,
                 "Resize the quest tracker and its text independently of the rest of the HUD.", 5),
             {
@@ -5424,6 +5430,26 @@ local function RegisterSettings()
             Checkbox("Show Drink button", "showDrinkShortcut", nil, nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
             Checkbox("Show Repair button", "showRepairShortcut", nil, nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
         } },
+        { name = "Quest Tracker", controls = {
+            { type = "header", name = "List and objectives" },
+            SettingsChoice("Quest list order", "questTrackerSort",
+                {"Journal order", "Name A–Z", "Turn-ins first"}, {"journal", "name", "ending"},
+                "The focused quest stays on top in every order."),
+            Slider("Maximum quests per page", "questTrackerPageLimit", 0, 15,
+                "Zero uses the panel height to choose how many quests fit."),
+            Slider("Objective text lines", "questObjectiveLines", 1, 4,
+                "Reserve this many lines for each objective.", nil, nil, function() return not settings.showQuestObjectives end),
+            Checkbox("Append objective progress counts", "showQuestObjectiveProgress",
+                "Add counts such as 2/5 to objectives with multiple targets.", nil, function() return not settings.showQuestObjectives end),
+            { type = "header", name = "Quest row buttons" },
+            Checkbox("Show Track and Untrack buttons", "showQuestTrackButton"),
+            Checkbox("Show per-quest marker buttons", "showQuestPinsButton"),
+            Checkbox("Show journal Details buttons", "showQuestDetailsButton"),
+            Checkbox("Show Abandon buttons", "showQuestAbandonButton"),
+            { type = "header", name = "Tracker footer" },
+            Checkbox("Show unfinished quest marker toggle", "showQuestMarkerFilterButton"),
+            Checkbox("Show quest view toggle", "showQuestViewButton"),
+        } },
         { name = "Quest marker colours", controls = {
             ColorPicker("Tracked quest marker colour", "trackedQuestMarkerColor",
                 "Changes tracked quest colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
@@ -5536,7 +5562,9 @@ local function OnLoaded(_, addonName)
     playerLayout.trace.Event("initialize", GetAPIVersion())
     local defaults = playerLayout.CopyDefault(DEFAULTS)
     defaults.interactionPlacement = nil -- Let existing profiles migrate their legacy toggle first.
+    defaults.questTrackerView = nil
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    questTracker.MigrateView(settings)
     if not settings.interactionPlacement then
         if settings.showInteractionPanel == false then
             settings.interactionPlacement = "off"

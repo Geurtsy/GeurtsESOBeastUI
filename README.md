@@ -36,6 +36,8 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 **Upkeep Panel** lets you choose which food, gear, backpack and bank readouts appear. Countdowns, common warning thresholds and shortcut visibility are on the main page. Open **Advanced > Upkeep panel** for readout formats, the low-bank warning and individual shortcut buttons.
 
+**Quest Tracker** can show the focused quest, tracked quests, quests ready to turn in or the full journal. Use its main page for empty-view behavior, locations, objectives and travel buttons. Open **Advanced > Quest Tracker** for sorting, page limits, objective detail and individual buttons.
+
 ### Loot Log history
 
 Use the filter on the Loot Log to switch between reward categories or show the current character. In **Loot Log** settings you can also set retention and decide which new rewards to record. **Advanced > Loot Log** holds sort order, scrolling, icons, and tooltip details.

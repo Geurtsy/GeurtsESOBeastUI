@@ -5,12 +5,22 @@ local NAME = "GeurtsWoodlandHUDQuestTracker"
 local ABANDON_DIALOG = NAME .. "Abandon"
 local DEFAULT_WIDTH, MIN_WIDTH, INSET = 340, 280, 20
 local CORNER_RADIUS, CORNER_INSET = 12, 9
-local ROW_HEIGHT, DEFAULT_PAGE_SIZE, ROW_BUTTON_GAP = 122, 3, 8
-local ROW_DETAILS_HEIGHT = 61
-local ROW_TRAVEL_TOP = ROW_DETAILS_HEIGHT + 27
+local DEFAULT_PAGE_SIZE, ROW_BUTTON_GAP, ROW_BUTTON_HEIGHT = 3, 8, 21
+local TITLE_HEIGHT, LOCATION_HEIGHT, OBJECTIVE_LINE_HEIGHT = 19, 14, 14
 local FOOTER_BUTTON_HEIGHT, FOOTER_GAP, NAV_HEIGHT = 23, 4, 22
-local FOOTER_HEIGHT = 2 * FOOTER_BUTTON_HEIGHT + FOOTER_GAP
-local NAV_SPACE = NAV_HEIGHT + FOOTER_GAP
+local ROW_ACTIONS = {
+    {control = "track", setting = "showQuestTrackButton"},
+    {control = "pins", setting = "showQuestPinsButton"},
+    {control = "detailsButton", setting = "showQuestDetailsButton"},
+    {control = "abandon", setting = "showQuestAbandonButton"},
+}
+local EMPTY_MESSAGE = {
+    focused = "No quest is tracked.",
+    tracked = "No quests are tracked.",
+    ending = "No quests are ready to turn in.",
+    all = "No quests in the journal.",
+}
+local VIEW_BUTTON_LABEL = { focused = "Show Focused Quest", tracked = "Show Tracked Quests", ending = "Show Turn-Ins" }
 local EMPTY_HEIGHT = 21
 local RESIZE_UPDATE = NAME .. "Resize"
 local HIDE, SHOW = -1, 1
@@ -57,7 +67,8 @@ local function ReadJournal()
                     or IsJournalQuestStepEnding(index, QUEST_MAIN_STEP_INDEX)
                 quests[#quests + 1] = {
                     id = id, index = index, name = name, step = step, override = override,
-                    ending = ending, tracked = tracked, focused = GetTrackedIsAssisted(TRACK_TYPE_QUEST, index),
+                    ending = not not ending, tracked = not not tracked,
+                    focused = not not GetTrackedIsAssisted(TRACK_TYPE_QUEST, index),
                 }
             end
         end
@@ -70,7 +81,7 @@ local function ReadJournal()
     return quests
 end
 
-local function ReadObjective(quest)
+local function ReadObjective(quest, showProgress)
     if quest.ending then
         local goal, _, _, _, _, journalStep = GetJournalQuestEnding(quest.index)
         if journalStep and journalStep ~= "" then return journalStep end
@@ -81,7 +92,7 @@ local function ReadObjective(quest)
         local text, current, maximum, failed, finished, _, visible =
             GetJournalQuestConditionInfo(quest.index, QUEST_MAIN_STEP_INDEX, condition, true)
         if text and text ~= "" and visible and not failed and not finished then
-            if maximum and maximum > 1 then return string.format("%s (%d/%d)", text, current, maximum) end
+            if showProgress and maximum and maximum > 1 then return string.format("%s (%d/%d)", text, current, maximum) end
             return text
         end
     end
@@ -394,7 +405,7 @@ local function QuestTooltipAnchor(panel)
     return alignBottom and BOTTOMLEFT or TOPLEFT, 10, alignBottom and BOTTOMRIGHT or TOPRIGHT
 end
 
-local function ShowJournalTooltip(tooltip, index, ending)
+local function ShowJournalTooltip(tooltip, index, ending, showProgress)
     local name, background, step, _, override, _, _, _, _, questType = GetJournalQuestInfo(index)
     local location = ReadLocation(index)
     local questTypeName = GetString("SI_QUESTTYPE", questType)
@@ -408,7 +419,7 @@ local function ShowJournalTooltip(tooltip, index, ending)
     end
 
     if step == "" then step = nil end
-    local action = ReadObjective({index = index, ending = ending, step = step, override = override})
+    local action = ReadObjective({index = index, ending = ending, step = step, override = override}, showProgress)
     if step or action ~= "" then
         tooltip:AddVerticalPadding(6)
         tooltip:AddLine("Objective", "ZoFontWinH5")
@@ -443,7 +454,7 @@ function tracker:ShowQuestTooltip(row)
     elseif InformationTooltip then
         tooltip = InformationTooltip
         InitializeTooltip(tooltip, self.panel, point, offsetX, 0, relativePoint)
-        ShowJournalTooltip(tooltip, index, row.quest.ending)
+        ShowJournalTooltip(tooltip, index, row.quest.ending, self.settings.showQuestObjectiveProgress)
     else
         return
     end
@@ -491,50 +502,118 @@ local function HookJournalLocation()
     end)
 end
 
-local function RowButtonWidth(width, showAbandon)
-    local buttons = showAbandon and 4 or 3
-    return (width - (buttons - 1) * ROW_BUTTON_GAP) / buttons
+function tracker.MigrateView(settings)
+    if not EMPTY_MESSAGE[settings.questTrackerView] then
+        settings.questTrackerView = settings.questTrackerTrackedOnly == false and "all" or "focused"
+    end
+    settings.questTrackerTrackedOnly = nil
 end
 
-function tracker:ResizeRowWidth(row, width)
-    for _, control in ipairs({row.control, row.details, row.title, row.location, row.objective, row.travel, row.divider}) do
-        control:SetWidth(width)
+local function ReadVisibleQuests(quests, view, sortOrder)
+    if view == "focused" then
+        -- ReadJournal puts the focused quest first and falls back to the first tracked quest.
+        local quest = quests[1]
+        return quest and (quest.focused or quest.tracked) and {quest} or {}
     end
-    local buttonWidth = RowButtonWidth(width, self.settings.showQuestAbandonButton)
-    row.abandon:SetHidden(not self.settings.showQuestAbandonButton)
-    for index, button in ipairs({row.track, row.pins, row.detailsButton, row.abandon}) do
-        button:SetWidth(buttonWidth)
-        self.style.Anchor(button, TOPLEFT, row.control, (index - 1) * (buttonWidth + ROW_BUTTON_GAP), ROW_DETAILS_HEIGHT + 1)
+    local visible = {}
+    for _, quest in ipairs(quests) do
+        if view == "all" or view == "ending" and quest.ending or view == "tracked" and (quest.focused or quest.tracked) then
+            visible[#visible + 1] = quest
+        end
     end
+    if sortOrder == "name" or sortOrder == "ending" then
+        table.sort(visible, function(left, right)
+            if left.focused ~= right.focused then return left.focused end
+            if sortOrder == "ending" and left.ending ~= right.ending then return left.ending end
+            if sortOrder == "name" then
+                local leftName, rightName = zo_strlower(left.name), zo_strlower(right.name)
+                if leftName ~= rightName then return leftName < rightName end
+            end
+            return left.index < right.index
+        end)
+    end
+    return visible
+end
+
+local function ReadLayout(settings)
+    local layout = { actionCount = 0 }
+    for _, action in ipairs(ROW_ACTIONS) do
+        if settings[action.setting] then layout.actionCount = layout.actionCount + 1 end
+    end
+    layout.objectiveLines = settings.showQuestObjectives and settings.questObjectiveLines or 0
+    layout.detailsHeight = TITLE_HEIGHT + (settings.showQuestLocation and LOCATION_HEIGHT or 0)
+        + layout.objectiveLines * OBJECTIVE_LINE_HEIGHT
+    layout.buttonTop = layout.detailsHeight + 1
+    local bodyHeight = layout.detailsHeight + (layout.actionCount > 0 and ROW_BUTTON_HEIGHT + 1 or 0)
+    layout.travelTop = bodyHeight + 5
+    if settings.showQuestTravelButton then bodyHeight = layout.travelTop + ROW_BUTTON_HEIGHT end
+    layout.rowHeight = bodyHeight + 13
+    return layout
+end
+
+local function FooterHeight(markerToggle, viewToggle, hasPages)
+    local controls = (markerToggle and 1 or 0) + (viewToggle and 1 or 0) + (hasPages and 1 or 0)
+    return (markerToggle and FOOTER_BUTTON_HEIGHT or 0) + (viewToggle and FOOTER_BUTTON_HEIGHT or 0)
+        + (hasPages and NAV_HEIGHT or 0) + math.max(0, controls - 1) * FOOTER_GAP
+end
+
+function tracker:LayoutRow(row, index, layout, location)
+    local style, settings = self.style, self.settings
+    local width = self.layoutWidth - 2 * INSET
+    row.control:SetDimensions(width, layout.rowHeight)
+    style.Anchor(row.control, TOPLEFT, self.panel, INSET, INSET + (index - 1) * layout.rowHeight)
+    row.details:SetDimensions(width, layout.detailsHeight)
+    for _, label in ipairs({row.title, row.location, row.objective, row.travel, row.divider}) do
+        label:SetWidth(width)
+    end
+    row.objective:SetHidden(layout.objectiveLines == 0)
+    if layout.objectiveLines > 0 then
+        row.objective:SetMaxLineCount(layout.objectiveLines)
+        row.objective:SetHeight(layout.objectiveLines * OBJECTIVE_LINE_HEIGHT)
+        style.Anchor(row.objective, TOPLEFT, row.details, 0, location == "" and TITLE_HEIGHT or TITLE_HEIGHT + LOCATION_HEIGHT)
+    end
+
+    local buttonIndex = 0
+    local buttonWidth = (width - math.max(0, layout.actionCount - 1) * ROW_BUTTON_GAP) / math.max(1, layout.actionCount)
+    for _, action in ipairs(ROW_ACTIONS) do
+        local button = row[action.control]
+        local shown = settings[action.setting]
+        button:SetHidden(not shown)
+        if shown then
+            button:SetWidth(buttonWidth)
+            style.Anchor(button, TOPLEFT, row.control, buttonIndex * (buttonWidth + ROW_BUTTON_GAP), layout.buttonTop)
+            buttonIndex = buttonIndex + 1
+        end
+    end
+    row.travel:SetHidden(not settings.showQuestTravelButton)
+    style.Anchor(row.travel, TOPLEFT, row.control, 0, layout.travelTop)
+    style.Anchor(row.divider, TOPLEFT, row.control, 0, layout.rowHeight - 6)
 end
 
 function tracker:ResizeWidth(width)
-    local showAbandon = self.settings.showQuestAbandonButton
-    if width == self.layoutWidth and self.layoutShowAbandon == showAbandon then return end
-    self.layoutWidth, self.layoutShowAbandon = width, showAbandon
+    if width == self.layoutWidth then return end
+    self.layoutWidth = width
     self.panel:SetWidth(width)
     local contentWidth = width - 2 * INSET
-    self.noTrackedQuest:SetWidth(contentWidth)
+    self.emptyLabel:SetWidth(contentWidth)
     self.footer:SetWidth(contentWidth)
     self.navigation:SetWidth(contentWidth)
-    self.trackedOnlyButton:SetWidth(contentWidth)
+    self.viewButton:SetWidth(contentWidth)
     self.pageLabel:SetWidth(contentWidth - 96)
     self.style.Anchor(self.next, TOPLEFT, self.navigation, contentWidth - 48, 0)
-    for _, row in ipairs(self.rows) do self:ResizeRowWidth(row, contentWidth) end
 end
 
-function tracker:CreateRow(index)
+function tracker:CreateRow()
     local style = self.style
     local colors = style.colors
     local width = self.layoutWidth - 2 * INSET
-    local row = {control = style.Control(self.panel, CT_CONTROL, width, ROW_HEIGHT, INSET, INSET + (index - 1) * ROW_HEIGHT)}
-    local details = style.Control(row.control, CT_CONTROL, width, ROW_DETAILS_HEIGHT, 0, 0)
+    local row = {control = style.Control(self.panel, CT_CONTROL, width, 1, 0, 0)}
+    local details = style.Control(row.control, CT_CONTROL, width, TITLE_HEIGHT, 0, 0)
     row.details = details
-    row.title = style.Label(details, width, 19, 0, 0, 14, colors.text, nil, true, true)
-    row.location = style.Label(details, width, 14, 0, 19, 11, colors.muted, nil, false, true)
+    row.title = style.Label(details, width, TITLE_HEIGHT, 0, 0, 14, colors.text, nil, true, true)
+    row.location = style.Label(details, width, LOCATION_HEIGHT, 0, TITLE_HEIGHT, 11, colors.muted, nil, false, true)
     row.location:SetMaxLineCount(1)
-    row.objective = style.Label(details, width, 28, 0, 33, 12, colors.muted, nil, false, true)
-    row.objective:SetMaxLineCount(2)
+    row.objective = style.Label(details, width, OBJECTIVE_LINE_HEIGHT, 0, TITLE_HEIGHT, 12, colors.muted, nil, false, true)
     row.objective:SetVerticalAlignment(TEXT_ALIGN_TOP)
     details:SetMouseEnabled(true)
     details:SetHandler("OnMouseEnter", function()
@@ -546,24 +625,21 @@ function tracker:CreateRow(index)
     details:SetHandler("OnMouseExit", function()
         if self.tooltipRow == row then self:HideQuestTooltip() end
     end)
-    local buttonWidth = RowButtonWidth(width, self.settings.showQuestAbandonButton)
-    local buttonTop = ROW_DETAILS_HEIGHT + 1
-    row.track, row.trackLabel = style.Button(row.control, buttonWidth, 21, 0, buttonTop,
+    row.track, row.trackLabel = style.Button(row.control, width, ROW_BUTTON_HEIGHT, 0, 0,
         function() if row.quest then self:ToggleTrack(row.quest) end end, {rounded = true, stretch = true})
-    row.pins, row.pinsLabel = style.Button(row.control, buttonWidth, 21, buttonWidth + ROW_BUTTON_GAP, buttonTop,
+    row.pins, row.pinsLabel = style.Button(row.control, width, ROW_BUTTON_HEIGHT, 0, 0,
         function() if row.quest then self:ToggleQuestPins(row.quest) end end, {rounded = true, stretch = true})
     local detailsLabel
-    row.detailsButton, detailsLabel = style.Button(row.control, buttonWidth, 21, 2 * (buttonWidth + ROW_BUTTON_GAP), buttonTop,
+    row.detailsButton, detailsLabel = style.Button(row.control, width, ROW_BUTTON_HEIGHT, 0, 0,
         function() if row.quest then self:OpenQuestJournal(row.quest) end end, {rounded = true, stretch = true})
     detailsLabel:SetText("Details")
     local abandonLabel
-    row.abandon, abandonLabel = style.Button(row.control, buttonWidth, 21, 3 * (buttonWidth + ROW_BUTTON_GAP), buttonTop,
+    row.abandon, abandonLabel = style.Button(row.control, width, ROW_BUTTON_HEIGHT, 0, 0,
         function() if row.quest then self:ConfirmAbandon(row.quest) end end,
         {rounded = true, stretch = true, border = colors.red})
     abandonLabel:SetText("Abandon")
-    row.abandon:SetHidden(not self.settings.showQuestAbandonButton)
     local travelLabel
-    row.travel, travelLabel = style.Button(row.control, width, 21, 0, ROW_TRAVEL_TOP,
+    row.travel, travelLabel = style.Button(row.control, width, ROW_BUTTON_HEIGHT, 0, 0,
         function() if row.quest then self:TravelToQuest(row.quest) end end, {rounded = true, stretch = true})
     travelLabel:SetText("Travel to Quest")
     BindTooltip(row.track, "Focus this quest or clear its native tracking. ESO focuses one quest at a time.")
@@ -571,97 +647,108 @@ function tracker:CreateRow(index)
     BindTooltip(row.detailsButton, "Open this quest in the journal.")
     BindTooltip(row.abandon, "Open a confirmation before abandoning this quest.")
     BindTooltip(row.travel, "Find the closest unlocked wayshrine to this quest's current objective. Activate a nearby wayshrine to travel for free.")
-    row.divider = style.Backdrop(row.control, width, 1, 0, ROW_HEIGHT - 6, colors.border, colors.border)
+    row.divider = style.Backdrop(row.control, width, 1, 0, 0, colors.border, colors.border)
     return row
 end
 
 function tracker:Render(quests, visible, global)
-    local panel, style = self.panel, self.style
-    if self.resizeDrag and not visible then self:FinishResize(false) end
-    local trackedOnly = self.settings.questTrackerTrackedOnly
-    if trackedOnly then
-        -- The journal is sorted with the focused quest first, followed by tracked quests.
-        local quest = quests[1]
-        if quest and (quest.focused or quest.tracked) then
-            quests = {quest}
-        else
-            quests = {}
-        end
-    end
+    local panel, style, settings = self.panel, self.style, self.settings
+    local view = settings.questTrackerView
+    quests = ReadVisibleQuests(quests, view, settings.questTrackerSort)
     local questCount = #quests
-    local showEmpty = trackedOnly and questCount == 0
-    local minimumContentHeight = questCount > 0 and ROW_HEIGHT or (showEmpty and EMPTY_HEIGHT or 0)
-    local baseHeight = 2 * INSET + FOOTER_HEIGHT
-    self.minimumHeight = baseHeight + minimumContentHeight + (questCount > 1 and NAV_SPACE or 0)
-    local scale = self.settings.questTrackerScale / 100
+    local showEmpty = questCount == 0
+    visible = visible and not (showEmpty and settings.hideEmptyQuestTracker)
+    if self.resizeDrag and not visible then self:FinishResize(false) end
+
+    local layout = ReadLayout(settings)
+    local markerToggle, viewToggle = settings.showQuestMarkerFilterButton, settings.showQuestViewButton
+    local simpleFooter = FooterHeight(markerToggle, viewToggle, false)
+    local pagedFooter = FooterHeight(markerToggle, viewToggle, true)
+    local minimumContentHeight = showEmpty and EMPTY_HEIGHT or layout.rowHeight
+    self.minimumHeight = 2 * INSET + minimumContentHeight + (questCount > 1 and pagedFooter or simpleFooter)
+    local scale = settings.questTrackerScale / 100
     panel:SetScale(scale)
-    local dimensions = self.resizeDrag or self.settings.questTrackerDimensions
+    local dimensions = self.resizeDrag or settings.questTrackerDimensions
     local width = math.max(MIN_WIDTH, math.min(dimensions and dimensions.width or DEFAULT_WIDTH, self.parent:GetWidth() / scale))
     self:ResizeWidth(width)
 
-    local height, pageSize = nil, DEFAULT_PAGE_SIZE
-    if dimensions then
-        height = math.max(self.minimumHeight, math.min(dimensions.height, self.parent:GetHeight() / scale))
-        local availableHeight = height - baseHeight
-        if questCount * ROW_HEIGHT <= availableHeight then
-            pageSize = math.max(1, questCount)
-        else
-            pageSize = math.max(1, math.floor((availableHeight - NAV_SPACE) / ROW_HEIGHT))
-        end
+    local maximumHeight = self.parent:GetHeight() / scale
+    local height = dimensions and math.max(self.minimumHeight, math.min(dimensions.height, maximumHeight))
+    local availableHeight = (height or maximumHeight) - 2 * INSET
+    local pageLimit = settings.questTrackerPageLimit
+    if pageLimit == 0 then pageLimit = dimensions and math.max(1, questCount) or DEFAULT_PAGE_SIZE end
+    local pageSize = math.max(1, math.min(pageLimit, math.floor((availableHeight - simpleFooter) / layout.rowHeight)))
+    if pageSize < questCount then
+        pageSize = math.max(1, math.min(pageLimit, math.floor((availableHeight - pagedFooter) / layout.rowHeight)))
     end
+
     local pages = math.max(1, math.ceil(questCount / pageSize))
-    if self.pageSize and self.pageSize ~= pageSize then
+    if self.layoutView ~= view or self.layoutSort ~= settings.questTrackerSort then
+        self.page = 1
+    elseif self.pageSize and self.pageSize ~= pageSize then
         self.page = math.floor((self.page - 1) * self.pageSize / pageSize) + 1
     end
-    self.pageSize = pageSize
-    self.page = math.min(self.page, pages)
+    self.layoutView, self.layoutSort = view, settings.questTrackerSort
+    self.page, self.pageSize = math.min(self.page, pages), pageSize
     local first = (self.page - 1) * pageSize
     local count = math.min(pageSize, questCount - first)
-    for index = #self.rows + 1, count do self.rows[index] = self:CreateRow(index) end
+
+    for index = #self.rows + 1, count do self.rows[index] = self:CreateRow() end
     for index, row in ipairs(self.rows) do
         local quest = index <= count and quests[first + index] or nil
         row.quest = quest
         row.control:SetHidden(not quest)
         if quest then
+            local location = settings.showQuestLocation and ReadLocation(quest.index) or ""
+            self:LayoutRow(row, index, layout, location)
             style.Color(row.title, quest.focused and style.colors.gold or style.colors.text)
             row.title:SetText(quest.name)
-            local location = self.settings.showQuestLocation and ReadLocation(quest.index) or ""
             row.location:SetText(location)
             row.location:SetHidden(location == "")
-            style.Anchor(row.objective, TOPLEFT, row.details, 0, location == "" and 19 or 33)
-            row.objective:SetText(ReadObjective(quest))
-            row.trackLabel:SetText(quest.tracked and "Untrack" or "Track")
-            local keepOnCompass = KeepOnCompass(quest)
-            row.pinsLabel:SetText(keepOnCompass and "Shown" or (self:ShouldHide(quest, global) and "Show" or "Hide"))
-            row.pins:SetEnabled(not keepOnCompass)
-            row.track:SetEnabled(quest.tracked or CanTrack(TRACK_TYPE_QUEST, quest.index))
-            row.abandon:SetEnabled(CanAbandonJournalQuest(quest.index))
+            if settings.showQuestObjectives then row.objective:SetText(ReadObjective(quest, settings.showQuestObjectiveProgress)) end
+            if settings.showQuestTrackButton then
+                row.trackLabel:SetText(quest.tracked and "Untrack" or "Track")
+                row.track:SetEnabled(quest.tracked or CanTrack(TRACK_TYPE_QUEST, quest.index))
+            end
+            if settings.showQuestPinsButton then
+                local keepOnCompass = KeepOnCompass(quest)
+                row.pinsLabel:SetText(keepOnCompass and "Shown" or (self:ShouldHide(quest, global) and "Show" or "Hide"))
+                row.pins:SetEnabled(not keepOnCompass)
+            end
+            if settings.showQuestAbandonButton then row.abandon:SetEnabled(CanAbandonJournalQuest(quest.index)) end
         end
     end
-    self.noTrackedQuest:SetHidden(not showEmpty)
-    local footerHeight = FOOTER_HEIGHT + (pages > 1 and NAV_SPACE or 0)
-    local footerY = height and height - INSET - footerHeight or INSET + (showEmpty and EMPTY_HEIGHT or count * ROW_HEIGHT)
+
+    self.emptyLabel:SetHidden(not showEmpty)
+    if showEmpty then self.emptyLabel:SetText(EMPTY_MESSAGE[view]) end
+    local footerHeight = pages > 1 and pagedFooter or simpleFooter
+    local footerY = height and height - INSET - footerHeight
+        or INSET + (showEmpty and EMPTY_HEIGHT or count * layout.rowHeight)
+    self.footer:SetHidden(not markerToggle)
     style.Anchor(self.footer, TOPLEFT, panel, INSET, footerY)
     self.footerLabel:SetText(global and "Show Unfinished Quests" or "Hide Unfinished Quests")
-    local navigationY = footerY + FOOTER_BUTTON_HEIGHT + FOOTER_GAP
-    style.Anchor(self.navigation, TOPLEFT, panel, INSET, navigationY)
+    if markerToggle then footerY = footerY + FOOTER_BUTTON_HEIGHT + FOOTER_GAP end
+    style.Anchor(self.navigation, TOPLEFT, panel, INSET, footerY)
     self.navigation:SetHidden(pages == 1)
     self.previous:SetEnabled(self.page > 1)
     self.next:SetEnabled(self.page < pages)
     self.pageLabel:SetText(string.format("%d / %d", self.page, pages))
-    local trackedOnlyY = navigationY + (pages > 1 and NAV_HEIGHT + FOOTER_GAP or 0)
-    style.Anchor(self.trackedOnlyButton, TOPLEFT, panel, INSET, trackedOnlyY)
-    self.trackedOnlyLabel:SetText(trackedOnly and "Show All Quests" or "Show Tracked Quest Only")
-    self.layoutHeight = height or trackedOnlyY + FOOTER_BUTTON_HEIGHT + INSET
+    if pages > 1 then footerY = footerY + NAV_HEIGHT + FOOTER_GAP end
+    style.Anchor(self.viewButton, TOPLEFT, panel, INSET, footerY)
+    self.viewButton:SetHidden(not viewToggle)
+    if view ~= "all" then self.previousQuestView = view end
+    self.viewLabel:SetText(view == "all" and VIEW_BUTTON_LABEL[self.previousQuestView or "focused"] or "Show All Quests")
+    self.layoutHeight = height or 2 * INSET + footerHeight + (showEmpty and EMPTY_HEIGHT or count * layout.rowHeight)
     panel:SetHeight(self.layoutHeight)
+
     self.renderVisible = visible
     visible = visible and self.modeFade ~= 0
-    panel:SetAlpha(self.settings.opacity / 100 * (self.modeFade or 1))
+    panel:SetAlpha(settings.opacity / 100 * (self.modeFade or 1))
     for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible or GeurtsWoodlandPanelLayout:IsLocked()) end
     panel:SetHidden(not visible)
     local tooltipRow = self.tooltipRow
     if tooltipRow then
-        if self.settings.showQuestHoverDetails and visible and tooltipRow.quest and self.questTooltip:GetOwner() == panel then
+        if settings.showQuestHoverDetails and visible and tooltipRow.quest and self.questTooltip:GetOwner() == panel then
             self:ShowQuestTooltip(tooltipRow)
         else
             self:HideQuestTooltip()
@@ -824,8 +911,7 @@ function tracker:Initialize(parent, settings, style)
 
     self.rows = {}
     local width = DEFAULT_WIDTH - 2 * INSET
-    self.noTrackedQuest = style.Label(panel, width, EMPTY_HEIGHT, INSET, INSET, 12, style.colors.muted, nil, false, true)
-    self.noTrackedQuest:SetText("No quest is tracked.")
+    self.emptyLabel = style.Label(panel, width, EMPTY_HEIGHT, INSET, INSET, 12, style.colors.muted, nil, false, true)
     self.footer, self.footerLabel = style.Button(panel, width, FOOTER_BUTTON_HEIGHT, INSET, INSET, function()
         settings.hideUnfinishedQuests = not settings.hideUnfinishedQuests
         self:Refresh()
@@ -844,8 +930,8 @@ function tracker:Initialize(parent, settings, style)
     previousLabel:SetText("Prev")
     nextLabel:SetText("Next")
     self.pageLabel = style.Label(self.navigation, width - 96, 20, 48, 0, 11, style.colors.muted, TEXT_ALIGN_CENTER, false, true)
-    self.trackedOnlyButton, self.trackedOnlyLabel = style.Button(panel, width, FOOTER_BUTTON_HEIGHT, INSET, 0, function()
-        settings.questTrackerTrackedOnly = not settings.questTrackerTrackedOnly
+    self.viewButton, self.viewLabel = style.Button(panel, width, FOOTER_BUTTON_HEIGHT, INSET, 0, function()
+        settings.questTrackerView = settings.questTrackerView == "all" and (self.previousQuestView or "focused") or "all"
         self:Refresh()
     end, {rounded = true, stretch = true})
     self.resizeGrips = {
