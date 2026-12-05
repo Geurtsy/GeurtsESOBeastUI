@@ -31,6 +31,7 @@ local questPinSize = 27
 local questArrowSize = 12
 local waypointPinSize = 29
 local playerPinSize = 28
+local poiGlyphSize = 21
 local edgeScaleOptions = {1, 0.75, 0.55}
 local colors = {
     panel = {0.025, 0.052, 0.039, 0.97}, border = {0.17, 0.40, 0.28, 1},
@@ -99,7 +100,7 @@ local function ResizePin(pin, scale)
     if pin.renderedScale == scale then return end
     pin.renderedScale = scale
     pin:SetDimensions(pin.baseWidth * scale, pin.baseHeight * scale)
-    if pin.glyph then pin.glyph:SetDimensions(15 * scale, 15 * scale) end
+    if pin.glyph then pin.glyph:SetDimensions(poiGlyphSize * scale, poiGlyphSize * scale) end
 end
 
 local function MapPin(width, height, color, level, path)
@@ -1170,8 +1171,9 @@ local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale)
 end
 
 local function MakePOIMarker()
-    local marker = MapPin(19, 25, colors.muted, 4, poiFrame)
-    marker.glyph = Texture(marker, 15 * pinScale, 15 * pinScale, colors.text, 5)
+    -- Keep location pins above the route dots and below the navigation markers.
+    local marker = MapPin(25, 29, colors.text, 8, poiFrame)
+    marker.glyph = Texture(marker, poiGlyphSize * pinScale, poiGlyphSize * pinScale, {1, 1, 1, 1}, 9)
     marker.glyph:SetAnchor(CENTER, marker, CENTER, 0, 0)
     BindTooltip(marker, function(control)
         local poi = control.poi
