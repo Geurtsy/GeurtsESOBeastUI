@@ -36,6 +36,8 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 **Upkeep Panel** lets you choose which food, gear, backpack and bank readouts appear. Countdowns, common warning thresholds and shortcut visibility are on the main page. Open **Advanced > Upkeep panel** for readout formats, the low-bank warning and individual shortcut buttons.
 
+**Ability Bars** gives you combat visibility, expiry warnings, tile animation and weapon-bar alert choices. Open **Advanced > Ability Bars** for counter precision, icon sizes, and the position, timing and contents of floating expiry alerts.
+
 **Player Buffs** gives you separate switches for beneficial effects, debuffs, permanent effects and the recall cooldown. **Advanced > Player Buffs** holds utility categories, row and countdown options, and tooltip details. Party buff counters and tooltips have independent controls under **Advanced > Party & Companion**.
 
 **Party & Companion** controls which members appear, their order and names, travel and group-management shortcuts, and the companion's away and shield readouts. Use **Advanced > Party & Companion** for columns, party labels, companion placement, and alert details.

@@ -29,11 +29,11 @@ local SKILL_DURATION_BAR_INSET = 2
 local skillMotion = {
     previewUpdate = ADDON .. "SkillDurationPreview",
     previewButton = ADDON .. "SkillDurationPreviewButton",
-    activeScale = 0.8, peakScale = 1.5, shrinkSeconds = 0.16, previewSeconds = 5, states = {},
+    shrinkSeconds = 0.16, previewSeconds = 5, states = {},
     weaponFadeSeconds = 0.24, weaponFades = {},
     floats = {
         cards = {}, pending = {}, sources = {}, updateName = ADDON .. "SkillExpiryFloats",
-        lifetime = 2.5, width = 294, height = 50, visibleLimit = 6,
+        width = 294, height = 50,
     },
 }
 local RESOURCE_SIDE_WIDTH = 128
@@ -137,6 +137,7 @@ local DEFAULTS = {
     enabled = true, geurtsyMode = false, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360,
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
+    skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
     showGroupBuffs = true, showGroupClasses = true, showGroupRoles = true, hideDefaultGroup = true,
     groupMemberVisibility = "all", showOwnGroupCard = true, groupMemberSort = "eso", groupNameFormat = "character",
@@ -181,8 +182,12 @@ local DEFAULTS = {
     showBackBarHotkeys = true,
     skillDurationBarWidth = 5,
     skillExpiryPulseSeconds = 0.5,
-    showSkillExpiryAlerts = false,
-    skillExpiryAlertSize = 200,
+    showSkillExpiryAlerts = false, skillExpiryAlertScope = "both",
+    skillExpiryAlertSize = 200, skillExpiryAlertSeconds = 2.5, skillExpiryAlertLimit = 6,
+    skillExpiryAlertPosition = "hud", showSkillAlertHotkey = true, showSkillAlertElapsed = true,
+    animateSkillTiles = true, skillActiveIconScale = 80, skillExpiryIconScale = 150,
+    skillDurationWarningSeconds = 0, skillTimerTenths = false, showGlobalSkillCooldown = false,
+    keepTimedBackBarBright = true,
     skillDurationBarColor = {r = 0.0431372561, g = 1, b = 0},
     showSkillCooldowns = false, backBarOpacity = 58,
     showQuickslotHotkeys = true, showQuickslotCount = true, showQuickslotCooldowns = true,
@@ -298,6 +303,10 @@ end
 
 function playerLayout:IsMode()
     return not not (settings and settings.enabled and settings.geurtsyMode)
+end
+
+function playerLayout:AbilitiesVisible()
+    return self:IsMode() or settings.showSkills and self:ShowsForCombat(settings.skillCombatVisibility)
 end
 
 function playerLayout:BuffsVisible()
@@ -2159,19 +2168,46 @@ local function CreateSkillDurationBar(frame, size)
     fill:SetDrawLayer(DL_OVERLAY)
     fill:SetDrawLevel(2)
     fill:SetMouseEnabled(false)
-    return { track = track, fill = fill, height = height - 2 }
+    return { track = track, fill = fill, height = height - 2, fillHeight = height - 2, visible = false }
 end
 
 local function SetSkillDurationBar(bar, ratio)
-    bar.track:SetHidden(ratio <= 0)
-    if ratio > 0 then bar.fill:SetHeight(math.max(1, bar.height * ratio)) end
+    local visible = ratio > 0
+    if bar.visible ~= visible then
+        bar.track:SetHidden(not visible)
+        bar.visible = visible
+    end
+    if visible then
+        local height = math.max(1, bar.height * ratio)
+        if bar.fillHeight ~= height then
+            bar.fill:SetHeight(height)
+            bar.fillHeight = height
+        end
+    end
 end
 
-local function UpdateSkillTimers(slot, durationText, cooldownText, ratio)
+local function UpdateSkillTimers(slot, durationText, cooldownText, ratio, warning)
     local reservedWidth = ratio > 0 and settings.skillDurationBarWidth - 1 or 0
     SetSkillCounter(slot.duration, durationText, reservedWidth)
     if slot.cooldown then SetSkillCounter(slot.cooldown, cooldownText, reservedWidth) end
     SetSkillDurationBar(slot.durationBar, ratio)
+    local counterColor = warning and COLORS.cooldownText or COLORS.durationText
+    if themedControls[slot.duration.label] ~= counterColor then SetThemedColor(slot.duration.label, counterColor) end
+    local bar = slot.durationBar
+    local color = settings.skillDurationBarColor
+    if warning then
+        if not bar.warning then bar.fill:SetColor(unpack(COLORS.cooldownText)) end
+    elseif bar.warning then
+        bar.fill:SetColor(color.r, color.g, color.b, 1)
+    end
+    bar.warning = warning
+end
+
+function skillMotion.CounterText(remaining, suffix)
+    if settings.skillTimerTenths and remaining < 3000 then
+        return string.format("%.1f", math.ceil(remaining / 100) / 10) .. suffix
+    end
+    return tostring(math.ceil(remaining / 1000)) .. suffix
 end
 
 local function ApplySkillDurationBarAppearance(bar)
@@ -2188,6 +2224,7 @@ local function ApplySkillDurationBarAppearance(bar)
     end
     local color = settings.skillDurationBarColor
     bar.fill:SetColor(color.r, color.g, color.b, 1)
+    bar.warning = false
 end
 
 local function CreateSkillTile(row, x, size, border)
@@ -2224,9 +2261,9 @@ local function CreateSkillRow(parent, size)
     return { control = row, slots = slots, width = width, height = height, iconSize = size }
 end
 
-local function ReadSlotCooldown(index, category)
+local function ReadSlotCooldown(index, category, includeGlobal)
     local remaining, _, isGlobal = GetSlotCooldownInfo(index, category)
-    return remaining > 100 and not isGlobal and remaining or 0
+    return remaining > 100 and (includeGlobal or not isGlobal) and remaining or 0
 end
 
 local function SetSkillPressed(slot, pressed)
@@ -2256,7 +2293,7 @@ local function ClearSkillPresses()
 end
 
 local function OnSkillPressed(actionSlot, hotbarCategory)
-    if not ticking or not (settings.showSkills or playerLayout:IsMode()) then return end
+    if not ticking or not playerLayout:AbilitiesVisible() then return end
     local activeCategory = GetActiveHotbarCategory()
     if hotbarCategory and hotbarCategory ~= activeCategory then return end
     for _, slot in ipairs(skillBars.active.slots) do
@@ -2274,20 +2311,20 @@ local function OnSkillPressed(actionSlot, hotbarCategory)
 end
 
 function skillMotion.ScaleAt(state, now)
-    if not state or not state.started then return 1, false end
+    if not settings.animateSkillTiles or not state or not state.started then return 1, false end
     local elapsed = math.max(0, now - state.started)
     if state.active then
         local progress = math.min(1, elapsed / skillMotion.shrinkSeconds)
-        return state.from + (skillMotion.activeScale - state.from) * alertResize.Ease(progress), progress < 1
+        return state.from + (settings.skillActiveIconScale / 100 - state.from) * alertResize.Ease(progress), progress < 1
     end
     local progress = elapsed / settings.skillExpiryPulseSeconds
-    local ramp = 0.3
+    local ramp, peak = 0.3, settings.skillExpiryIconScale / 100
     if progress < ramp then
-        return state.from + (skillMotion.peakScale - state.from) * alertResize.Ease(progress / ramp), true
+        return state.from + (peak - state.from) * alertResize.Ease(progress / ramp), true
     elseif progress < 1 - ramp then
-        return skillMotion.peakScale, true
+        return peak, true
     elseif progress < 1 then
-        return 1 + (skillMotion.peakScale - 1) * alertResize.Ease((1 - progress) / ramp), true
+        return 1 + (peak - 1) * alertResize.Ease((1 - progress) / ramp), true
     end
     return 1, false
 end
@@ -2423,12 +2460,21 @@ function skillMotion.AdvanceWeaponFades(now)
     end
 end
 
+function skillMotion.PositionFloatLane()
+    local lane = skillMotion.floats.lane
+    lane:ClearAnchors()
+    if settings.skillExpiryAlertPosition == "top" then
+        lane:SetAnchor(TOP, root, TOP, 0, 56)
+    else
+        lane:SetAnchor(BOTTOM, playerWindow, TOP, 0, -12)
+    end
+end
+
 function skillMotion.CreateFloatLane()
     local floats = skillMotion.floats
     floats.lane = Control(root, CT_CONTROL, floats.width, 1, 0, 0)
-    floats.lane:ClearAnchors()
-    floats.lane:SetAnchor(BOTTOM, playerWindow, TOP, 0, -12)
     floats.lane:SetMouseEnabled(false)
+    skillMotion.PositionFloatLane()
 end
 
 function skillMotion.CreateFloat()
@@ -2463,12 +2509,25 @@ function skillMotion.StopFloats()
 end
 
 function skillMotion.AdvanceFloats()
+    if not playerLayout:ShowsForCombat(settings.skillExpiryCombatVisibility) then
+        skillMotion.StopFloats()
+        return
+    end
     local floats = skillMotion.floats
     local now = GetFrameTimeSeconds()
+    local showOnTop = settings.skillExpiryAlertPosition == "top"
+    local direction = showOnTop and 1 or -1
+    local anchor = showOnTop and TOP or BOTTOM
     local showing = false
-    for index = 1, floats.visibleLimit do
+    local visibleLimit, lifetime = settings.skillExpiryAlertLimit, settings.skillExpiryAlertSeconds
+    for index = visibleLimit + 1, #floats.cards do
         local card = floats.cards[index]
-        if card and card.started and now - card.started >= floats.lifetime then
+        card.started = nil
+        card.frame:SetHidden(true)
+    end
+    for index = 1, visibleLimit do
+        local card = floats.cards[index]
+        if card and card.started and now - card.started >= lifetime then
             card.started = nil
             card.frame:SetHidden(true)
         end
@@ -2482,19 +2541,25 @@ function skillMotion.AdvanceFloats()
             skillMotion.SetBackdropColors(card.background, palette.background, palette.edge)
             skillMotion.SetBackdropColors(card.keyBadge, COLORS.floatHotkeyBackground, palette.edge)
             card.name:SetText(notice.name)
-            card.key:SetText(notice.key)
-            card.key:SetFont(string.format(BOLD, 22))
-            local textWidth = card.key:GetStringWidth(notice.key)
-            local badgeWidth = Clamp(math.ceil(textWidth) + 14, 76, 152)
-            local keyWidth = badgeWidth - 14
-            if textWidth > keyWidth then
-                card.key:SetFont(string.format(BOLD, math.max(1, math.floor(22 * keyWidth / textWidth))))
+            local badgeWidth = 0
+            card.keyBadge:SetHidden(not settings.showSkillAlertHotkey)
+            if settings.showSkillAlertHotkey then
+                card.key:SetText(notice.key)
+                card.key:SetFont(string.format(BOLD, 22))
+                local textWidth = card.key:GetStringWidth(notice.key)
+                badgeWidth = Clamp(math.ceil(textWidth) + 14, 76, 152)
+                local keyWidth = badgeWidth - 14
+                if textWidth > keyWidth then
+                    card.key:SetFont(string.format(BOLD, math.max(1, math.floor(22 * keyWidth / textWidth))))
+                end
+                card.keyBadge:SetWidth(badgeWidth)
+                AnchorControl(card.keyBadge, TOPLEFT, card.frame, floats.width - badgeWidth - 7, 4)
+                card.key:SetWidth(keyWidth)
             end
-            card.keyBadge:SetWidth(badgeWidth)
-            AnchorControl(card.keyBadge, TOPLEFT, card.frame, floats.width - badgeWidth - 7, 4)
-            card.key:SetWidth(keyWidth)
             card.name:SetWidth(floats.width - badgeWidth - 61)
-            card.status:SetText(notice.status)
+            local duration = settings.showSkillAlertElapsed and notice.duration and notice.duration > 0
+                and math.ceil(notice.duration / 1000) .. "s effect ended" or "Effect ended"
+            card.status:SetText(notice.bar .. "  ·  " .. duration)
             SetThemedColor(card.status, notice.active and COLORS.gold or COLORS.muted)
             card.icon:SetTexture(notice.icon)
             card.abilityId, card.endedAt, card.started = notice.abilityId, notice.endedAt, now
@@ -2502,10 +2567,11 @@ function skillMotion.AdvanceFloats()
         end
         if card and card.started then
             local age = now - card.started
-            local enter = alertResize.Ease(Clamp(age / 0.24, 0, 1))
-            local leave = alertResize.Ease(Clamp((age - (floats.lifetime - 0.42)) / 0.42, 0, 1))
+            local enter = alertResize.Ease(Clamp(age / math.min(0.24, lifetime / 3), 0, 1))
+            local exitTime = math.min(0.42, lifetime / 3)
+            local leave = alertResize.Ease(Clamp((age - (lifetime - exitTime)) / exitTime, 0, 1))
             local offset = (index - 1) * (floats.height + 12)
-            AnchorControl(card.frame, BOTTOM, floats.lane, 18 * (1 - enter), -offset - 10 * leave)
+            AnchorControl(card.frame, anchor, floats.lane, 18 * (1 - enter), direction * (offset + 10 * leave))
             card.frame:SetAlpha(enter * (1 - leave) * settings.opacity / 100)
             showing = true
         end
@@ -2530,29 +2596,31 @@ function skillMotion.RememberCast(actionSlot)
 end
 
 function skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
-    playerLayout.trace.Sample("skill-expiry-alert", actionSlot, category)
+    if not playerLayout:ShowsForCombat(settings.skillExpiryCombatVisibility) then return end
     local floats = skillMotion.floats
+    local source = floats.sources[state.actionId]
+    if source and GetSlotBoundId(source.slot, source.category) == state.actionId then
+        category, actionSlot = source.category, source.slot
+    end
+    local active = category == activeBar
+    local scope = settings.skillExpiryAlertScope
+    if (scope == "active" and not active) or (scope == "inactive" and active) then return end
+    playerLayout.trace.Sample("skill-expiry-alert", actionSlot, category)
     for _, card in ipairs(floats.cards) do
         if card.started and card.abilityId == state.actionId and now - card.endedAt < 0.3 then return end
     end
     for _, notice in ipairs(floats.pending) do
         if notice.abilityId == state.actionId and now - notice.endedAt < 0.3 then return end
     end
-    local source = floats.sources[state.actionId]
-    if source and GetSlotBoundId(source.slot, source.category) == state.actionId then
-        category, actionSlot = source.category, source.slot
-    end
-    local active = category == activeBar
     local weaponNumber = category == HOTBAR_CATEGORY_PRIMARY and "1" or "2"
     local bar = (active and "Active bar" or "Inactive bar") .. " (" .. weaponNumber .. ")"
     local tile = skillMotion.FindActionTile(actionSlot)
     local key = tile and tile.key:GetText()
-    local duration = state.duration and state.duration > 0 and "  ·  " .. math.ceil(state.duration / 1000) .. "s effect ended"
     local name = GetSlotName(actionSlot, category)
     floats.pending[#floats.pending + 1] = {
         abilityId = state.actionId, endedAt = now, active = active, category = category,
         name = name and name ~= "" and name or "Ability", key = key and key ~= "" and key or "Unbound",
-        status = bar .. (duration or "  ·  Effect ended"), icon = GetSlotTexture(actionSlot, category),
+        bar = bar, duration = state.duration, icon = GetSlotTexture(actionSlot, category),
     }
     skillMotion.AdvanceFloats()
     if not floats.running then
@@ -2578,19 +2646,20 @@ function skillMotion.TrackSlot(category, actionSlot, now, activeBar, fromEffectE
         states[actionSlot] = state
     end
     local remaining = GetActionSlotEffectTimeRemaining(actionSlot, category) or 0
-    local total = 0
+    local duration = 0
     if remaining > 0 then
         if settings.showSkillDurationBars or settings.showSkillExpiryAlerts then
-            total = GetActionSlotEffectDuration(actionSlot, category) or 0
+            duration = GetActionSlotEffectDuration(actionSlot, category) or 0
         end
         if not state.active then state.duration = nil end
-        state.duration = total > 0 and total or math.max(state.duration or 0, remaining)
+        if duration <= 0 then duration = math.max(state.duration or 0, remaining) end
+        state.duration = duration
     elseif settings.showSkillExpiryAlerts and skillMotion.IsWeaponBar(category) and actionId and actionId > 0
         and state.active and (fromEffectEvent or now - state.seen <= 0.5) then
         skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
     end
     skillMotion.Observe(state, remaining > 0, now)
-    return true, actionId, remaining, total, state
+    return true, actionId, remaining, duration, state
 end
 
 function skillMotion.TrackHiddenBar(category, now, activeBar)
@@ -2605,10 +2674,14 @@ function skillMotion.OnEffectUpdate(_, category, actionSlot)
     end
 end
 
-function skillMotion.Reset()
+function skillMotion.ClearEffects()
     skillMotion.states = {}
     skillMotion.floats.sources = {}
     skillMotion.StopFloats()
+end
+
+function skillMotion.Reset()
+    skillMotion.ClearEffects()
     skillMotion.AdvanceWeaponFades(math.huge)
     skillBars.active.animating, skillBars.back.animating = false, false
 end
@@ -2619,7 +2692,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
     row.keyHeight = keyHeight
     for _, slot in ipairs(row.slots) do
         local actionSlot = slot.actionSlot
-        local used, actionId, remaining, total, state = skillMotion.TrackSlot(category, actionSlot, now, activeBar)
+        local used, actionId, remaining, duration, state = skillMotion.TrackSlot(category, actionSlot, now, activeBar)
         if slot.press then
             if used and active and slot.press.category == category and slot.press.actionId == actionId then
                 SetSkillPressed(slot, true)
@@ -2627,7 +2700,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
                 ClearSkillPress(slot)
             end
         end
-        slot.art:SetAlpha(remaining > 0 and 1 or barOpacity)
+        slot.art:SetAlpha(remaining > 0 and settings.keepTimedBackBarBright and 1 or barOpacity)
         slot.icon:SetHidden(not used)
         slot.key:SetAlpha(used and keyHeight > 0 and barOpacity or 0)
         slot.frame.tooltip = nil
@@ -2636,23 +2709,22 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
         end
         slot.category = category
         slot.effectRemaining, slot.cooldownRemaining = remaining, 0
-        local durationText, cooldownText, durationRatio = "", "", 0
+        local durationText, cooldownText, durationRatio, warning = "", "", 0, false
         if used then
             SetIconTexture(slot, GetSlotTexture(actionSlot, category))
             slot.frame.tooltip = GetSlotName(actionSlot, category)
-            slot.cooldownRemaining = ReadSlotCooldown(actionSlot, category)
-            if slot.effectRemaining > 0 then
-                if settings.showSkillDurations then durationText = math.ceil(slot.effectRemaining / 1000) .. "s" end
-                if settings.showSkillDurationBars then
-                    durationRatio = Ratio(slot.effectRemaining, total)
-                end
+            slot.cooldownRemaining = ReadSlotCooldown(actionSlot, category, settings.showSkillCooldowns and settings.showGlobalSkillCooldown)
+            if remaining > 0 then
+                if settings.showSkillDurations then durationText = skillMotion.CounterText(remaining, "s") end
+                if settings.showSkillDurationBars then durationRatio = Ratio(remaining, duration) end
+                warning = remaining <= settings.skillDurationWarningSeconds * 1000
             end
             if settings.showSkillCooldowns and slot.cooldownRemaining > 0 then
-                cooldownText = tostring(math.ceil(slot.cooldownRemaining / 1000))
+                cooldownText = skillMotion.CounterText(slot.cooldownRemaining, "")
             end
         end
         slot.motion = state
-        UpdateSkillTimers(slot, durationText, cooldownText, durationRatio)
+        UpdateSkillTimers(slot, durationText, cooldownText, durationRatio, warning)
     end
     skillMotion.AdvanceRow(row, now)
 end
@@ -3418,12 +3490,15 @@ local function UpdateSkillPreview()
     local cycle = skillMotion.previewSeconds + settings.skillExpiryPulseSeconds + 0.5
     local elapsed = (now - preview.started) % cycle
     local remaining = math.max(0, skillMotion.previewSeconds - elapsed)
-    local durationText = settings.showSkillDurations and remaining > 0 and math.ceil(remaining) .. "s" or ""
-    UpdateSkillTimers(preview.slot, durationText, "", remaining / skillMotion.previewSeconds)
+    local durationText = settings.showSkillDurations and remaining > 0 and skillMotion.CounterText(remaining * 1000, "s") or ""
+    local durationRatio = settings.showSkillDurationBars and remaining / skillMotion.previewSeconds or 0
+    local warning = remaining > 0 and remaining <= settings.skillDurationWarningSeconds
+    UpdateSkillTimers(preview.slot, durationText, "", durationRatio, warning)
     skillMotion.Observe(preview.motion, remaining > 0, now)
     skillMotion.SetScale(preview.slot, skillMotion.ScaleAt(preview.motion, now))
 
-    local size = ACTIVE_SLOT_SIZE * skillMotion.peakScale * math.min(1, playerLayout.widthRatio)
+    local peak = settings.animateSkillTiles and settings.skillExpiryIconScale / 100 or 1
+    local size = ACTIVE_SLOT_SIZE * peak * math.min(1, playerLayout.widthRatio)
     local hudScale = settings.scale * settings.playerHeight / 10000
     local previewScale = math.min(hudScale, math.max(1, preview.container:GetWidth() - 8) / size, 72 / size)
     skillPreviewWindow:SetDimensions(size, size)
@@ -4066,7 +4141,7 @@ function playerLayout:PositionPanels()
         y = y + height * quickslotScale + gap
     end
 
-    if settings.showSkills then
+    if self:AbilitiesVisible() then
         local x, top = self:SectionPosition("abilities", y)
         local width, height, activeY, paddingY = self:SkillPanelMetrics()
         local skillScale = self.panels:Scale("abilities")
@@ -4089,7 +4164,7 @@ local function UpdatePlayer(now, refreshDetails)
     local mode = playerLayout:IsMode()
     local nameVisible = settings.showPlayerName
     local attributesVisible = mode or settings.showAttributes
-    local skillsVisible = mode or settings.showSkills
+    local skillsVisible = playerLayout:AbilitiesVisible()
     local placement = playerLayout:InteractionPlacement()
     local standalone = placement == "standalone"
     local interactionTargetVisible = standalone or (placement == "attributes" and attributesVisible)
@@ -4258,7 +4333,7 @@ function nativePanels:Update()
 
         if ZO_ActionBar_GetButton and (mode or settings.hideDefaultSkills or settings.hideDefaultQuickslot) then
             local activeBar = GetActiveHotbarCategory()
-            if (mode or settings.hideDefaultSkills and settings.showSkills) and skillMotion.IsWeaponBar(activeBar) then
+            if (mode or settings.hideDefaultSkills) and playerLayout:AbilitiesVisible() and skillMotion.IsWeaponBar(activeBar) then
                 local backupBar = activeBar == HOTBAR_CATEGORY_PRIMARY and HOTBAR_CATEGORY_BACKUP or HOTBAR_CATEGORY_PRIMARY
                 for slot = ACTION_BAR_FIRST_NORMAL_SLOT_INDEX + 1, ACTION_BAR_ULTIMATE_SLOT_INDEX + 1 do
                     local active = ZO_ActionBar_GetButton(slot, activeBar)
@@ -4357,6 +4432,7 @@ local function ApplySettings()
     if not playerLayout:QuickslotsVisible() then GeurtsWoodlandQuickslotPicker:Close() end
     GeurtsWoodlandQuickslotPicker:ApplySettings()
     if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
+    skillMotion.PositionFloatLane()
     resources.background:SetHidden(not resources.alertStarted and activePalette == THEMES.woodland)
     local scale = settings.scale / 100
     local opacity = settings.opacity / 100
@@ -4733,6 +4809,10 @@ end
 local function SetOption(key, value)
     playerLayout.trace.Event("setting", key, value)
     settings[key] = value
+    if key == "skillExpiryAlertScope" or key == "skillExpiryCombatVisibility"
+        or key == "showSkillAlertHotkey" or key == "showSkillAlertElapsed" then
+        skillMotion.StopFloats()
+    end
     if (key == "lockHudLayout" and value) or (key == "geurtsyMode" or key == "enabled") and playerLayout:IsMode() then
         playerLayout.panels:FinishDrag(false)
         playerLayout.panels:CloseMenu()
@@ -5290,6 +5370,8 @@ local function RegisterSettings()
         } },
         { name = "Ability Bars", controls = {
             Checkbox("Ability bars", "showSkills"),
+            CombatVisibility("Ability bar visibility", "skillCombatVisibility",
+                "Choose when the custom ability bars appear. Geurtsy Mode keeps its ability bars visible."),
             { type = "header", name = "Bars and keys" },
             Checkbox("Show both skill bars", "bothSkills"),
             Checkbox("Ability hotkeys", "showSkillHotkeys"),
@@ -5297,12 +5379,20 @@ local function RegisterSettings()
             { type = "header", name = "Effect timers" },
             Checkbox("Ability duration countdowns", "showSkillDurations", "Shows seconds remaining on each active ability effect."),
             Checkbox("Ability duration bars", "showSkillDurationBars", "Shows a vertical bar for time remaining on an active ability effect."),
+            Slider("Warn before an ability effect ends (seconds)", "skillDurationWarningSeconds", 0, 20,
+                "Highlight visible duration counters and bars as an effect expires. Zero disables the highlight.",
+                nil, nil, function() return not (settings.showSkillDurations or settings.showSkillDurationBars) end),
             { type = "header", name = "Expiry feedback" },
+            Checkbox("Animate ability tiles", "animateSkillTiles", "Shrink active tiles and briefly grow them when an effect ends."),
             Checkbox("Floating ability expiry alerts", "showSkillExpiryAlerts",
-                "Shows an ability's icon, hotkey and weapon bar when its timed effect ends, including abilities on a hidden weapon bar."),
+                "Show an alert when a timed ability effect ends, even if its weapon bar is hidden."),
+            SettingsChoice("Weapon bars to alert for", "skillExpiryAlertScope",
+                {"Both weapon bars", "Active weapon bar only", "Inactive weapon bar only"}, {"both", "active", "inactive"},
+                "Uses the casting bar's active or inactive status when the effect expires.",
+                function() return not settings.showSkillExpiryAlerts end),
             {
                 type = "button", name = "Preview duration bar", reference = skillMotion.previewButton,
-                tooltip = "Watch a sample ability shrink as its timer drains, then expand when the effect ends.",
+                tooltip = "Watch your duration countdown, expiry warning and tile animation settings on a sample ability.",
                 func = ToggleSkillPreview,
             },
             { type = "custom", minHeight = 0, maxHeight = 80, createFunc = CreateSkillPreview },
@@ -5564,16 +5654,35 @@ local function RegisterSettings()
             Checkbox("Show when you applied an effect", "showBuffTooltipSource", "Applies to player and party tooltips."),
             Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
         } },
-        { name = "Ability bars", controls = {
+        { name = "Ability Bars", controls = {
+            { type = "header", name = "Counters and tiles" },
+            Checkbox("Show tenths of a second below 3 seconds", "skillTimerTenths", nil, nil,
+                function() return not (settings.showSkillDurations or settings.showSkillCooldowns) end),
+            Checkbox("Include global ability cooldowns", "showGlobalSkillCooldown", nil, nil,
+                function() return not settings.showSkillCooldowns end),
+            Checkbox("Keep timed abilities bright on the inactive bar", "keepTimedBackBarBright"),
+            Slider("Active effect icon size (%)", "skillActiveIconScale", 60, 100, nil, 5, nil,
+                function() return not settings.animateSkillTiles end),
+            Slider("Expiry pulse icon size (%)", "skillExpiryIconScale", 100, 175, nil, 5, nil,
+                function() return not settings.animateSkillTiles end),
             Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
                 "Changes the width of the vertical duration bars and the preview."),
             ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
             Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
-                "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
-            Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
-                "Scales the whole floating alert, including its icon, text and hotkey."),
+                "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1,
+                function() return not settings.animateSkillTiles end),
             Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
                 "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
+            { type = "header", name = "Floating expiry alerts" },
+            CombatVisibility("Expiry alert combat visibility", "skillExpiryCombatVisibility"),
+            SettingsChoice("Floating alert position", "skillExpiryAlertPosition",
+                {"Above player HUD", "Top of screen"}, {"hud", "top"}),
+            Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
+                "Scales the whole floating alert, including its icon, text and hotkey."),
+            Slider("Floating alert display time (seconds)", "skillExpiryAlertSeconds", 0.5, 5, nil, 0.5, 1),
+            Slider("Maximum visible expiry alerts", "skillExpiryAlertLimit", 1, 6),
+            Checkbox("Show the ability hotkey on alerts", "showSkillAlertHotkey"),
+            Checkbox("Show the expired effect's duration", "showSkillAlertElapsed"),
         } },
         { name = "QuickSlots", controls = {
             { type = "header", name = "Bar details" },
@@ -5827,6 +5936,10 @@ local function OnLoaded(_, addonName)
         if IsInGamepadPreferredMode() then OnSkillPressed(actionSlot) end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECT_UPDATE, skillMotion.OnEffectUpdate)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOT_EFFECTS_CLEARED, function()
+        skillMotion.ClearEffects()
+        if ticking and playerLayout:AbilitiesVisible() then Refresh() end
+    end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAMEPAD_PREFERRED_MODE_CHANGED, UpdateRunning)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
         playerLayout.inCombat = inCombat
@@ -5841,7 +5954,7 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
     EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED, function(_, changed)
-        if changed and ticking and (settings.showSkills or playerLayout:IsMode()) then Refresh() end
+        if changed and ticking and playerLayout:AbilitiesVisible() then Refresh() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_MOUNTED_STATE_CHANGED, function()
         if ticking and playerLayout:IsMode() then Refresh() end
