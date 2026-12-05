@@ -10,15 +10,17 @@ local sliderDownSound = SOUNDS.CHAMPION_SPINNER_DOWN or clickSound
 local sliderSoundInterval = 80
 local defaultSize, minSize, maxSize = 288, 216, 640
 local defaultPadding, minPadding, maxPadding = 14, 8, 32
+local defaultPosition = {x = 2616, y = 0}
 local size, padding = defaultSize, defaultPadding
 local layoutDragUpdate = addonName .. "LayoutDrag"
 local updateMs, dataMs = 70, 650
 local worldLoadSettleMs = 600
 local nativeQuestMarkerRange = 25
-local minWorldPinDistance, maxWorldPinDistance, defaultWorldPinDistance = 25, 5000, 250
+local minWorldPinDistance, maxWorldPinDistance, defaultWorldPinDistance = 25, 5000, 1050
 local worldPinDistanceStep = 25
 local legacyWorldQuestRanges = {0, 25, 50, 100, 250, 500, 1000, 2500, 5000}
-local sliderColumnWidth, defaultSliderStep, maxSliderStep = 34, 8, 16
+local sliderColumnWidth, neutralSliderStep, maxSliderStep = 34, 8, 16
+local defaultZoomStep, defaultPinSizeStep = 1, -2
 local minPinSizeStep = -10
 local maxZoomMultiplier = 2
 local sliderRailWidth = 2 * sliderColumnWidth
@@ -459,7 +461,7 @@ local function SliderStep(step, minimum)
 end
 
 local function SliderMultiplier(step, maximum)
-    return maximum ^ ((defaultSliderStep - step) / defaultSliderStep)
+    return maximum ^ ((neutralSliderStep - step) / neutralSliderStep)
 end
 
 local function FullZoomPinScale()
@@ -709,10 +711,10 @@ local function CreatePositionMenu()
         menu:SetHidden(true)
         pressed = false
         FinishLayoutDrag(false)
-        settings.position = nil
+        settings.position = {x = defaultPosition.x, y = defaultPosition.y}
         applyLayout(defaultSize)
         settings.mapSize = size
-        PositionPanel()
+        PositionPanel(settings.position)
     end
     reset:SetHandler("OnClicked", function(_, button)
         if button == MOUSE_BUTTON_INDEX_LEFT then ResetLayout() end
@@ -1482,26 +1484,27 @@ local function OnLoad(_, name)
     if name ~= addonName then return end
     EVENT_MANAGER:UnregisterForEvent(addonName, EVENT_ADD_ON_LOADED)
     settings = ZO_SavedVars:NewAccountWide("GeurtsESOBeastMinimapSavedVariables", 1, nil, {
-        zoomStep = defaultSliderStep,
-        pinSizeStep = defaultSliderStep,
+        zoomStep = defaultZoomStep,
+        pinSizeStep = defaultPinSizeStep,
         mapSize = defaultSize,
         padding = defaultPadding,
+        position = defaultPosition,
         pinFilters = {},
     })
     settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)
     -- Older profiles used separate presets. Seed the shared limit from the tracked quest preset.
-    local legacyDistance = legacyWorldQuestRanges[tonumber(settings.worldQuestRangeIndex)] or 0
+    local legacyDistance = legacyWorldQuestRanges[tonumber(settings.worldQuestRangeIndex)]
     if type(settings.worldPinUnlimited) ~= "boolean" then settings.worldPinUnlimited = legacyDistance == 0 end
     settings.worldPinDistance = ClampInteger(settings.worldPinDistance, minWorldPinDistance, maxWorldPinDistance,
-        legacyDistance > 0 and legacyDistance or defaultWorldPinDistance)
+        legacyDistance and legacyDistance > 0 and legacyDistance or defaultWorldPinDistance)
     settings.mapSize = ClampInteger(settings.mapSize, minSize, maxSize, defaultSize)
     if type(settings.pinFilters) ~= "table" then settings.pinFilters = {} end
     for _, option in ipairs(filterOptions) do
         local key = option[1]
         if type(settings.pinFilters[key]) ~= "boolean" then settings.pinFilters[key] = option[3] ~= false end
     end
-    settings.zoomStep = SliderStep(tonumber(settings.zoomStep) or defaultSliderStep, 0)
-    SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultSliderStep)
+    settings.zoomStep = SliderStep(tonumber(settings.zoomStep) or defaultZoomStep, 0)
+    SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultPinSizeStep)
     questMarkersStyle.Initialize()
     CreateUI()
     RegisterWorldPinSettings()

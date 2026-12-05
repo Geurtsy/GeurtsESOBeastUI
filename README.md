@@ -16,6 +16,8 @@ Enable **Update installer and add-on automatically** to check for a new installe
 
 Download the versioned ZIP from the same release and extract **GeurtsWoodlandHUD** into **Documents/Elder Scrolls Online/live/AddOns**. Keep that folder name. Install [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) to open the settings with **/esobeast**. Bandits UI integration is optional.
 
+The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBuildSnapshot** ZIPs. Extract each add-on folder you want into **AddOns**. The HUD and minimap use the published defaults on new profiles and keep existing saved preferences. The HUD's **Reset ESO Beast UI settings** button restores the published HUD defaults.
+
 ## QuickSlots
 
 Free the HUD cursor, then left-click an empty QuickSlot or right-click a filled QuickSlot to open the picker. Filter by **Items**, **Food**, **Potions**, **Collectibles**, **Quest Items**, **Emotes**, or **Quick Chat**. Search within that category and click an option to assign it to the slot.
@@ -28,6 +30,6 @@ Drag **Move** on the left side of the QuickSlot frame to reposition the whole ba
 
 ## Publishing an update
 
-Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.107**. When publishing an installer change, also bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow publishes the add-on ZIP, Windows x64 installer, and installer version metadata as a stable release.
+Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow publishes all three add-on ZIPs, the Windows x64 HUD installer, and installer version metadata.
 
 To build locally on Windows with the .NET 10 SDK, run **./scripts/Build-Release.ps1**. The release files appear in **artifacts**.

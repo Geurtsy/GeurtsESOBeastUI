@@ -3,6 +3,9 @@ local panel = GeurtsWoodlandInteractionPanel
 
 local TRAVEL_UPDATE = "GeurtsWoodlandHUDTravelPrompt"
 local TRAVEL_DIALOGS = {"FAST_TRAVEL_CONFIRM", "RECALL_CONFIRM", "TRAVEL_TO_HOUSE_CONFIRM"}
+local PLAYER_DIALOG = "GEURTS_WOODLAND_PLAYER_ACTIONS"
+local PLAYER_UNIT_TAG = "reticleoverplayer"
+local PLAYER_ACTION = "PLAYER_TO_PLAYER_INTERACT"
 local INSET_X, INSET_Y, GAP = 14, 4, 2
 local MIN_FONT_SIZE, MAX_FONT_SIZE = 9, 12
 local WARNING = {1, 0.55, 0.41, 1}
@@ -74,6 +77,40 @@ function panel:ReadHudPrompt()
     return prompt
 end
 
+function panel:ReadPlayerPrompt()
+    local manager = PLAYER_TO_PLAYER
+    if not self.playerHooked or not self.playerEnabled or IsInGamepadPreferredMode()
+        or not IsGameCameraActive() or IsGameCameraUIModeActive() or ZO_Dialogs_IsShowingDialog()
+        or IsUnitDead("player") or manager.isInteracting or manager.resurrectable or manager.showingResponsePrompt
+        or SHARED_INFORMATION_AREA:IsSuppressed() or INTERACTIVE_WHEEL_MANAGER:IsInteracting()
+        or not manager:IsReticleTargetInteractable() or not IsUnitPlayer(PLAYER_UNIT_TAG)
+        or IsUnitDead(PLAYER_UNIT_TAG) or not CanUnitTrade(PLAYER_UNIT_TAG) then return end
+
+    local character = GetRawUnitName(PLAYER_UNIT_TAG)
+    if not character or character == "" then return end
+    local button = manager.actionKeybindButton
+    local originals = {}
+    if manager.targetUnitTag == PLAYER_UNIT_TAG then
+        if button then originals[button] = false end
+        if manager.targetLabel then originals[manager.targetLabel] = false end
+    end
+    local title = ZO_GetPrimaryPlayerNameWithSecondaryFromUnitTag(PLAYER_UNIT_TAG)
+    local action = GetString(SI_BINDING_NAME_PLAYER_TO_PLAYER_INTERACT)
+    return {
+        source = button,
+        character = character,
+        account = GetUnitDisplayName(PLAYER_UNIT_TAG),
+        title = title and title ~= "" and title or character,
+        originals = originals,
+        options = {{
+            name = action,
+            tooltipName = action,
+            key = ZO_Keybindings_GetHighestPriorityBindingStringFromAction(PLAYER_ACTION) or "",
+            enabled = true,
+        }},
+    }
+end
+
 function panel:SuppressOriginals(originals)
     for control, saved in pairs(self.suppressed) do
         if originals[control] == nil then
@@ -100,20 +137,30 @@ local function EnableWrapping(label)
     label:SetMaxLineCount(0)
 end
 
+function panel:CreatePromptView()
+    local style = self.style
+    local view = {control = style.Control(self.control, CT_CONTROL, 1, 1, 0, 0), rows = {}}
+    view.control:SetHidden(true)
+    view.face, view.restartPulse = self:CreatePromptBackdrop(view.control, true)
+    style.Anchor(view.face, CENTER, view.control, 0, 0)
+    view.face:SetHidden(false)
+    view.title = style.Label(view.face, 1, 1, INSET_X, 0, MAX_FONT_SIZE, style.colors.gold, nil, true, true)
+    view.detail = style.Label(view.face, 1, 1, INSET_X, 0, MAX_FONT_SIZE, style.colors.text, nil, false, true)
+    EnableWrapping(view.title)
+    EnableWrapping(view.detail)
+    view.title:SetDrawLayer(DL_TEXT)
+    view.detail:SetDrawLayer(DL_TEXT)
+    return view
+end
+
 function panel:Initialize(parent, skillPanel, style)
     self.skillPanel = skillPanel
-    self.style, self.rows, self.suppressed, self.travelViews = style, {}, {}, {}
+    self.style, self.suppressed, self.travelViews = style, {}, {}
     self.control = style.Control(parent, CT_CONTROL, 1, 1, 0, 0)
     self.control:SetHidden(true)
-    self.face, self.restartPulse = self:CreatePromptBackdrop(self.control, true)
-    style.Anchor(self.face, CENTER, self.control, 0, 0)
-    self.face:SetHidden(false)
-    self.title = style.Label(self.face, 1, 1, INSET_X, 0, MAX_FONT_SIZE, style.colors.gold, nil, true, true)
-    self.detail = style.Label(self.face, 1, 1, INSET_X, 0, MAX_FONT_SIZE, style.colors.text, nil, false, true)
-    EnableWrapping(self.title)
-    EnableWrapping(self.detail)
-    self.title:SetDrawLayer(DL_TEXT)
-    self.detail:SetDrawLayer(DL_TEXT)
+    self.normalView = self:CreatePromptView()
+    self.playerView = self:CreatePromptView()
+    self:HookPlayerInteraction()
 end
 
 function panel:CreatePromptBackdrop(parent, grow)
@@ -139,9 +186,9 @@ function panel:CreatePromptBackdrop(parent, grow)
     return control, StartPulse
 end
 
-function panel:CreateRow()
+function panel:CreateRow(view)
     local style = self.style
-    local button = style.Control(self.face, CT_BUTTON, 1, 1, 0, 0)
+    local button = style.Control(view.face, CT_BUTTON, 1, 1, 0, 0)
     local key = style.Label(button, 1, 1, 0, 0, 12, style.colors.gold, TEXT_ALIGN_CENTER, true, true)
     local keycap = style.Backdrop(button, 1, 1, 0, 0, style.colors.counterBackground, style.colors.border)
     keycap:ClearAnchors()
@@ -175,30 +222,24 @@ function panel:CreateRow()
     return row
 end
 
-function panel:UpdateHud(enabled)
-    local previous = self.prompt
-    local prompt = enabled and self:ReadHudPrompt()
-    self.active = not not prompt
-    self.prompt = prompt
-    self.control:SetHidden(not self.active)
-    if not prompt then
-        if next(self.suppressed) then self:SuppressOriginals({}) end
-        return false
-    end
-
+function panel:RenderPrompt(view, prompt)
+    local previous = view.prompt
+    view.prompt = prompt
+    view.control:SetHidden(not prompt)
+    if not prompt then return end
     if previous and (previous.source ~= prompt.source or previous.title ~= prompt.title
         or previous.options[1].name ~= prompt.options[1].name) then
-        self.restartPulse()
+        view.restartPulse()
     end
     local style = self.style
-    self.title:SetHidden(not prompt.title)
-    self.title:SetText(prompt.title or "")
-    self.detail:SetHidden(not prompt.detail)
-    self.detail:SetText(prompt.detail or "")
-    style.Color(self.detail, prompt.warning and WARNING or style.colors.text)
+    view.title:SetHidden(not prompt.title)
+    view.title:SetText(prompt.title or "")
+    view.detail:SetHidden(not prompt.detail)
+    view.detail:SetText(prompt.detail or "")
+    style.Color(view.detail, prompt.warning and WARNING or style.colors.text)
     for index, option in ipairs(prompt.options) do
-        local row = self.rows[index] or self:CreateRow()
-        self.rows[index] = row
+        local row = view.rows[index] or self:CreateRow(view)
+        view.rows[index] = row
         row.source = option.button
         row.tooltip = (prompt.title and prompt.title .. "\n" or "") .. option.tooltipName
             .. (prompt.detail and "\n" .. prompt.detail or "")
@@ -210,11 +251,25 @@ function panel:UpdateHud(enabled)
         style.Color(row.key, option.enabled and style.colors.gold or style.colors.muted)
         style.Color(row.name, option.enabled and style.colors.text or style.colors.muted)
     end
-    for index = #prompt.options + 1, #self.rows do
-        self.rows[index].button:SetHidden(true)
+    for index = #prompt.options + 1, #view.rows do
+        view.rows[index].button:SetHidden(true)
     end
-    self:SuppressOriginals(prompt.originals)
-    return true
+end
+
+function panel:UpdateHud(enabled)
+    self.playerEnabled = enabled
+    local normal = enabled and self:ReadHudPrompt()
+    local player = enabled and self:ReadPlayerPrompt()
+    self.active = not not (normal or player)
+    self.control:SetHidden(not self.active)
+    self:RenderPrompt(self.normalView, normal)
+    self:RenderPrompt(self.playerView, player)
+    local originals = normal and normal.originals or {}
+    if player then
+        for control, hideMouse in pairs(player.originals) do originals[control] = hideMouse end
+    end
+    if next(originals) or next(self.suppressed) then self:SuppressOriginals(originals) end
+    return self.active
 end
 
 local function MeasureHudLabel(style, label, width, preferredSize)
@@ -228,18 +283,18 @@ local function MeasureHudLabel(style, label, width, preferredSize)
     return math.max(label:GetFontHeight(), math.ceil(textHeight)) + 2
 end
 
-function panel:Layout(width, height, widthRatio, theme)
-    local prompt = self.prompt
+function panel:LayoutPrompt(view, width, height, widthRatio, theme)
+    local prompt = view.prompt
     local texts = {prompt.title or "", prompt.detail or ""}
     for _, option in ipairs(prompt.options) do
         texts[#texts + 1] = option.key
         texts[#texts + 1] = option.name
     end
     local textKey = table.concat(texts, "\0")
-    if self.layoutWidth == width and self.layoutBaseHeight == height and self.layoutWidthRatio == widthRatio
-        and self.layoutTheme == theme and self.layoutText == textKey then return self.layoutHeight * self.style.pulseScale end
-    self.layoutWidth, self.layoutBaseHeight, self.layoutWidthRatio = width, height, widthRatio
-    self.layoutTheme, self.layoutText = theme, textKey
+    if view.layoutWidth == width and view.layoutBaseHeight == height and view.layoutWidthRatio == widthRatio
+        and view.layoutTheme == theme and view.layoutText == textKey then return view.layoutHeight * self.style.pulseScale end
+    view.layoutWidth, view.layoutBaseHeight, view.layoutWidthRatio = width, height, widthRatio
+    view.layoutTheme, view.layoutText = theme, textKey
 
     local style = self.style
     local count = #prompt.options
@@ -251,7 +306,7 @@ function panel:Layout(width, height, widthRatio, theme)
     local keyWidth = 0
     for index, option in ipairs(prompt.options) do
         if option.key ~= "" then
-            local key = self.rows[index].key
+            local key = view.rows[index].key
             style.SetLabelSize(key, keySize)
             keyWidth = math.max(keyWidth, math.ceil((key:GetStringWidth(option.key) + 6) / widthRatio))
         end
@@ -264,10 +319,10 @@ function panel:Layout(width, height, widthRatio, theme)
         headerHeight[label] = MeasureHudLabel(style, label, contentWidth, preferredSize)
         totalHeight = totalHeight + headerHeight[label] + GAP
     end
-    if prompt.title then MeasureHeader(self.title) end
-    if prompt.detail then MeasureHeader(self.detail) end
+    if prompt.title then MeasureHeader(view.title) end
+    if prompt.detail then MeasureHeader(view.detail) end
     for index, option in ipairs(prompt.options) do
-        local row = self.rows[index]
+        local row = view.rows[index]
         local nameHeight = MeasureHudLabel(style, row.name, contentWidth - nameX, preferredSize)
         local keyHeight = option.key ~= "" and MeasureHudLabel(style, row.key, keyWidth, keySize) or 0
         rowHeights[index] = math.max(nameHeight, keyHeight)
@@ -279,28 +334,153 @@ function panel:Layout(width, height, widthRatio, theme)
     end
 
     totalHeight = totalHeight - GAP
-    self.layoutHeight = math.max(height, totalHeight + 2 * INSET_Y)
+    view.layoutHeight = math.max(height, totalHeight + 2 * INSET_Y)
     -- Reserve the largest animated footprint so the surrounding HUD stays anchored.
-    style.Width(self.control, width * style.pulseScale)
-    self.control:SetHeight(self.layoutHeight * style.pulseScale)
-    style.Width(self.face, width)
-    self.face:SetHeight(self.layoutHeight)
-    local y = math.floor((self.layoutHeight - totalHeight) / 2)
-    for _, label in ipairs({self.title, self.detail}) do
+    style.Width(view.control, width * style.pulseScale)
+    view.control:SetHeight(view.layoutHeight * style.pulseScale)
+    style.Width(view.face, width)
+    view.face:SetHeight(view.layoutHeight)
+    local y = math.floor((view.layoutHeight - totalHeight) / 2)
+    for _, label in ipairs({view.title, view.detail}) do
         if headerHeight[label] then
             label:SetHeight(headerHeight[label])
-            style.Anchor(label, TOPLEFT, self.face, INSET_X, y)
+            style.Anchor(label, TOPLEFT, view.face, INSET_X, y)
             y = y + headerHeight[label] + GAP
         end
     end
     for index, rowHeight in ipairs(rowHeights) do
-        local button = self.rows[index].button
+        local button = view.rows[index].button
         style.Width(button, contentWidth)
         button:SetHeight(rowHeight)
-        style.Anchor(button, TOPLEFT, self.face, INSET_X, y)
+        style.Anchor(button, TOPLEFT, view.face, INSET_X, y)
         y = y + rowHeight + GAP
     end
-    return self.layoutHeight * style.pulseScale
+    return view.layoutHeight * style.pulseScale
+end
+
+function panel:Layout(width, height, widthRatio, theme, gap)
+    local style = self.style
+    local totalHeight = 0
+    for _, view in ipairs({self.normalView, self.playerView}) do
+        if view.prompt then
+            if totalHeight > 0 then totalHeight = totalHeight + (gap or 0) end
+            if view.top ~= totalHeight then
+                style.Anchor(view.control, TOP, self.control, 0, totalHeight)
+                view.top = totalHeight
+            end
+            totalHeight = totalHeight + self:LayoutPrompt(view, width, height, widthRatio, theme)
+        end
+    end
+    if self.stackWidth ~= width then
+        style.Width(self.control, width * style.pulseScale)
+        self.stackWidth = width
+    end
+    if self.stackHeight ~= totalHeight then
+        self.control:SetHeight(totalHeight)
+        self.stackHeight = totalHeight
+    end
+    return totalHeight
+end
+
+-- Collect the native actions for this player without changing the live radial menu.
+local function CollectPlayerActions(manager)
+    local actions = {}
+    local radial = {Clear = function() end, Show = function() end}
+    local collector = {
+        GetRadialMenu = function() return radial end,
+        AddMenuEntry = function(_, name, _, enabled, callback)
+            if callback then
+                actions[#actions + 1] = {name = name, enabled = enabled, callback = callback}
+            end
+        end,
+    }
+    if pcall(manager.ShowPlayerInteractMenu, collector, PLAYER_UNIT_TAG) and #actions > 0 then return actions end
+end
+
+function panel:CreatePlayerDialog()
+    local style = self.style
+    local width, inset, buttonHeight, rowGap = 440, 18, 36, 5
+    local window = WINDOW_MANAGER:CreateControlFromVirtual("GeurtsWoodlandPlayerActions", GuiRoot, "ZO_CustomDialogFrame")
+    window:SetResizeToFitDescendents(false)
+    window:GetNamedChild("BG"):SetHidden(true)
+    local backdrop = style.Backdrop(window, width, 1, 0, 0, style.colors.panel, style.colors.border)
+    backdrop:ClearAnchors()
+    backdrop:SetAnchorFill(window)
+    style.RoundPanel(backdrop)
+    local heading = style.Label(window, width - 2 * inset, 24, inset, 14, 16, style.colors.gold, TEXT_ALIGN_CENTER, true, true)
+    heading:SetDrawLayer(DL_TEXT)
+    heading:SetText(GetString(SI_BINDING_NAME_PLAYER_TO_PLAYER_INTERACT))
+    local target = style.Label(window, width - 2 * inset, 26, inset, 40, 14, style.colors.text, TEXT_ALIGN_CENTER, false, true)
+    target:SetDrawLayer(DL_TEXT)
+
+    local rows = {}
+    local function AddButton(parent, w, h, x, y, callback)
+        local button, label = style.Button(parent, w, h, x, y, callback, {rounded = true, stretch = true})
+        style.SetLabelSize(label, 14)
+        return button, label
+    end
+    local cancel, cancelLabel = AddButton(window, width - 2 * inset, buttonHeight, inset, 0, function()
+        ZO_Dialogs_ReleaseDialog(PLAYER_DIALOG)
+    end)
+    cancelLabel:SetText(GetString(SI_DIALOG_CANCEL))
+    local function CreateRow(index)
+        local button, label = AddButton(window, width - 2 * inset, buttonHeight, inset,
+            74 + (index - 1) * (buttonHeight + rowGap), function()
+                local data = window.data
+                local action = data and data.actions[index]
+                if action and action.enabled and IsPlayerActivated() and not IsUnitDead("player")
+                    and not SCENE_MANAGER.isLoadingScreenShown
+                    and ZO_Dialogs_ReleaseDialogOnButtonPress(PLAYER_DIALOG) then
+                    action.callback()
+                end
+            end)
+        return {button = button, label = label}
+    end
+
+    ZO_Dialogs_RegisterCustomDialog(PLAYER_DIALOG, {
+        customControl = window,
+        setup = function(control, data)
+            target:SetText(data.title)
+            for index, action in ipairs(data.actions) do
+                local row = rows[index] or CreateRow(index)
+                rows[index] = row
+                row.button:SetHidden(false)
+                row.button:SetEnabled(action.enabled)
+                row.label:SetText(action.name)
+                style.Color(row.label, action.enabled and style.colors.text or style.colors.muted)
+            end
+            for index = #data.actions + 1, #rows do rows[index].button:SetHidden(true) end
+            local cancelY = 84 + #data.actions * (buttonHeight + rowGap)
+            style.Anchor(cancel, TOPLEFT, control, inset, cancelY)
+            control:SetDimensions(width, cancelY + buttonHeight + inset)
+        end,
+        updateFn = function()
+            if not IsPlayerActivated() or IsUnitDead("player") or IsInGamepadPreferredMode()
+                or SCENE_MANAGER.isLoadingScreenShown then self:ClosePlayerDialog() end
+        end,
+        finishedCallback = function(control) control.data = nil end,
+    })
+    self.playerDialog = window
+end
+
+function panel:ClosePlayerDialog()
+    if self.playerDialog then ZO_Dialogs_ReleaseDialog(PLAYER_DIALOG) end
+end
+
+function panel:HookPlayerInteraction()
+    local manager = PLAYER_TO_PLAYER
+    if self.playerHooked or not manager or not manager.StartInteraction or not manager.ShowPlayerInteractMenu then return end
+    ZO_PreHook(manager, "StartInteraction", function(owner)
+        if not IsPlayerActivated() or SCENE_MANAGER:IsInUIMode() or SCENE_MANAGER.isLoadingScreenShown then return end
+        local prompt = self:ReadPlayerPrompt()
+        if not prompt then return end
+        local actions = CollectPlayerActions(owner)
+        if not actions or prompt.character ~= GetRawUnitName(PLAYER_UNIT_TAG)
+            or prompt.account ~= GetUnitDisplayName(PLAYER_UNIT_TAG) then return end
+        if not self.playerDialog then self:CreatePlayerDialog() end
+        return ZO_Dialogs_ShowDialog(PLAYER_DIALOG, {title = prompt.title, actions = actions}) ~= nil
+    end)
+    self.playerHooked = true
 end
 
 local function ReadTravelDestination(dialog)

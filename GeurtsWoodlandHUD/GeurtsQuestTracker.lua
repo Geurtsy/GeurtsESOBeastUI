@@ -559,7 +559,7 @@ function tracker:CreateRow(index)
     BindTooltip(row.pins, "Hide or restore an untracked quest's compass marker. Tracked objectives stay visible.")
     BindTooltip(row.detailsButton, "Open this quest in the journal.")
     BindTooltip(row.abandon, "Open a confirmation before abandoning this quest.")
-    BindTooltip(row.travel, "Find the closest unlocked wayshrine to this quest's current objective.")
+    BindTooltip(row.travel, "Find the closest unlocked wayshrine to this quest's current objective. Activate a nearby wayshrine to travel for free.")
     row.divider = style.Backdrop(row.control, width, 1, 0, ROW_HEIGHT - 6, colors.border, colors.border)
     return row
 end

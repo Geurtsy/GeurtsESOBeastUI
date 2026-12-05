@@ -24,6 +24,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $packages = @(Get-ChildItem -LiteralPath artifacts -File -Filter '*.zip' | Select-Object -ExpandProperty FullName)
+          if ($packages.Count -ne 3) { throw 'Expected separate HUD, minimap, and Build Snapshot packages.' }
           $version = $env:GITHUB_REF_NAME.Substring(1)
           $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:GITHUB_REF_NAME" | ConvertFrom-Json
           $notes = @('--generate-notes')
@@ -32,5 +34,5 @@ jobs:
             gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$($tag.object.sha)" --jq '.message' | Set-Content -LiteralPath $notesFile -Encoding utf8
             $notes = @('--notes-file', $notesFile)
           }
-          gh release create $env:GITHUB_REF_NAME "artifacts/GeurtsESOBeastUI-$version.zip" "artifacts/GeurtsESOBeastUISetup.exe" "artifacts/GeurtsESOBeastUISetup.version.txt" --verify-tag --latest --title "Geurts ESO Beast UI $version" @notes
+          gh release create $env:GITHUB_REF_NAME @packages "artifacts/GeurtsESOBeastUISetup.exe" "artifacts/GeurtsESOBeastUISetup.version.txt" --verify-tag --latest --title "Geurts ESO Beast UI $version" @notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

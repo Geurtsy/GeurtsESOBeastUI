@@ -2,7 +2,9 @@ GeurtsWoodlandQuestTravel = {}
 local travel = GeurtsWoodlandQuestTravel
 
 local LOOKUP_TIMEOUT_MS, LOOKUP_INTERVAL_MS = 3000, 100
-local pending
+local NAME = "GeurtsWoodlandQuestTravel"
+local PICKER_DIALOG = "GEURTS_WOODLAND_WAYSHRINE_QUESTS"
+local pending, shrineSession, preferredQuestId
 
 local function Alert(message)
     ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, message)
@@ -10,6 +12,14 @@ end
 
 local function IsMapPoint(x, y)
     return type(x) == "number" and type(y) == "number" and x >= 0 and x <= 1 and y >= 0 and y <= 1
+end
+
+local function ReadQuestPOI(questIndex)
+    local _, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
+    if zoneIndex and zoneIndex > 0 and poiIndex and poiIndex > 0 then
+        local poiX, poiY, _, _, shown = GetPOIMapInfo(zoneIndex, poiIndex)
+        if shown and IsMapPoint(poiX, poiY) then return poiX, poiY end
+    end
 end
 
 local function ReadObjectivePoint(questIndex)
@@ -27,11 +37,7 @@ local function ReadObjectivePoint(questIndex)
     end
     if bestStep then return x, y end
 
-    local _, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
-    if zoneIndex and zoneIndex > 0 and poiIndex and poiIndex > 0 then
-        local poiX, poiY, _, _, shown = GetPOIMapInfo(zoneIndex, poiIndex)
-        if shown and IsMapPoint(poiX, poiY) then return poiX, poiY end
-    end
+    return ReadQuestPOI(questIndex)
 end
 
 local function ReadMapBounds(mapId)
@@ -86,31 +92,36 @@ local function FindNearestWayshrine(mapId, x, y)
     return closest, name
 end
 
-local function CanTravel()
-    return IsPlayerActivated() and not IsUnitDead("player") and not IsUnitInCombat("player")
-        and (ZO_Map_GetFastTravelNode() or (not IsInCampaign() and CanLeaveCurrentLocationViaTeleport()))
+local function ActiveWayshrine()
+    if GetInteractionType() == INTERACTION_FAST_TRAVEL then return ZO_Map_GetFastTravelNode() end
 end
 
-local function ConfirmTravel(node, name, questName)
-    if not CanTravel() then
+local function CanTravel()
+    return IsPlayerActivated() and not IsUnitDead("player") and not IsUnitInCombat("player")
+        and (ActiveWayshrine() or (not IsInCampaign() and CanLeaveCurrentLocationViaTeleport()))
+end
+
+local function ConfirmTravel(node, name, questName, origin, session)
+    if not CanTravel() or (origin and ActiveWayshrine() ~= origin) then
         Alert("You cannot travel to a wayshrine right now.")
         return
     end
-    local origin = ZO_Map_GetFastTravelNode()
     if origin == node then
         ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "You are already at the closest wayshrine.")
         return
     end
     if not origin then
-        local _, cooldown = GetRecallCooldown()
+        local cooldown = GetRecallCooldown()
         if cooldown > 0 then
             Alert(zo_strformat(SI_FAST_TRAVEL_RECALL_COOLDOWN, name,
                 ZO_FormatTimeMilliseconds(cooldown, TIME_FORMAT_STYLE_DESCRIPTIVE, TIME_FORMAT_PRECISION_SECONDS)))
             return
         end
     end
-    ZO_Dialogs_ShowPlatformDialog(origin and "FAST_TRAVEL_CONFIRM" or "RECALL_CONFIRM",
-        {nodeIndex = node, geurtsQuestName = questName}, {mainTextParams = {name}})
+    local dialogName = origin and "FAST_TRAVEL_CONFIRM" or "RECALL_CONFIRM"
+    ZO_Dialogs_ShowPlatformDialog(dialogName,
+        {nodeIndex = node, geurtsQuestName = questName, geurtsShrineSession = session}, {mainTextParams = {name}})
+    return ZO_Dialogs_FindDialog(dialogName) ~= nil
 end
 
 local function ResolveDestination(request)
@@ -140,18 +151,13 @@ local function ResolveDestination(request)
     end
     local node, name = FindNearestWayshrine(request.mapId, x, y)
     if node then
-        ConfirmTravel(node, name, GetJournalQuestInfo(request.index))
+        ConfirmTravel(node, name, GetJournalQuestName(request.index), ActiveWayshrine())
     else
         Alert("No unlocked wayshrine was found near that objective.")
     end
 end
 
-function travel.Open(questIndex, questId)
-    if ZO_Dialogs_IsShowingDialog() then return end
-    if not CanTravel() or not WORLD_MAP_MANAGER:IsMapChangingAllowed() then
-        Alert("You cannot travel to a wayshrine right now.")
-        return
-    end
+local function OpenRecall(questIndex, questId)
     pending = nil
     ZO_WorldMap_ShowQuestOnMap(questIndex)
     local ping = ZO_WorldMap_GetQuestPingData()
@@ -162,4 +168,326 @@ function travel.Open(questIndex, questId)
     }
     pending = request
     zo_callLater(function() ResolveDestination(request) end, LOOKUP_INTERVAL_MS)
+end
+
+local function SetMapToObjective(questIndex)
+    local numSteps = GetJournalQuestNumSteps(questIndex)
+    for step = QUEST_MAIN_STEP_INDEX, numSteps do
+        for condition = 1, GetJournalQuestNumConditions(questIndex, step) do
+            local _, _, failed, complete, _, visible = GetJournalQuestConditionValues(questIndex, step, condition)
+            if visible and not failed and not complete
+                and SetMapToQuestCondition(questIndex, step, condition) ~= SET_MAP_RESULT_FAILED then
+                return true, step, condition
+            end
+        end
+        if IsJournalQuestStepEnding(questIndex, step)
+            and SetMapToQuestStepEnding(questIndex, step) ~= SET_MAP_RESULT_FAILED then
+            return true, step, 1
+        end
+    end
+    return SetMapToQuestZone(questIndex) ~= SET_MAP_RESULT_FAILED
+end
+
+local function ClearLookup()
+    local request = pending
+    pending = nil
+    if not request or not request.origin then return end
+    if request.task then CancelRequestJournalQuestConditionAssistance(request.task) end
+    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return end
+    if request.mapId ~= GetCurrentMapId() then return end
+    if request.mapId ~= request.previousMap and SetMapToMapId(request.previousMap) == SET_MAP_RESULT_FAILED then
+        CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
+        return
+    end
+    if request.previousFloor and request.previousFloor > 0 and GetMapFloorInfo() ~= request.previousFloor then
+        SetMapFloor(request.previousFloor)
+    end
+end
+
+function travel.IsLookingUpShrineQuest()
+    return pending and pending.origin ~= nil
+end
+
+local function ShowPicker(session)
+    if shrineSession ~= session or ActiveWayshrine() ~= session.origin or not CanTravel()
+        or ZO_Dialogs_IsShowingDialog() then return end
+    session.mode = "picker"
+    return ZO_Dialogs_ShowDialog(PICKER_DIALOG, session) ~= nil
+end
+
+local function CloseShrineSession(endInteraction)
+    local session = shrineSession
+    shrineSession = nil
+    ClearLookup()
+    if not session then return end
+    ZO_Dialogs_ReleaseDialog(PICKER_DIALOG)
+    if endInteraction and ActiveWayshrine() == session.origin then EndInteraction(INTERACTION_FAST_TRAVEL) end
+end
+
+local function ReturnToPicker(session)
+    if session and not ShowPicker(session) and shrineSession == session then CloseShrineSession(true) end
+end
+
+local function FinishShrineLookup(request, x, y)
+    if pending ~= request then return end
+    local validQuest = IsValidQuestIndex(request.index) and GetJournalQuestId(request.index) == request.id
+    local canResolve = validQuest and ActiveWayshrine() == request.origin and CanTravel()
+        and GetCurrentMapId() == request.mapId and not ZO_Dialogs_IsShowingDialog()
+    local node, name
+    if canResolve then
+        if not x then x, y = ReadQuestPOI(request.index) end
+        if x then node, name = FindNearestWayshrine(request.mapId, x, y) end
+    end
+    ClearLookup()
+    if canResolve then
+        if node then
+            if ConfirmTravel(node, name, GetJournalQuestName(request.index), request.origin, request.session) then
+                if request.session then request.session.mode = "confirm" end
+                return
+            end
+        elseif x then
+            Alert("No unlocked wayshrine was found near that objective.")
+        else
+            Alert("ESO has no map location for the current quest objective.")
+        end
+    end
+    ReturnToPicker(request.session)
+end
+
+local function OpenFromWayshrine(questIndex, questId, origin, session)
+    local previousMap, previousFloor = GetCurrentMapId(), GetMapFloorInfo()
+    local found, step, condition = SetMapToObjective(questIndex)
+    local request = {
+        origin = origin, session = session, index = questIndex, id = questId, mapId = GetCurrentMapId(),
+        previousMap = previousMap, previousFloor = previousFloor,
+    }
+    pending = request
+    if not found then
+        ClearLookup()
+        Alert("ESO has no map location for the current quest objective.")
+        ReturnToPicker(session)
+        return
+    end
+    request.task = step and RequestJournalQuestConditionAssistance(questIndex, step, condition)
+    if not request.task then
+        FinishShrineLookup(request)
+    else
+        zo_callLater(function() FinishShrineLookup(request) end, LOOKUP_TIMEOUT_MS)
+    end
+end
+
+local function IsAimingAtWayshrine()
+    local action, target, blocked = GetGameCameraInteractableActionInfo()
+    if not action or not target or blocked or not DoesCurrentMapMatchMapForPlayerLocation() then return false end
+    for node = 1, GetNumFastTravelNodes() do
+        local _, name, _, _, _, _, poiType, shown = GetFastTravelNodeInfo(node)
+        if shown and poiType == POI_TYPE_WAYSHRINE and name == target then return true end
+    end
+    return false
+end
+
+function travel.Open(questIndex, questId, session)
+    if ZO_Dialogs_IsShowingDialog() then return end
+    if not IsValidQuestIndex(questIndex) or GetJournalQuestId(questIndex) ~= questId then
+        ReturnToPicker(session)
+        return
+    end
+    if not CanTravel() or not WORLD_MAP_MANAGER:IsMapChangingAllowed() then
+        Alert("You cannot travel to a wayshrine right now.")
+        ReturnToPicker(session)
+        return
+    end
+    ClearLookup()
+    local origin = ActiveWayshrine()
+    if session and (shrineSession ~= session or origin ~= session.origin) then return end
+    if origin then
+        OpenFromWayshrine(questIndex, questId, origin, session)
+    elseif IsAimingAtWayshrine() then
+        preferredQuestId = questId
+        ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "Interact with this wayshrine to travel to the quest for free.")
+    else
+        OpenRecall(questIndex, questId)
+    end
+end
+
+local function ListQuests()
+    local quests = {}
+    for index = 1, MAX_JOURNAL_QUESTS do
+        if IsValidQuestIndex(index) then
+            local id = GetJournalQuestId(index)
+            quests[#quests + 1] = {
+                index = index, id = id, name = GetJournalQuestName(index),
+                preferred = id == preferredQuestId,
+                focused = GetTrackingLevel(TRACK_TYPE_QUEST, index, 0) == TRACKING_LEVEL_ASSISTED,
+            }
+        end
+    end
+    table.sort(quests, function(a, b)
+        if a.preferred ~= b.preferred then return a.preferred end
+        if a.focused ~= b.focused then return a.focused end
+        if a.name ~= b.name then return a.name < b.name end
+        return a.index < b.index
+    end)
+    return quests
+end
+
+local function RegisterPicker(style)
+    local width, inset, rowHeight, visibleRows = 572, 18, 46, 7
+    local listTop, rowGap, scrollWidth, travelWidth = 130, 4, 16, 128
+    local rowWidth = width - 2 * inset - scrollWidth
+    local window = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "Picker", GuiRoot, "ZO_CustomDialogFrame")
+    window:SetResizeToFitDescendents(false)
+    window:GetNamedChild("BG"):SetHidden(true)
+    local background = style.Backdrop(window, width, 1, 0, 0, style.colors.panel, style.colors.border)
+    background:ClearAnchors()
+    background:SetAnchorFill(window)
+    style.RoundPanel(background)
+    local title = style.Label(window, width - 2 * inset, 30, inset, 10, 19, style.colors.gold, TEXT_ALIGN_CENTER, true, true)
+    title:SetText("Travel to Quest")
+    title:SetDrawLayer(DL_TEXT)
+    local shrine = style.Label(window, width - 2 * inset, 24, inset, 41, 14, style.colors.text, TEXT_ALIGN_CENTER, false, true)
+    shrine:SetDrawLayer(DL_TEXT)
+    local _, mapLabel = style.Button(window, width - 2 * inset, 42, inset, 72, function()
+        local session = window.data
+        if session and shrineSession == session and ActiveWayshrine() == session.origin
+            and ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then
+            session.mode = "map"
+            if SetMapToPlayerLocation() == SET_MAP_RESULT_MAP_CHANGED then
+                CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
+            end
+            ZO_WorldMap_ShowWorldMap()
+        end
+    end, {rounded = true, stretch = true, border = style.colors.green})
+    mapLabel:SetText("Open Map")
+    style.SetLabelSize(mapLabel, 18)
+
+    local empty = style.Label(window, rowWidth, rowHeight, inset, listTop, 14, style.colors.muted, TEXT_ALIGN_CENTER, false, true)
+    empty:SetText("No active quests")
+    empty:SetDrawLayer(DL_TEXT)
+
+    local rows, quests, offset, syncing = {}, {}, 0, false
+    local slider = style.Control(window, CT_SLIDER, 12, 1, inset + rowWidth + 4, listTop)
+    slider:SetOrientation(ORIENTATION_VERTICAL)
+    slider:SetValueStep(1)
+    slider:SetThumbFlushWithExtents(true)
+    slider:SetMouseEnabled(true)
+    local thumb = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
+    slider:SetThumbTexture(thumb, thumb, thumb, 10, 15, 0, 0, 1, 1)
+    style.Color(slider:GetThumbTextureControl(), style.colors.green)
+
+    local close, closeLabel = style.Button(window, 130, 28, 0, 0,
+        function() CloseShrineSession(true) end, {rounded = true, stretch = true})
+    closeLabel:SetText(GetString(SI_DIALOG_CANCEL))
+    local function Render()
+        for index, row in ipairs(rows) do
+            local quest = quests[offset + index]
+            row.quest = quest
+            row.control:SetHidden(quest == nil)
+            if quest then
+                row.title:SetText(quest.name)
+                style.Color(row.title, (quest.focused or quest.preferred) and style.colors.gold or style.colors.text)
+            end
+        end
+    end
+    local function ScrollTo(index)
+        local nextOffset = math.max(0, math.min(#quests - visibleRows, math.floor(index + 0.5)))
+        if nextOffset == offset then return end
+        offset = nextOffset
+        syncing = true
+        slider:SetValue(offset)
+        syncing = false
+        Render()
+    end
+    local function OnWheel(_, delta) ScrollTo(offset - delta) end
+    window:SetHandler("OnMouseWheel", OnWheel)
+    slider:SetHandler("OnMouseWheel", OnWheel)
+    slider:SetHandler("OnValueChanged", function(_, value) if not syncing then ScrollTo(value) end end)
+    for index = 1, visibleRows do
+        local control = style.Control(window, CT_CONTROL, rowWidth, rowHeight, inset, listTop + (index - 1) * (rowHeight + rowGap))
+        control:SetMouseEnabled(true)
+        control:SetHandler("OnMouseWheel", OnWheel)
+        local backing = style.Backdrop(control, rowWidth, rowHeight, 0, 0, style.colors.counterBackground, style.colors.border)
+        style.RoundPanel(backing, 5, false)
+        local label = style.Label(control, rowWidth - travelWidth - 24, rowHeight, 10, 0, 14, style.colors.text, nil, true, true)
+        label:SetDrawLayer(DL_TEXT)
+        label:SetMaxLineCount(2)
+        local row = {control = control, title = label}
+        rows[index] = row
+        local button, text = style.Button(control, travelWidth, 34, rowWidth - travelWidth - 6, 6, function()
+            local quest, session = row.quest, window.data
+            if quest and session and shrineSession == session and ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then
+                session.mode = "lookup"
+                travel.Open(quest.index, quest.id, session)
+            end
+        end, {rounded = true, stretch = true})
+        button:SetHandler("OnMouseWheel", OnWheel)
+        text:SetText("Travel to Quest")
+    end
+
+    ZO_Dialogs_RegisterCustomDialog(PICKER_DIALOG, {
+        customControl = window,
+        setup = function(control, session)
+            local _, name = GetFastTravelNodeInfo(session.origin)
+            shrine:SetText(name or "")
+            quests, offset = ListQuests(), 0
+            preferredQuestId = nil
+            local rowsShown = math.max(1, math.min(visibleRows, #quests))
+            local listHeight = rowsShown * (rowHeight + rowGap) - rowGap
+            empty:SetHidden(#quests > 0)
+            syncing = true
+            slider:SetHidden(#quests <= visibleRows)
+            slider:SetHeight(listHeight)
+            slider:SetMinMax(0, math.max(1, #quests - visibleRows))
+            slider:SetValue(0)
+            syncing = false
+            local footerY = listTop + listHeight + 12
+            style.Anchor(close, TOPLEFT, control, width - inset - 130, footerY)
+            control:SetDimensions(width, footerY + 28 + inset)
+            Render()
+        end,
+        noChoiceCallback = function()
+            if shrineSession and shrineSession.mode == "picker" then CloseShrineSession(true) end
+        end,
+    })
+end
+
+function travel.Initialize(style, enabled)
+    RegisterPicker(style)
+    ZO_PreHook("ZO_WorldMap_ShowWorldMap", function()
+        if not enabled() or IsInGamepadPreferredMode() or shrineSession or not CanTravel()
+            or ZO_WorldMap_IsWorldMapShowing() then return end
+        local origin = ActiveWayshrine()
+        if not origin then return end
+        local session = {origin = origin}
+        shrineSession = session
+        if ShowPicker(session) then return true end
+        shrineSession = nil
+    end)
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_QUEST_POSITION_REQUEST_COMPLETE,
+        function(_, task, _, x, y, _, insideMap, breadcrumb, _, _, symbolic)
+            local request = pending
+            if not request or request.task ~= task then return end
+            request.task = nil
+            if insideMap and not breadcrumb and symbolic ~= QUEST_PIN_STATE_IS_SYMBOLIC_POSITION and IsMapPoint(x, y) then
+                FinishShrineLookup(request, x, y)
+            else
+                FinishShrineLookup(request)
+            end
+        end)
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_END_FAST_TRAVEL_INTERACTION, function() CloseShrineSession(false) end)
+    SecurePostHook(ESO_Dialogs.FAST_TRAVEL_CONFIRM, "finishedCallback", function(dialog)
+        local data = dialog.data
+        local session = data and data.geurtsShrineSession
+        if not session or shrineSession ~= session then return end
+        if data.confirmedFastTravel then
+            shrineSession = nil
+        else
+            zo_callLater(function() ReturnToPicker(session) end, 0)
+        end
+    end)
+end
+
+function travel.Suspend()
+    preferredQuestId = nil
+    CloseShrineSession(false)
 end

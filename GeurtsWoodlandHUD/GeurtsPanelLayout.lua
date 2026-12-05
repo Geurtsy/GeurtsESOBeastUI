@@ -184,7 +184,8 @@ function layout:PositionTarget(control, key, redraw)
             redraw()
         end,
         reset = function()
-            self.settings[key] = nil
+            local position = self.defaults[key]
+            self.settings[key] = position and {x = position.x, y = position.y} or nil
             redraw()
         end,
     }
@@ -202,7 +203,8 @@ function layout:OffsetTarget(control, keys, redraw, parent, parentLayout)
             redraw()
         end,
         reset = function()
-            self.settings[keys.x], self.settings[keys.y] = keys.defaultX or 0, keys.defaultY or 0
+            self.settings[keys.x] = keys.defaultX or self.defaults[keys.x] or 0
+            self.settings[keys.y] = keys.defaultY or self.defaults[keys.y] or 0
             redraw()
         end,
     }
@@ -246,7 +248,7 @@ end
 function layout:ResetTarget(target, positionOnly)
     self.resetPriority = target
     if not positionOnly then
-        if target.resize then target.resize(1) end
+        if target.resize then target.resize(self.defaults.panelScales and self.defaults.panelScales[target.sizeKey] or 1) end
         if target.resetSize then target.resetSize() end
     end
     target.reset()
@@ -321,8 +323,9 @@ function layout:StartDrag(target, surface, corner)
     EVENT_MANAGER:RegisterForUpdate(NAME, 16, function() self:Move() end)
 end
 
-function layout:Initialize(root, settings, style)
+function layout:Initialize(root, settings, style, defaults)
     self.root, self.settings, self.targets, self.surfaces, self.corners = root, settings, {}, {}, {}
+    self.defaults = defaults or {}
     self.settings.panelScales = self.settings.panelScales or {}
     local colors = style.colors
     local menu = WINDOW_MANAGER:CreateTopLevelWindow(NAME .. "ResetMenu")
