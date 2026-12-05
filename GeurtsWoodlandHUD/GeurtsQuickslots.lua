@@ -2,6 +2,7 @@ local trace = GeurtsESOBeastLog.For("HUD", "Quickslots")
 local CATEGORY = HOTBAR_CATEGORY_QUICKSLOT_WHEEL
 local EMPTY_ICON = "EsoUI/Art/Quickslots/quickslot_emptySlot.dds"
 local ROWS_PER_PAGE = 11
+local PICKER_NAME = "GeurtsWoodlandQuickslotPicker"
 local picker = {}
 local drag = {}
 local modifierLabels = { [KEY_CTRL] = "C", [KEY_ALT] = "A", [KEY_SHIFT] = "S", [KEY_COMMAND] = "Cmd" }
@@ -23,7 +24,35 @@ local validators = {
     [ACTION_TYPE_QUICK_CHAT] = IsValidQuickChatForSlot,
 }
 
-local function ReadOptions(slot)
+local function AddNonInventoryOptions(CanAddAction, AddAction)
+    local collectibles = ZO_COLLECTIBLE_DATA_MANAGER:GetAllCollectibleDataObjects(
+        { ZO_CollectibleCategoryData.IsStandardCategory },
+        { ZO_CollectibleData.IsUnlocked, ZO_CollectibleData.IsValidForPlayer, ZO_CollectibleData.IsSlottable })
+    for _, data in ipairs(collectibles) do
+        local id = data:GetId()
+        if CanAddAction(ACTION_TYPE_COLLECTIBLE, id) then
+            AddAction(ACTION_TYPE_COLLECTIBLE, id, "Collectible", data:GetNameWithNickname(), data:GetIcon())
+        end
+    end
+    for index = 1, GetNumEmotes() do
+        local slashName, category, id, name = GetEmoteInfo(index)
+        local collectibleId = slashName ~= "" and GetEmoteCollectibleId(index)
+        if slashName ~= "" and (not collectibleId or IsCollectibleUnlocked(collectibleId))
+            and CanAddAction(ACTION_TYPE_EMOTE, id) then
+            AddAction(ACTION_TYPE_EMOTE, id, "Emote", zo_strformat(SI_PLAYER_EMOTE_NAME, name),
+                PLAYER_EMOTE_MANAGER:GetSharedEmoteIconForCategory(category))
+        end
+    end
+    local quickChatIcon
+    for _, id in ipairs(QUICK_CHAT_MANAGER:BuildQuickChatList()) do
+        if CanAddAction(ACTION_TYPE_QUICK_CHAT, id) then
+            quickChatIcon = quickChatIcon or GetQuickChatCategoryKeyboardIcons()
+            AddAction(ACTION_TYPE_QUICK_CHAT, id, "Quick chat", QUICK_CHAT_MANAGER:GetFormattedQuickChatName(id), quickChatIcon)
+        end
+    end
+end
+
+local function ReadOptions(slot, previous)
     local options = {}
     local function Add(kind, name, icon, data)
         if not name or name == "" then return end
@@ -54,15 +83,6 @@ local function ReadOptions(slot)
     AddBag(BAG_BACKPACK)
     if IsCurrentCampaignVengeanceRuleset() then AddBag(BAG_VENGEANCE) end
 
-    local collectibles = ZO_COLLECTIBLE_DATA_MANAGER:GetAllCollectibleDataObjects(
-        { ZO_CollectibleCategoryData.IsStandardCategory },
-        { ZO_CollectibleData.IsUnlocked, ZO_CollectibleData.IsValidForPlayer, ZO_CollectibleData.IsSlottable })
-    for _, data in ipairs(collectibles) do
-        local id = data:GetId()
-        if CanAddAction(ACTION_TYPE_COLLECTIBLE, id) then
-            AddAction(ACTION_TYPE_COLLECTIBLE, id, "Collectible", data:GetNameWithNickname(), data:GetIcon())
-        end
-    end
     for _, questItems in pairs(SHARED_INVENTORY:GenerateFullQuestCache()) do
         for _, data in pairs(questItems) do
             local id = data.questItemId
@@ -71,24 +91,23 @@ local function ReadOptions(slot)
             end
         end
     end
-    for index = 1, GetNumEmotes() do
-        local slashName, category, id, name = GetEmoteInfo(index)
-        local collectibleId = slashName ~= "" and GetEmoteCollectibleId(index)
-        if slashName ~= "" and (not collectibleId or IsCollectibleUnlocked(collectibleId))
-            and CanAddAction(ACTION_TYPE_EMOTE, id) then
-            AddAction(ACTION_TYPE_EMOTE, id, "Emote", zo_strformat(SI_PLAYER_EMOTE_NAME, name),
-                PLAYER_EMOTE_MANAGER:GetSharedEmoteIconForCategory(category))
+    if previous then
+        for _, option in ipairs(previous) do
+            if not option.bag and option.actionType ~= ACTION_TYPE_QUEST_ITEM then
+                options[#options + 1] = option
+            end
         end
-    end
-    local quickChatIcon
-    for _, id in ipairs(QUICK_CHAT_MANAGER:BuildQuickChatList()) do
-        if CanAddAction(ACTION_TYPE_QUICK_CHAT, id) then
-            quickChatIcon = quickChatIcon or GetQuickChatCategoryKeyboardIcons()
-            AddAction(ACTION_TYPE_QUICK_CHAT, id, "Quick chat", QUICK_CHAT_MANAGER:GetFormattedQuickChatName(id), quickChatIcon)
-        end
+    else
+        AddNonInventoryOptions(CanAddAction, AddAction)
     end
 
-    table.sort(options, function(left, right) return left.search < right.search end)
+    table.sort(options, function(left, right)
+        if left.search ~= right.search then return left.search < right.search end
+        if left.actionType ~= right.actionType then return left.actionType < right.actionType end
+        if left.bag ~= right.bag then return left.bag < right.bag end
+        if left.bag then return left.index < right.index end
+        return left.id < right.id
+    end)
     return options
 end
 
@@ -225,9 +244,17 @@ function drag:Attach(bar, slots, onStart)
     end)
 end
 
+function picker:CancelInventoryRefresh()
+    if not self.inventoryRefresh then return end
+    zo_removeCallLater(self.inventoryRefresh)
+    self.inventoryRefresh = nil
+end
+
 function picker:Close()
     if not self.slot then return end
     self.slot = nil
+    self:CancelInventoryRefresh()
+    for _, row in ipairs(self.rows) do row.pressedOption = nil end
     self.search:LoseFocus()
     self.control:SetHidden(true)
 end
@@ -251,7 +278,8 @@ function picker:ShowPage(page)
     self.next:SetEnabled(self.page < pageCount)
 end
 
-function picker:Filter()
+function picker:Filter(page, keepStatus)
+    if not self.slot then return end
     local query = zo_strlower(self.search:GetText())
     local actionType, itemType = self.activeFilter.actionType, self.activeFilter.itemType
     self.matches = {}
@@ -262,8 +290,8 @@ function picker:Filter()
         end
     end
     trace.Sample("search", "active", query ~= "", "matches", #self.matches)
-    self.status:SetText("")
-    self:ShowPage(1)
+    if not keepStatus then self.status:SetText("") end
+    self:ShowPage(page or 1)
 end
 
 function picker:SelectFilter(filter)
@@ -279,9 +307,11 @@ function picker:Open(slot, action)
     if not slot or slot < 1 then return end
     self.slot, self.action = slot, action
     self.options = ReadOptions(slot)
+    self:CancelInventoryRefresh()
+    for _, row in ipairs(self.rows) do row.pressedOption = nil end
     trace.Event("picker-open", slot, "options", #self.options)
     self.title:SetText("QuickSlot " .. slot)
-    self.clear:SetHidden(not IsSlotUsed(slot, CATEGORY))
+    self:UpdateClearButton()
     self:UpdateBinding()
     self.search:SetText("", true)
     self:SelectFilter(filters[1])
@@ -304,6 +334,37 @@ function picker:UpdateBinding()
     if not self.slot then return end
     local key = ZO_Keybindings_GetHighestPriorityBindingStringFromAction(self.action, KEYBIND_TEXT_OPTIONS_FULL_NAME)
     self.bindLabel:SetText(key and key ~= "" and "Hotkey: " .. key or "Set Hotkey")
+end
+
+function picker:UpdateClearButton()
+    if self.slot then self.clear:SetHidden(not IsSlotUsed(self.slot, CATEGORY)) end
+end
+
+function picker:QueueInventoryRefresh()
+    if not self.slot or self.inventoryRefresh then return end
+    local refresh
+    refresh = zo_callLater(function()
+        if self.inventoryRefresh ~= refresh then return end
+        self.options = ReadOptions(self.slot, self.options)
+        self.inventoryRefresh = nil
+        self:UpdateClearButton()
+        self:Filter(self.page, true)
+    end, 100)
+    self.inventoryRefresh = refresh
+end
+
+function picker:RegisterRefreshEvents()
+    local function QueueRefresh() self:QueueInventoryRefresh() end
+    EVENT_MANAGER:RegisterForEvent(PICKER_NAME, EVENT_INVENTORY_FULL_UPDATE, QueueRefresh)
+    EVENT_MANAGER:RegisterForEvent(PICKER_NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, function(_, bag)
+        if bag == BAG_BACKPACK or (bag == BAG_VENGEANCE and IsCurrentCampaignVengeanceRuleset()) then QueueRefresh() end
+    end)
+    SHARED_INVENTORY:RegisterCallback("FullQuestUpdate", QueueRefresh)
+    SHARED_INVENTORY:RegisterCallback("SingleQuestUpdate", QueueRefresh)
+    EVENT_MANAGER:RegisterForEvent(PICKER_NAME, EVENT_HOTBAR_SLOT_UPDATED, function(_, slot, category)
+        if category == CATEGORY and slot == self.slot then self:UpdateClearButton() end
+    end)
+    EVENT_MANAGER:RegisterForEvent(PICKER_NAME, EVENT_ACTION_SLOTS_ALL_HOTBARS_UPDATED, function() self:UpdateClearButton() end)
 end
 
 function picker:Bind()
@@ -334,7 +395,9 @@ function picker:Choose(option)
     else
         trace.Event("assignment-rejected", self.slot)
         self.options = ReadOptions(self.slot)
-        self:Filter()
+        self:CancelInventoryRefresh()
+        self:UpdateClearButton()
+        self:Filter(self.page)
         self.status:SetText("ESO couldn't assign that option. Try another one.")
     end
 end
@@ -358,7 +421,7 @@ function picker:Initialize(parent, ui)
         local fit = math.min((GuiRoot:GetWidth() - 24) / width, (GuiRoot:GetHeight() - 24) / height)
         if fit > 0 then panel:SetScale(math.min(1, fit)) end
     end
-    EVENT_MANAGER:RegisterForEvent("GeurtsWoodlandQuickslotPicker", EVENT_SCREEN_RESIZED, FitToScreen)
+    EVENT_MANAGER:RegisterForEvent(PICKER_NAME, EVENT_SCREEN_RESIZED, FitToScreen)
     FitToScreen()
     local background = ui.Backdrop(panel, width, height, 0, 0, colors.panel, colors.border)
     ui.RoundPanel(background)
@@ -401,7 +464,14 @@ function picker:Initialize(parent, ui)
     for index = 1, ROWS_PER_PAGE do
         local row = {}
         row.button = ui.Button(panel, contentWidth, rowHeight, 14, listTop + (index - 1) * rowStep,
-            function() self:Choose(row.option) end, { rounded = true })
+            function()
+                local option = row.pressedOption or row.option
+                row.pressedOption = nil
+                self:Choose(option)
+            end, { rounded = true })
+        row.button:SetHandler("OnMouseDown", function(_, button)
+            if button == MOUSE_BUTTON_INDEX_LEFT then row.pressedOption = row.option end
+        end)
         row.button:SetHandler("OnMouseWheel", Scroll)
         row.icon = ui.Control(row.button, CT_TEXTURE, 30, 30, 5, 3)
         row.icon:SetDrawLayer(DL_CONTROLS)
@@ -415,6 +485,7 @@ function picker:Initialize(parent, ui)
     self.previous = Button("Previous", 98, 14, footerTop, function() self:ShowPage(self.page - 1) end)
     self.next = Button("Next", 98, width - 112, footerTop, function() self:ShowPage(self.page + 1) end)
     self.pages = ui.Label(panel, 130, 30, (width - 130) / 2, footerTop, 15, colors.text, TEXT_ALIGN_CENTER)
+    self:RegisterRefreshEvents()
 end
 
 GeurtsWoodlandQuickslotPicker = picker
