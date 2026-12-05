@@ -621,7 +621,7 @@ function tracker:Render(quests, visible, global)
         if quest then
             style.Color(row.title, quest.focused and style.colors.gold or style.colors.text)
             row.title:SetText(quest.name)
-            local location = ReadLocation(quest.index)
+            local location = self.settings.showQuestLocation and ReadLocation(quest.index) or ""
             row.location:SetText(location)
             row.location:SetHidden(location == "")
             style.Anchor(row.objective, TOPLEFT, row.details, 0, location == "" and 19 or 33)

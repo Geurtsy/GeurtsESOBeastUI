@@ -10,7 +10,16 @@ local HEIGHT = LIST_TOP + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
 local MIN_HEIGHT = LIST_TOP + 3 * ROW_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
 local XP_ICON = "EsoUI/Art/Icons/Icon_Experience.dds"
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
-local RECENT_SECONDS, PULSE_BEATS = 12, 3
+local PULSE_BEATS = 3
+local RECORD_SETTINGS = {
+    Item = "recordLootItems",
+    ["Quest item"] = "recordLootQuestItems",
+    Currency = "recordLootCurrency",
+    ["Player XP"] = "recordLootPlayerXP",
+    ["Companion XP"] = "recordLootCompanionXP",
+    ["Antiquity lead"] = "recordLootLeads",
+    Collectible = "recordLootCollectibles",
+}
 
 local function NormalizeLimit(value)
     value = tonumber(value) or DEFAULT_LIMIT
@@ -66,11 +75,12 @@ end
 function log:HighlightRecent()
     local now = GetTimeStamp()
     local anyRecent = false
+    local seconds = self.settings.lootLogHighlightSeconds
     for _, row in ipairs(self.rows) do
         local strength = 0
-        if row.entry then
+        if row.entry and seconds > 0 then
             local age = math.max(0, now - row.entry.timestamp)
-            strength = math.max(0, 1 - age / RECENT_SECONDS)
+            strength = math.max(0, 1 - age / seconds)
         end
         if strength ~= row.recentStrength then
             row.highlight:SetAlpha(strength * 0.24)
@@ -164,6 +174,7 @@ function log:Clear()
 end
 
 function log:Record(kind, name, amount, icon, detail, link)
+    if not self.settings.recordLoot or not self.settings[RECORD_SETTINGS[kind]] then return end
     if not name or name == "" or not amount or amount <= 0 then return end
     local entry = {
         kind = kind, name = name, amount = amount, icon = icon, detail = detail, link = link,
@@ -174,7 +185,9 @@ function log:Record(kind, name, amount, icon, detail, link)
     if self.offset > 0 then self.offset = self.offset + 1 end
     self:Trim()
     -- Rewards delivered together share one pulse. Each entry keeps its own highlight.
-    if self.visible and not self.pulseStarted then self.pulseStarted = GetFrameTimeSeconds() end
+    if self.visible and self.settings.lootLogPulse and not self.pulseStarted then
+        self.pulseStarted = GetFrameTimeSeconds()
+    end
     self:Render()
 end
 
@@ -404,6 +417,13 @@ function log:Initialize(parent, settings, style)
     end)
     self:Anchor()
     self:RegisterEvents()
+end
+
+function log:ApplyAppearance(opacity)
+    self.panel:SetAlpha(opacity)
+    if not self.settings.lootLogPulse then self:StopPulse() end
+    self:Anchor()
+    self:Render()
 end
 
 function log:SetVisible(visible)

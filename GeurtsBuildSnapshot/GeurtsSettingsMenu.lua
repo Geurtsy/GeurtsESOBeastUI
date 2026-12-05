@@ -34,11 +34,16 @@ local function AddInstalledSections()
     end
 end
 
-local function AddResetOption(name, controls)
-    local defaults = {}
+local function CollectDefaults(controls, defaults)
     for _, option in ipairs(controls) do
         if option.default ~= nil and option.setFunc then defaults[#defaults + 1] = option end
+        if option.type == "submenu" then CollectDefaults(option.controls, defaults) end
     end
+end
+
+local function AddResetOption(name, controls)
+    local defaults = {}
+    CollectDefaults(controls, defaults)
     if #defaults == 0 then return end
 
     controls[#controls + 1] = {

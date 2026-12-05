@@ -28,6 +28,12 @@ Download the versioned ZIP from the same release and extract **GeurtsWoodlandHUD
 
 The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBuildSnapshot** ZIPs. Extract each add-on folder you want into **AddOns**. The minimap uses Quest Map's **LibQuestData** for available quest-giver pins. Install Quest Map and its dependencies to use those pins. The HUD and minimap use the published defaults on new profiles and keep existing saved preferences. The HUD's **Reset ESO Beast UI settings** button restores the published HUD defaults.
 
+## Settings
+
+- **HUD** — Type **/esobeast**. Quick Settings puts feature visibility and native ESO UI controls in one place. Feature pages cover the HUD, Quest Tracker and Loot Log, and **Advanced** holds alert visuals, marker colours, frame padding and panel offsets.
+- **Minimap** — Type **/beastmapsettings** or open **Settings > Addons > Geurts ESOBeast Minimap**. Set the size, opacity and world guide range. The minimap's **Options** button also gives quick access to pin visibility and range. Expand **Advanced** for world labels and frame padding.
+- **Build Snapshot** — Open **Settings > Addons > Geurts > Build Snapshot** for automatic capture, manual capture and guild export settings. Expand **Advanced** for snapshot contents and capture timing.
+
 ## QuickSlots
 
 Free the HUD cursor, then left-click an empty QuickSlot or right-click a filled QuickSlot to open the picker. Filter by **Items**, **Food**, **Potions**, **Collectibles**, **Quest Items**, **Emotes**, or **Quick Chat**. Search within that category and click an option to assign it to the slot.

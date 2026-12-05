@@ -149,8 +149,12 @@ local DEFAULTS = {
     primaryStat = "magicka",
     showSkills = true, bothSkills = true, showQuickslots = true,
     interactionPlacement = "standalone", showCursorHotkey = false,
-    lootLogLimit = 100, lootLogEntries = {},
-    showQuickslotWheel = true, showActiveQuickslot = true,
+    showWayshrineQuestPicker = true, interactionOffsetX = 0, interactionOffsetY = 52,
+    showLootLog = true, recordLoot = true, lootLogLimit = 100, lootLogEntries = {},
+    recordLootItems = true, recordLootQuestItems = true, recordLootCurrency = true,
+    recordLootPlayerXP = true, recordLootCompanionXP = true, recordLootLeads = true, recordLootCollectibles = true,
+    lootLogPulse = true, lootLogHighlightSeconds = 12,
+    showQuickslotWheel = true, showActiveQuickslot = true, allowQuickslotDrag = true,
     showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
     showSkillHotkeys = true, showSkillDurations = false, showSkillDurationBars = true,
@@ -165,9 +169,10 @@ local DEFAULTS = {
     buffTooltips = true, skillTooltips = true, quickslotTooltips = true, showBuffAbilityIds = false,
     attributeMax = false, attributePercent = false, groupMax = false, groupPercent = true,
     healthSectionWidth = 100,
-    showIndicators = true, repairWarningPercent = 20,
+    showIndicators = true, repairWarningPercent = 20, lowBagSpaceWarning = 0,
+    showFoodCountdown = true, foodExpiryWarningMinutes = 0,
     showQuestTracker = true, hideStockQuestTracker = true, unlockQuestTracker = true,
-    questTrackerScale = 100, questTrackerTrackedOnly = true,
+    questTrackerScale = 100, questTrackerTrackedOnly = true, showQuestLocation = true,
     questTrackerPosition = {x = 2601.1875, y = 912.572265625},
     questTrackerDimensions = {width = 391.7812001483, height = 745.734375},
     hideUnfinishedQuests = false, questMarkerOverrides = {},
@@ -1160,18 +1165,19 @@ local function UpdateIndicators()
     indicators.control:SetHidden(not visible)
     if not visible then return end
     local foodName, foodTime = ReadFoodStatus()
+    local showTimer = settings.showFoodCountdown and foodTime ~= nil
     local timerWidth = 0
-    if foodTime then
+    if showTimer then
         local _, time = FormatBuffTime(math.ceil(foodTime))
         local timerText = "·  " .. time
         timerWidth = math.ceil(indicators.foodTimer:GetStringWidth(timerText)) + 2
         indicators.foodTimer:SetWidth(timerWidth)
         indicators.foodTimer:SetText(timerText)
     end
-    indicators.foodTimer:SetHidden(not foodTime)
+    indicators.foodTimer:SetHidden(not showTimer)
     local statusX = activePalette == THEMES.matrix and 105 or indicatorLayout.statusX
     local statusWidth = indicatorLayout.width - statusX - indicatorLayout.inset
-    local nameWidth = statusWidth - (foodTime and timerWidth + 6 or 0)
+    local nameWidth = statusWidth - (showTimer and timerWidth + 6 or 0)
     local nameLabel = indicators.food
     local nameText = foodName or "Eat or Drink"
     if nameLabel:GetText() ~= nameText or nameLabel:GetWidth() ~= nameWidth then
@@ -1183,7 +1189,10 @@ local function UpdateIndicators()
         end
         nameLabel:SetText(nameText)
     end
-    SetThemedColor(nameLabel, foodName and COLORS.text or COLORS.cooldownText)
+    local foodExpiring = foodTime and foodTime <= settings.foodExpiryWarningMinutes * 60
+    local foodColor = foodName and not foodExpiring and COLORS.text or COLORS.cooldownText
+    SetThemedColor(nameLabel, foodColor)
+    SetThemedColor(indicators.foodTimer, foodExpiring and COLORS.cooldownText or COLORS.text)
 
     local condition = ReadEquipmentCondition()
     local repair = condition and condition < settings.repairWarningPercent
@@ -1199,7 +1208,10 @@ local function UpdateIndicators()
     end
     SetThemedColor(indicators.gear, repair and COLORS.cooldownText or COLORS.text)
 
-    indicatorLayout.SetCapacity(indicators.bagSpace, GetNumBagUsedSlots(BAG_BACKPACK), GetBagUseableSize(BAG_BACKPACK))
+    local used, capacity = GetNumBagUsedSlots(BAG_BACKPACK), GetBagUseableSize(BAG_BACKPACK)
+    indicatorLayout.SetCapacity(indicators.bagSpace, used, capacity)
+    local warnBag = settings.lowBagSpaceWarning > 0 and capacity > 0 and capacity - used <= settings.lowBagSpaceWarning
+    SetThemedColor(indicators.bagSpace, warnBag and COLORS.cooldownText or COLORS.text)
     indicatorLayout.SetCapacity(indicators.bankSpace,
         GetNumBagUsedSlots(BAG_BANK) + GetNumBagUsedSlots(BAG_SUBSCRIBER_BANK),
         GetBagUseableSize(BAG_BANK) + GetBagUseableSize(BAG_SUBSCRIBER_BANK))
@@ -2430,7 +2442,7 @@ local function CreateQuickslots(parent)
         CloseHoveredTooltip()
         hoveredSlot = nil
         GeurtsWoodlandQuickslotPicker:Close()
-    end)
+    end, function() return settings.allowQuickslotDrag end)
     local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
     active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true, true)
@@ -3371,20 +3383,17 @@ function playerLayout:PositionInteractionPanel(width, height, x, top, scale)
 end
 
 function playerLayout:PositionStandaloneInteraction()
-    local upkeep = indicators.control
-    local width = math.min(upkeep:GetWidth() + 64, (root:GetWidth() - 20) / matrix.panelPulseScale)
     local control = self.interaction.control
     local scale = self.panels:Scale("interaction")
+    local width = math.min(360, (root:GetWidth() - 20) / (scale * matrix.panelPulseScale))
     control:SetScale(scale)
     self.interaction:Layout(width / self.widthRatio, 82, self.widthRatio, activePalette, settings.playerSectionGap / scale)
     local position = settings.interactionPosition
     control:ClearAnchors()
     if position then
         control:SetAnchor(TOPLEFT, root, TOPLEFT, position.x, position.y)
-    elseif settings.showIndicators then
-        control:SetAnchor(TOP, upkeep, BOTTOM, 0, settings.playerSectionGap)
     else
-        control:SetAnchor(TOP, upkeep, TOP)
+        control:SetAnchor(TOP, root, CENTER, settings.interactionOffsetX, settings.interactionOffsetY)
     end
 end
 
@@ -3770,7 +3779,7 @@ local function ApplySettings()
     matrix.UpdateCompass()
     matrix.UpdateChatFrame()
     questTracker:Refresh()
-    playerLayout.lootLog:Anchor()
+    playerLayout.lootLog:ApplyAppearance(opacity)
     cursorHotkey:Anchor()
     nextDetailRefresh = 0
     if ticking then Refresh() end
@@ -3779,10 +3788,10 @@ end
 local function UpdateRunning()
     local shouldTick = settings.enabled and activeCharacter and sceneShowing
     playerLayout.interaction:ConfigureTravel(settings.enabled and activeCharacter and settings.showSkills
-        and settings.interactionPlacement ~= "off")
+        and settings.showWayshrineQuestPicker and settings.interactionPlacement ~= "off")
     cursorHotkey.control:SetHidden(not shouldTick or not settings.showCursorHotkey or IsInGamepadPreferredMode())
     questTracker:SetHUDState(activeCharacter, shouldTick)
-    playerLayout.lootLog:SetVisible(shouldTick)
+    playerLayout.lootLog:SetVisible(shouldTick and settings.showLootLog)
     if shouldTick == ticking then return end
     ticking = shouldTick
     playerLayout.trace.Event("renderer", ticking == true)
@@ -4075,7 +4084,7 @@ function playerLayout:OpenSettings()
     return true
 end
 
-function playerLayout:RegisterSettingsWindow(menu, quickSettings, features)
+function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, advanced)
     local name = "|c62FFA6Geurts|r ESO Beast"
     local id = KEYBOARD_OPTIONS.currentPanelId
     KEYBOARD_OPTIONS.currentPanelId = id + 1
@@ -4207,6 +4216,11 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features)
         for index, category in ipairs(features) do
             AddSidebarButton(category, contentY + 76 + (index - 1) * 38)
         end
+        local advancedY = contentY + 76 + #features * 38 + 12
+        local advancedDivider = matrix.Solid(window, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
+        advancedDivider:SetDimensions(sidebarWidth - 16, 1)
+        advancedDivider:SetAnchor(TOPLEFT, window, TOPLEFT, inset + 8, advancedY - 9)
+        AddSidebarButton(advanced, advancedY)
         CALLBACK_MANAGER:RegisterCallback("LAM-RefreshPanel", RefreshControls)
         SelectCategory(quickSettings)
         fragment = ZO_FadeSceneFragment:New(window, true, 100)
@@ -4265,7 +4279,7 @@ local function RegisterSettings()
         "Sets the minimum gap between visible HUD panels and sections.")
     local interaction = {
         type = "dropdown", name = "Interaction panel", default = DEFAULTS.interactionPlacement,
-        choices = {"Off", "Replace ability bars", "Replace attributes bar", "Separate below Food / Drink"},
+        choices = {"Off", "Replace ability bars", "Replace attributes bar", "Near the crosshair"},
         choicesValues = {"off", "abilities", "attributes", "standalone"},
         tooltip = "Choose where interaction and respawn prompts appear on the player HUD.",
         getFunc = function() return settings.interactionPlacement end,
@@ -4274,7 +4288,17 @@ local function RegisterSettings()
     local cursorKey = Checkbox("Show Cursor Key", "showCursorHotkey",
         "Show the cursor hotkey and binding controls above the player buffs.")
     local quickSettings = {name = "Quick Settings", controls = {
-        enabled, scale, opacity, spacing, interaction, cursorKey,
+        enabled, scale, opacity, interaction, cursorKey,
+        { type = "header", name = "Show on HUD" },
+        Checkbox("Player attributes", "showAttributes"),
+        Checkbox("Player buffs", "showBuffs"),
+        Checkbox("Ability bars", "showSkills"),
+        Checkbox("Potions and quickslots", "showQuickslots"),
+        Checkbox("Party frames", "showGroup"),
+        Checkbox("Companion frame", "showCompanion", nil, true),
+        Checkbox("Upkeep panel", "showIndicators"),
+        Checkbox("Quest tracker", "showQuestTracker"),
+        Checkbox("Loot Log panel", "showLootLog"),
         { type = "header", name = "Native ESO UI" },
         Checkbox("Hide ESO resource bars", "hideDefaultAttributes",
             "Hide ESO's Health, Magicka and Stamina bars while ESO Beast shows them. Applies to mount stamina when its ESO Beast meter is enabled."),
@@ -4293,13 +4317,15 @@ local function RegisterSettings()
         Checkbox("Replace ESO compass frame", "replaceDefaultCompass",
             "Use the Matrix compass frame and bearing display when the Matrix theme is selected."),
     }}
+    local function ResetLootLayout()
+        local panels = playerLayout.panels
+        panels:ResetTarget(panels.targets[playerLayout.lootLog.panel])
+    end
     local features = {
         { name = "Player Attributes", controls = {
             Checkbox("Player attributes", "showAttributes", "Magicka, Health, Stamina, and their secondary meters."),
             { type = "header", name = "Resource values" },
             Checkbox("Maximum attribute values", "attributeMax"), Checkbox("Attribute percentages", "attributePercent"),
-            Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
-                "Widens the center attribute column containing Health and Shield."),
             { type = "header", name = "Secondary meters" },
             Checkbox("Player shield bar", "showPlayerShield"), Checkbox("XP bar", "showXP"),
             Checkbox("XP current / required", "showXPProgress"), Checkbox("Mount stamina bar", "showMountStamina"),
@@ -4307,19 +4333,7 @@ local function RegisterSettings()
             Checkbox("Player low health alerts", "playerHealthAlerts", "Enlarge and pulse the attribute panel below the health threshold."),
             Slider("Player low health threshold (%)", "playerHealthAlertThreshold", 1, 100,
                 "The attribute panel alerts when your health falls below this percentage."),
-            Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
-                "Increases the attribute panel's width and height during resource alerts."),
-            Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
-                "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
-            ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
             { type = "header", name = "Low Magicka and Stamina" },
-            {
-                type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
-                choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
-                tooltip = "Health alerts come first. The primary stat takes priority when both Magicka and Stamina are low.",
-                getFunc = function() return settings.primaryStat end,
-                setFunc = function(value) SetOption("primaryStat", value) end,
-            },
             Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Enlarge the attribute panel and pulse blue when Magicka is low."),
             Slider("Player low Magicka threshold (%)", "playerMagickaAlertThreshold", 1, 100,
                 "The blue attribute panel alert starts below this percentage."),
@@ -4340,7 +4354,7 @@ local function RegisterSettings()
             { type = "header", name = "Buff readouts" },
             Checkbox("Permanent buffs", "showPermanentBuffs", "Include effects without an expiry timer, such as Mundus boons."),
             Checkbox("Buff countdowns", "showBuffTimers"), Checkbox("Buff stack counts", "showBuffStacks"),
-            Checkbox("Buff hover tooltips", "buffTooltips"), Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
+            Checkbox("Buff hover tooltips", "buffTooltips"),
         } },
         { name = "Ability Bars", controls = {
             Checkbox("Ability bars", "showSkills"),
@@ -4351,16 +4365,9 @@ local function RegisterSettings()
             { type = "header", name = "Effect timers" },
             Checkbox("Ability duration countdowns", "showSkillDurations", "Shows seconds remaining on each active ability effect."),
             Checkbox("Ability duration bars", "showSkillDurationBars", "Shows a vertical bar for time remaining on an active ability effect."),
-            Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
-                "Changes the width of the vertical duration bars and the preview."),
-            ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
             { type = "header", name = "Expiry feedback" },
-            Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
-                "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
             Checkbox("Floating ability expiry alerts", "showSkillExpiryAlerts",
                 "Shows an ability's icon, hotkey and weapon bar when its timed effect ends, including abilities on a hidden weapon bar."),
-            Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
-                "Scales the whole floating alert, including its icon, text and hotkey."),
             {
                 type = "button", name = "Preview duration bar", reference = skillMotion.previewButton,
                 tooltip = "Watch a sample ability shrink as its timer drains, then expand when the effect ends.",
@@ -4368,10 +4375,16 @@ local function RegisterSettings()
             },
             { type = "custom", minHeight = 0, maxHeight = 80, createFunc = CreateSkillPreview },
             Checkbox("Ability cooldown counters", "showSkillCooldowns"), Checkbox("Ability hover tooltips", "skillTooltips"),
-            Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
-                "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
         } },
-        { name = "Interaction & Cursor", controls = { interaction, cursorKey } },
+        { name = "Interaction & Cursor", controls = {
+            interaction, cursorKey,
+            Checkbox("Wayshrine quest picker", "showWayshrineQuestPicker",
+                "Offer quest destinations on the travel screen when the interaction panel and ability bars are enabled."),
+            { type = "button", name = "Reset interaction panel position",
+                func = function() SetOption("interactionPosition", nil) end },
+            { type = "button", name = "Reset Cursor Key position",
+                func = function() SetOption("cursorKeyPosition", nil) end },
+        } },
         { name = "Quickslots & Potions", controls = {
             Checkbox("Potions and quickslots", "showQuickslots"),
             { type = "header", name = "Slots on screen" },
@@ -4379,6 +4392,8 @@ local function RegisterSettings()
             Checkbox("Selected potion or quickslot", "showActiveQuickslot"),
             Checkbox("Quickslot hotkeys", "showQuickslotHotkeys"), Checkbox("Quickslot item counts", "showQuickslotCount"),
             Checkbox("Quickslot cooldowns", "showQuickslotCooldowns"), Checkbox("Quickslot hover tooltips", "quickslotTooltips"),
+            Checkbox("Allow dragging QuickSlot assignments", "allowQuickslotDrag",
+                "Turn off to prevent moving and swapping items while clicking QuickSlots."),
         } },
         { name = "Party & Companion", controls = {
             { type = "header", name = "Party cards" },
@@ -4396,11 +4411,6 @@ local function RegisterSettings()
             Checkbox("Low health alerts", "groupHealthAlerts", "Enlarge and pulse group frames below the health threshold."),
             Slider("Low health alert threshold (%)", "groupHealthAlertThreshold", 1, 100,
                 "Group frames grow and pulse when the member's health falls below this percentage."),
-            Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
-                "Increases the frame's width and height by this percentage during an alert."),
-            Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
-                "Higher values pulse faster. Zero keeps the highlight steady."),
-            ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
             {
                 type = "button", name = "Preview alert", reference = GROUP_PREVIEW_BUTTON,
                 tooltip = "Watch a sample party member drop below the chosen health threshold.",
@@ -4414,8 +4424,13 @@ local function RegisterSettings()
             { type = "header", name = "Shortcuts and warnings" },
             Checkbox("Eat, Drink and Repair buttons", "showInventoryShortcuts"),
             Checkbox("Reload UI button", "showReloadButton"),
+            Checkbox("Food and drink countdown", "showFoodCountdown"),
             Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
                 "Warns when any equipped item's durability falls below this percentage."),
+            Slider("Low backpack space warning (free slots)", "lowBagSpaceWarning", 0, 30,
+                "Highlight backpack capacity when free slots reach this number. Zero disables the warning."),
+            Slider("Food and drink warning (minutes left)", "foodExpiryWarningMinutes", 0, 15,
+                "Highlight the current buff when it is about to expire. Zero disables the early warning."),
             {
                 type = "button", name = "Reset indicator position",
                 func = function()
@@ -4426,6 +4441,10 @@ local function RegisterSettings()
         } },
         { name = "Quest Tracker", controls = {
             Checkbox("Quest tracker", "showQuestTracker", "Show the journal and quest actions on the HUD."),
+            Checkbox("Show tracked quest only", "questTrackerTrackedOnly",
+                "Keep the focused or tracked quest on screen. Turn off to see the full journal."),
+            Checkbox("Show quest locations", "showQuestLocation",
+                "Show a location line alongside each quest objective."),
             Slider("Quest tracker size (%)", "questTrackerScale", 75, 175,
                 "Resize the quest tracker and its text independently of the rest of the HUD.", 5),
             {
@@ -4435,14 +4454,21 @@ local function RegisterSettings()
                 end,
             },
             { type = "header", name = "Navigation markers" },
-            ColorPicker("Tracked quest marker colour", "trackedQuestMarkerColor",
-                "Changes tracked quest colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
-            ColorPicker("Untracked quest marker colour", "untrackedQuestMarkerColor",
-                "Changes untracked turn-in colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
-            ColorPicker("Unfinished quest marker colour", "unfinishedQuestMarkerColor",
-                "Changes untracked objective colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
             Checkbox("Hide unfinished quests", "hideUnfinishedQuests",
                 "Filter compass and world map quest markers. Focused quests, turn-ins and explicit Show choices stay visible."),
+        } },
+        { name = "Loot Log", controls = {
+            Checkbox("Show Loot Log panel", "showLootLog"),
+            Checkbox("Record new rewards", "recordLoot", "Pause recording without clearing your history. Recording can continue while the panel is hidden."),
+            { type = "header", name = "Record these rewards" },
+            Checkbox("Items", "recordLootItems"),
+            Checkbox("Quest items", "recordLootQuestItems"),
+            Checkbox("Currency", "recordLootCurrency"),
+            Checkbox("Player XP", "recordLootPlayerXP"),
+            Checkbox("Companion XP", "recordLootCompanionXP"),
+            Checkbox("Antiquity leads", "recordLootLeads"),
+            Checkbox("Collectibles", "recordLootCollectibles"),
+            { type = "button", name = "Reset Loot Log layout", func = ResetLootLayout },
         } },
         { name = "Chat", controls = {
             { type = "header", name = "Chat window appearance" },
@@ -4451,10 +4477,6 @@ local function RegisterSettings()
             Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the active Matrix frame and input border."),
             Slider("Idle fade amount (%)", "chatFadeAmount", 0, 100,
                 "Dims the Matrix frame, messages, and buttons together when idle. A minimum brightness keeps them visible."),
-            { type = "header", name = "Frame padding" },
-            Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),
-            Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
-            Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
         } },
         { name = "Appearance", controls = {
             {
@@ -4470,8 +4492,11 @@ local function RegisterSettings()
                 warning = "Restore the default ESO Beast UI settings and positions?",
                 func = function()
                     for key, value in pairs(DEFAULTS) do
-                        settings[key] = playerLayout.CopyDefault(value)
+                        if key ~= "lootLogEntries" and key ~= "lootLogLimit" then
+                            settings[key] = playerLayout.CopyDefault(value)
+                        end
                     end
+                    ResetLootLayout()
                     settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
                     settings.interactionPosition, settings.cursorKeyPosition = nil, nil
                     questTracker:Anchor()
@@ -4481,8 +4506,61 @@ local function RegisterSettings()
         } },
     }
 
-    local positions = {
-        { type = "header", name = "Panel sizing" },
+    local advancedControls = {
+        { type = "header", name = "Player attributes and alerts" },
+        Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
+            "Widens the center attribute column containing Health and Shield."),
+        Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
+            "Increases the attribute panel's width and height during resource alerts."),
+        Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
+            "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
+        ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
+        {
+            type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
+            choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
+            tooltip = "Health alerts come first. The primary stat takes priority when both Magicka and Stamina are low.",
+            getFunc = function() return settings.primaryStat end,
+            setFunc = function(value) SetOption("primaryStat", value) end,
+        },
+        { type = "header", name = "Player buffs" },
+        Checkbox("Buff ability IDs in tooltips", "showBuffAbilityIds"),
+        { type = "header", name = "Ability bars" },
+        Slider("Ability duration bar thickness", "skillDurationBarWidth", 3, 9,
+            "Changes the width of the vertical duration bars and the preview."),
+        ColorPicker("Ability duration bar colour", "skillDurationBarColor", "Sets the colour of the vertical duration bars on both skill bars."),
+        Slider("Ability expiry pulse (seconds)", "skillExpiryPulseSeconds", 0.1, 3,
+            "Sets how long an ability expands and eases back to normal after its effect ends.", 0.1, 1),
+        Slider("Floating ability alert size (%)", "skillExpiryAlertSize", 75, 200,
+            "Scales the whole floating alert, including its icon, text and hotkey."),
+        Slider("Inactive skill bar opacity (%)", "backBarOpacity", 25, 100,
+            "Sets the opacity of inactive ability icons and hotkeys. Counters use the HUD opacity setting."),
+        { type = "header", name = "Party alerts" },
+        Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
+            "Increases the frame's width and height by this percentage during an alert."),
+        Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
+            "Higher values pulse faster. Zero keeps the highlight steady."),
+        ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
+        { type = "header", name = "Quest marker colours" },
+        ColorPicker("Tracked quest marker colour", "trackedQuestMarkerColor",
+            "Changes tracked quest colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+        ColorPicker("Untracked quest marker colour", "untrackedQuestMarkerColor",
+            "Changes untracked turn-in colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+        ColorPicker("Unfinished quest marker colour", "unfinishedQuestMarkerColor",
+            "Changes untracked objective colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+        { type = "header", name = "Interaction panel" },
+        Slider("Crosshair horizontal offset", "interactionOffsetX", -300, 300,
+            "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
+        Slider("Crosshair vertical offset", "interactionOffsetY", -300, 300,
+            "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
+        { type = "header", name = "Chat frame padding" },
+        Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),
+        Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
+        Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
+        { type = "header", name = "Loot Log" },
+        Checkbox("Pulse on new rewards", "lootLogPulse"),
+        Slider("Highlight new rewards (seconds)", "lootLogHighlightSeconds", 0, 60,
+            "Zero disables the recent reward highlight."),
+        { type = "header", name = "Panel layout" },
         Slider("Player HUD width (%)", "playerWidth", 100, 150),
         Slider("Player HUD height (%)", "playerHeight", 100, 150),
         Slider("Group frame width (%)", "groupWidth", 100, 150),
@@ -4499,10 +4577,10 @@ local function RegisterSettings()
     }
     for _, id in ipairs({"buffs", "attributes", "quickslots", "abilities"}) do
         local section = playerLayout.sections[id]
-        positions[#positions + 1] = Slider(section.name .. " horizontal", section.x, -1400, 1400)
-        positions[#positions + 1] = Slider(section.name .. " vertical", section.y, -900, 900)
+        advancedControls[#advancedControls + 1] = Slider(section.name .. " horizontal", section.x, -1400, 1400)
+        advancedControls[#advancedControls + 1] = Slider(section.name .. " vertical", section.y, -900, 900)
     end
-    positions[#positions + 1] = {
+    advancedControls[#advancedControls + 1] = {
         type = "button", name = "Reset section positions",
         func = function()
             for _, section in pairs(playerLayout.sections) do
@@ -4511,8 +4589,7 @@ local function RegisterSettings()
             ApplySettings()
         end,
     }
-    features[#features + 1] = { name = "Panel Layout", controls = positions }
-    playerLayout:RegisterSettingsWindow(menu, quickSettings, features)
+    playerLayout:RegisterSettingsWindow(menu, quickSettings, features, {name = "Advanced", controls = advancedControls})
     local shortcut = {
         type = "button", name = "Open ESO Beast UI settings",
         func = function() playerLayout:OpenSettings() end,

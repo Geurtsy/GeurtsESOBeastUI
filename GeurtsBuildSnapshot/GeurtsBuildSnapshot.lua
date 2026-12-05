@@ -34,6 +34,14 @@ local captureQueued = false
 local skillsDirty = true
 local keybindingsDirty = true
 local saved
+local defaults = {
+    captureOnLogin = true,
+    captureOnChange = true,
+    captureDelayMs = 150,
+    includeSkillMenu = true,
+    includeKeybindings = true,
+    includeGuildCharacters = true,
+}
 
 local function CleanName(name)
     if name and name ~= "" then
@@ -312,19 +320,25 @@ local function CaptureBuild(forceRefresh)
     local capturedAt = GetTimeStamp()
     trace.Sample("capture", "forced", forceRefresh == true, "skill-tree-dirty", skillsDirty, "bindings-dirty", keybindingsDirty)
     local previous = saved.characters[characterId]
-    local skillMenu = previous and previous.skillMenu
-    -- Skill trees only need rebuilding after skill changes or an explicit capture.
-    if forceRefresh or skillsDirty or not skillMenu then
-        local refreshedMenu = ReadSkillMenu(capturedAt)
-        skillsDirty = refreshedMenu == nil
-        skillMenu = refreshedMenu or skillMenu
+    local options = saved.options
+    local skillMenu, keybindings
+    if options.includeSkillMenu then
+        skillMenu = previous and previous.skillMenu
+        -- Rebuild the skill tree after skill changes or an explicit capture.
+        if forceRefresh or skillsDirty or not skillMenu then
+            local refreshedMenu = ReadSkillMenu(capturedAt)
+            skillsDirty = refreshedMenu == nil
+            skillMenu = refreshedMenu or skillMenu
+        end
     end
 
-    local keybindings = previous and previous.keybindings
-    if forceRefresh or keybindingsDirty or not keybindings then
-        local refreshedBindings = ReadKeybindings(capturedAt)
-        keybindingsDirty = refreshedBindings == nil
-        keybindings = refreshedBindings or keybindings
+    if options.includeKeybindings then
+        keybindings = previous and previous.keybindings
+        if forceRefresh or keybindingsDirty or not keybindings then
+            local refreshedBindings = ReadKeybindings(capturedAt)
+            keybindingsDirty = refreshedBindings == nil
+            keybindings = refreshedBindings or keybindings
+        end
     end
 
     saved.characters[characterId] = {
@@ -360,25 +374,23 @@ local function CaptureBuild(forceRefresh)
         },
         equipment = ReadEquipment(),
         skillMenu = skillMenu,
-        skillMenuUnavailable = skillsDirty or nil,
+        skillMenuUnavailable = options.includeSkillMenu and skillsDirty or nil,
         keybindings = keybindings,
-        keybindingsUnavailable = keybindingsDirty or nil,
+        keybindingsUnavailable = options.includeKeybindings and keybindingsDirty or nil,
     }
     return true
 end
 
 local function QueueCapture()
-    if not playerActive or captureQueued then
+    if not playerActive or not saved.options.captureOnChange or captureQueued then
         return
     end
 
     captureQueued = true
     zo_callLater(function()
         captureQueued = false
-        if playerActive then
-            CaptureBuild()
-        end
-    end, 150)
+        if playerActive and saved.options.captureOnChange then CaptureBuild() end
+    end, saved.options.captureDelayMs)
 end
 
 local function ExportGuildRoster(guildSlotText)
@@ -425,19 +437,22 @@ local function ExportGuildRoster(guildSlotText)
         end
 
         local member = { accountName = accountName }
-        local hasCharacter, rawName, _, classId, _, level, championPoints = GetGuildMemberCharacterInfo(guildId, memberIndex)
-        if hasCharacter then
-            member.characterName = CleanName(rawName)
-            if classId > 0 then
-                member.classId = classId
-                member.class = CleanName(GetClassName(GetGenderFromNameDescriptor(rawName), classId))
-            end
-            if level > 0 then
-                member.level = level
-                member.championPoints = championPoints
-            end
-            if member.characterName then
-                characterCount = characterCount + 1
+        if saved.options.includeGuildCharacters then
+            local hasCharacter, rawName, _, classId, _, level, championPoints =
+                GetGuildMemberCharacterInfo(guildId, memberIndex)
+            if hasCharacter then
+                member.characterName = CleanName(rawName)
+                if classId > 0 then
+                    member.classId = classId
+                    member.class = CleanName(GetClassName(GetGenderFromNameDescriptor(rawName), classId))
+                end
+                if level > 0 then
+                    member.level = level
+                    member.championPoints = championPoints
+                end
+                if member.characterName then
+                    characterCount = characterCount + 1
+                end
             end
         end
         members[memberIndex] = member
@@ -455,6 +470,58 @@ local function ExportGuildRoster(guildSlotText)
         guildName, memberCount, characterCount))
 end
 
+local function ManualCapture(reload)
+    if not playerActive or not CaptureBuild(true) then
+        d("Geurts Build Snapshot: character data is not ready. Try again after loading finishes.")
+        return
+    end
+    if reload then
+        ReloadUI("ingame")
+    else
+        d("Geurts Build Snapshot: build captured. ESO saves it when you reload or log out.")
+    end
+end
+
+local function SetCaptureDelay(value)
+    value = tonumber(value)
+    if not value or value ~= value then value = defaults.captureDelayMs end
+    saved.options.captureDelayMs = math.max(50, math.min(2000, math.floor(value / 50 + 0.5) * 50))
+end
+
+local function RegisterSettings()
+    local function Checkbox(name, key, tooltip)
+        return {
+            type = "checkbox", name = name, tooltip = tooltip, default = defaults[key],
+            getFunc = function() return saved.options[key] end,
+            setFunc = function(value) saved.options[key] = value end,
+        }
+    end
+    GeurtsSettingsMenu.Register(ADDON_NAME, {
+        Checkbox("Capture when entering the world", "captureOnLogin",
+            "Update the snapshot on login and after loading into a new area."),
+        Checkbox("Capture when the build changes", "captureOnChange",
+            "Update the snapshot after equipment, skill, keybind or progression changes."),
+        { type = "button", name = "Capture current build", func = function() ManualCapture(false) end,
+            disabled = function() return not playerActive end,
+            tooltip = "ESO saves the snapshot when you reload the UI or log out. Use /geurtsbuild to capture and reload now." },
+        { type = "header", name = "Guild roster export" },
+        Checkbox("Include character details in guild exports", "includeGuildCharacters",
+            "Include character names, classes, levels and Champion Points alongside account names in future exports."),
+        { type = "description", text = "Run /geurtsguild, then /reloadui to save. If you belong to several guilds, add the guild number to the command." },
+        { type = "submenu", name = "Advanced", controls = {
+            Checkbox("Include the full skill tree", "includeSkillMenu",
+                "Include skill lines, progression and unlocks in future snapshots. Your equipped ability bars are always captured."),
+            Checkbox("Include keybindings", "includeKeybindings",
+                "Include keyboard and gamepad bindings in future snapshots."),
+            { type = "slider", name = "Delay after first build change (ms)", min = 50, max = 2000, step = 50,
+                default = defaults.captureDelayMs, setFunc = SetCaptureDelay,
+                getFunc = function() return saved.options.captureDelayMs end,
+                disabled = function() return not saved.options.captureOnChange end,
+                tooltip = "Group several rapid changes into one automatic capture." },
+        } },
+    })
+end
+
 local function OnLoaded(_, addonName)
     if addonName ~= ADDON_NAME then
         return
@@ -462,13 +529,15 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:UnregisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED)
     GeurtsESOBeastLog.Attach("BuildSnapshot", "GeurtsBuildSnapshotVerboseLog")
     trace.Event("initialize", GetAPIVersion())
-    saved = ZO_SavedVars:NewAccountWide("GeurtsBuildSnapshotSavedVariables", 1, nil, { characters = {} }, GetWorldName())
+    saved = ZO_SavedVars:NewAccountWide("GeurtsBuildSnapshotSavedVariables", 1, nil,
+        {characters = {}, options = defaults}, GetWorldName())
+    SetCaptureDelay(saved.options.captureDelayMs)
 
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
         playerActive = true
         skillsDirty = true
-        CaptureBuild()
+        if saved.options.captureOnLogin then CaptureBuild() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_DEACTIVATED, function()
         trace.Event("player-deactivated")
@@ -536,20 +605,8 @@ local function OnLoaded(_, addonName)
     SLASH_COMMANDS["/geurtsguild"] = ExportGuildRoster
 
     -- ESO writes SavedVariables at its normal UI reload and logout boundaries.
-    SLASH_COMMANDS["/geurtsbuild"] = function()
-        if not playerActive or not CaptureBuild(true) then
-            d("Geurts Build Snapshot: character data is not ready. Try again after loading finishes.")
-            return
-        end
-        ReloadUI("ingame")
-    end
-
-    GeurtsSettingsMenu.Register(ADDON_NAME, {
-        { type = "description", title = "Character snapshot",
-            text = "Run /geurtsbuild to capture your current build and reload the UI to save it." },
-        { type = "description", title = "Guild roster export",
-            text = "Run /geurtsguild, then /reloadui to save. If several guilds are listed, add the number for the guild you want to export." },
-    })
+    SLASH_COMMANDS["/geurtsbuild"] = function() ManualCapture(true) end
+    RegisterSettings()
 end
 
 EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED, OnLoaded)

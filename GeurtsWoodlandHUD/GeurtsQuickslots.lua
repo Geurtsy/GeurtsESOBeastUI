@@ -152,7 +152,7 @@ local function MoveAssignment(source, target, assignment)
     end
 end
 
-function drag:Attach(bar, slots, onStart)
+function drag:Attach(bar, slots, onStart, canDrag)
     local preview = WINDOW_MANAGER:CreateControl(nil, GuiRoot, CT_TEXTURE)
     preview:SetDimensions(36, 36)
     preview:SetDrawTier(DT_HIGH)
@@ -177,7 +177,7 @@ function drag:Attach(bar, slots, onStart)
         slot.frame:SetHandler("OnDragStart", function(_, button)
             if button ~= MOUSE_BUTTON_INDEX_LEFT then return end
             slot.quickslotClick = false
-            if GetCursorContentType() ~= MOUSE_CONTENT_EMPTY or ZO_ActionBar_AreActionBarsLocked()
+            if not canDrag() or GetCursorContentType() ~= MOUSE_CONTENT_EMPTY or ZO_ActionBar_AreActionBarsLocked()
                 or IsActionSlotRestricted(slot.wheelSlot, CATEGORY) then return end
             local initial = ReadAssignment(slot.wheelSlot)
             if not initial then return end
@@ -195,7 +195,7 @@ function drag:Attach(bar, slots, onStart)
         CancelDrag()
         local control = WINDOW_MANAGER:GetMouseOverControl()
         while control and not destinations[control] do control = control:GetParent() end
-        if control and not control:IsControlHidden() then
+        if canDrag() and control and not control:IsControlHidden() then
             MoveAssignment(origin, destinations[control].wheelSlot, initial)
         end
     end)

@@ -46,15 +46,13 @@ local filterOptions = {
     {"questTurnIn", "Untracked turn-ins", false},
     {"questInProgress", "Untracked objectives", false},
     {"questAvailable", "Available quests"},
-    {"waypoint", "Player waypoint"},
+    {"waypoint", "Waypoint on minimap"},
     {"wayshrine", "Wayshrines"},
     {"dungeon", "Dungeons & delves"},
     {"house", "Homes"},
     {"landmark", "Other landmarks"},
     {"replaceNativeMarkers", "World quest guides", true,
         "Show through-wall reticles for distant objectives. ESO places the nearby reticles on the targets."},
-    {"alwaysShowWorldQuestText", "Always show quest text", false,
-        "Show the objective or quest name above every ESOBeast world quest pin without hovering."},
 }
 local poiFilters = {
     [POI_TYPE_WAYSHRINE] = "wayshrine",
@@ -74,6 +72,14 @@ local worldResumeAt, jumpPending = 0, false
 local panelWidth, contentInset, headerTextWidth
 local headerHeight, footerHeight = 44, 49
 local mapTitle, mapZone = "", ""
+local northLabel
+local defaults = {
+    enabled = true, opacity = 100, lockLayout = false,
+    showLocation = true, showZone = true, showObjective = true, showObjectiveDistance = true,
+    showNorth = true, showQuestRoute = true, showWorldPinHover = true,
+}
+local worldTextFilter = {"alwaysShowWorldQuestText", "Always show quest text", false,
+    "Show the objective or quest name above each ESO Beast world quest pin."}
 local sliderControls = {}
 local layoutDrag, anchorOptions, applyLayout
 local tiles, pois, questMarkers, dots = {}, {}, {}, {}
@@ -145,7 +151,9 @@ end
 
 local function SetHeaderText(title, zone)
     if title == "" then title = zone end
-    if zone == title then zone = "" end
+    if not settings.showLocation then title = "" end
+    if not settings.showZone or zone == title then zone = "" end
+    locationLabel:SetHidden(title == "")
     locationLabel:SetText(string.upper(title))
     zoneLabel:SetText(string.upper(zone))
     zoneLabel:SetHidden(zone == "")
@@ -163,7 +171,7 @@ local function SetHeaderText(title, zone)
         Position(zoneLabel, TOPLEFT, root, TOPLEFT, contentInset, padding + 4 + math.ceil(titleHeight))
         headerHeight = 2 * padding + 4 + math.ceil(titleHeight) + math.ceil(zoneHeight)
     else
-        local rowHeight = math.max(17, math.ceil(titleHeight), math.ceil(zoneHeight))
+        local rowHeight = ((title ~= "" or zone ~= "") and math.max(17, math.ceil(titleHeight), math.ceil(zoneHeight)) or 0)
         Position(locationLabel, TOPLEFT, root, TOPLEFT, contentInset, padding + math.floor((rowHeight - titleHeight) / 2))
         zoneLabel:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
         Position(zoneLabel, TOPRIGHT, root, TOPRIGHT, -contentInset, padding + math.floor((rowHeight - zoneHeight) / 2))
@@ -189,7 +197,8 @@ local function FrameCorners(panel)
 end
 
 local function LayoutFooter()
-    local textHeight = math.ceil(objectiveLabel:GetTextHeight())
+    objectiveLabel:SetHidden(not settings.showObjective)
+    local textHeight = settings.showObjective and math.ceil(objectiveLabel:GetTextHeight()) or 0
     local rowHeight = math.max(21, textHeight)
     footerHeight = rowHeight + 2 * padding
     Position(objectiveLabel, BOTTOMLEFT, root, BOTTOMLEFT, contentInset,
@@ -216,39 +225,10 @@ local function SetWorldPinDistance(value)
     trace.Event("world-pin-distance", settings.worldPinDistance)
 end
 
-local function RegisterWorldPinSettings()
-    local menu = LibAddonMenu2
-    if not menu then return end
-    local panelName = addonName .. "Settings"
-    menu:RegisterAddonPanel(panelName, {
-        type = "panel",
-        name = "Geurts ESOBeast Minimap",
-        keywords = "Geurts ESO Beast minimap world pin ping distance waypoint quest",
-        registerForRefresh = true,
-    })
-    menu:RegisterOptionControls(panelName, {
-        {
-            type = "checkbox",
-            name = "Unlimited distance",
-            tooltip = "Show eligible ESOBeast world quest pins and player waypoints at any distance.",
-            getFunc = function() return settings.worldPinUnlimited end,
-            setFunc = function(enabled)
-                settings.worldPinUnlimited = enabled
-                trace.Event("world-pin-unlimited", enabled)
-            end,
-        },
-        {
-            type = "slider",
-            name = "World pin distance (m)",
-            tooltip = "Maximum distance for ESOBeast world quest pins and player waypoints.",
-            min = minWorldPinDistance,
-            max = maxWorldPinDistance,
-            step = worldPinDistanceStep,
-            getFunc = function() return settings.worldPinDistance end,
-            setFunc = SetWorldPinDistance,
-            disabled = function() return settings.worldPinUnlimited end,
-        },
-    })
+local function SetPinFilter(key, enabled)
+    settings.pinFilters[key] = enabled
+    trace.Event("pin-filter", key, enabled)
+    dataAt = 0
 end
 
 local function PositionPanel(savedPosition)
@@ -316,8 +296,7 @@ end
 
 local function CreateOptions(mapControl)
     local panelWidth, rowHeight, inset = 228, 24, 6
-    local paddingRowY = inset + #filterOptions * rowHeight + 6
-    local rangeRowY = paddingRowY + rowHeight + 6
+    local rangeRowY = inset + (#filterOptions + 1) * rowHeight + 6
     local section = wm:CreateControl(nil, root, CT_CONTROL)
     section:SetDimensions(panelWidth, rangeRowY + 3 * rowHeight + inset)
     section:SetClampedToScreen(true)
@@ -363,35 +342,16 @@ local function CreateOptions(mapControl)
         return UpdateRow
     end
 
+    local refreshRows = {}
     for index, option in ipairs(filterOptions) do
         local key, title = unpack(option)
-        AddToggle(title, inset + (index - 1) * rowHeight, option[4],
+        refreshRows[index] = AddToggle(title, inset + (index - 1) * rowHeight, option[4],
             function() return settings.pinFilters[key] end,
-            function(enabled)
-                settings.pinFilters[key] = enabled
-                trace.Event("pin-filter", key, enabled)
-                dataAt = 0
-            end)
+            function(enabled) SetPinFilter(key, enabled) end)
     end
-
-    local paddingText = Label(section, 12, colors.text, 16)
-    paddingText:SetAnchor(LEFT, section, TOPLEFT, 12, paddingRowY + rowHeight / 2)
-    local function UpdatePaddingText()
-        paddingText:SetText("PADDING  " .. settings.padding)
-    end
-    local function AddPaddingButton(text, delta, offset)
-        local button = HudButton(section, 26, rowHeight, text)
-        button:SetAnchor(TOPRIGHT, section, TOPRIGHT, offset, paddingRowY)
-        button:SetHandler("OnClicked", function()
-            settings.padding = ClampInteger(settings.padding + delta, minPadding, maxPadding, defaultPadding)
-            applyLayout(settings.mapSize)
-            PositionPanel(settings.position)
-            UpdatePaddingText()
-        end)
-    end
-    AddPaddingButton("−", -2, -36)
-    AddPaddingButton("+", 2, -inset)
-    UpdatePaddingText()
+    refreshRows[#refreshRows + 1] = AddToggle("World waypoint guide", inset + #filterOptions * rowHeight, nil,
+        function() return settings.worldWaypointGuide end,
+        function(enabled) settings.worldWaypointGuide = enabled end)
 
     local distanceText = Label(section, 12, colors.text, 16)
     distanceText:SetAnchor(LEFT, section, TOPLEFT, 12, rangeRowY + rowHeight / 2)
@@ -439,6 +399,7 @@ local function CreateOptions(mapControl)
             UpdateDistance()
         end)
     section:SetHandler("OnEffectivelyShown", function()
+        for _, refresh in ipairs(refreshRows) do refresh() end
         refreshUnlimited()
         distanceSlider:SetValue(settings.worldPinDistance)
         UpdateDistance()
@@ -446,7 +407,7 @@ local function CreateOptions(mapControl)
     UpdateDistance()
 
     local toggle, label = HudButton(root, filterButtonWidth, 21, "OPTIONS +", function()
-        return "Minimap options", "Adjust padding, world pin distance, and visible pins."
+        return "Minimap options", "Choose visible pins and adjust their world range. Use /beastmapsettings for all settings."
     end)
     toggle:SetAnchor(RIGHT, mapControl, LEFT, -buttonGap, 0)
     toggle:SetClickSound("")
@@ -656,7 +617,7 @@ local function FinishLayoutDrag(save)
 end
 
 local function StartLayoutDrag(horizontal, vertical, move)
-    if layoutDrag then return end
+    if settings.lockLayout or layoutDrag then return end
     local left, top = root:GetLeft() - GuiRoot:GetLeft(), root:GetTop() - GuiRoot:GetTop()
     local screenLeft, screenTop, screenRight, screenBottom = root:GetScreenRect()
     local width, height = root:GetWidth(), root:GetHeight()
@@ -703,6 +664,14 @@ local function CreateLayoutGrips()
     end
 end
 
+local function ResetLayout()
+    FinishLayoutDrag(false)
+    settings.position = {x = defaultPosition.x, y = defaultPosition.y}
+    settings.mapSize = defaultSize
+    applyLayout(settings.mapSize)
+    PositionPanel(settings.position)
+end
+
 local function CreatePositionMenu()
     local width, height = 154, 34
     local menu = wm:CreateTopLevelWindow(addonName .. "ResetMenu")
@@ -717,18 +686,14 @@ local function CreatePositionMenu()
     reset:SetAnchor(CENTER, menu, CENTER)
     reset:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
     local pressed = false
-    local function ResetLayout()
+    local function ResetFromMenu()
         if menu:IsControlHidden() then return end
         menu:SetHidden(true)
         pressed = false
-        FinishLayoutDrag(false)
-        settings.position = {x = defaultPosition.x, y = defaultPosition.y}
-        applyLayout(defaultSize)
-        settings.mapSize = size
-        PositionPanel(settings.position)
+        ResetLayout()
     end
     reset:SetHandler("OnClicked", function(_, button)
-        if button == MOUSE_BUTTON_INDEX_LEFT then ResetLayout() end
+        if button == MOUSE_BUTTON_INDEX_LEFT then ResetFromMenu() end
     end)
     local function IsPointerInside(control)
         local x, y = GetUIMousePosition()
@@ -746,7 +711,7 @@ local function CreatePositionMenu()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName .. "PositionMenu", EVENT_GLOBAL_MOUSE_UP, function(_, button)
         if button == MOUSE_BUTTON_INDEX_LEFT then
-            if pressed and IsPointerInside(reset) then ResetLayout() end
+            if pressed and IsPointerInside(reset) then ResetFromMenu() end
             pressed = false
             return
         end
@@ -790,11 +755,13 @@ local function CreateUI()
     zoneLabel:SetVerticalAlignment(TEXT_ALIGN_TOP)
     zoneLabel:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
 
-    local north = Label(viewport, 14, colors.mint, 13)
-    north:SetDimensions(20, 16)
-    north:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
-    north:SetAnchor(TOP, viewport, TOP, 0, 0)
-    north:SetText("N")
+    northLabel = Label(viewport, 14, colors.mint, 13)
+    northLabel:SetDimensions(20, 16)
+    northLabel:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    northLabel:SetAnchor(TOP, viewport, TOP, 0, 0)
+    northLabel:SetText("N")
+    northLabel:SetHidden(not settings.showNorth)
+    root:SetAlpha(settings.opacity / 100)
 
     player = MapPin(playerPinSize, playerPinSize, colors.mint, 12, playerIcon)
     player:SetAnchor(CENTER, viewport, CENTER, 0, 0)
@@ -1296,7 +1263,7 @@ local function RenderNavigation(px, py, project)
 
     local countDots = 0
     local red, green, blue, alpha = questMarkersStyle.Color(target and target.level)
-    if targetX and targetY then
+    if settings.showQuestRoute and targetX and targetY then
         local length = math.sqrt(targetX^2 + targetY^2)
         for distance = 16, length - 13, 8 do
             countDots = countDots + 1
@@ -1309,16 +1276,18 @@ local function RenderNavigation(px, py, project)
     end
     for index = countDots + 1, dotCount do dots[index]:SetHidden(true) end
     dotCount = countDots
-    local point, objective
+    if not settings.showObjective then return end
+    local objective
     if target then
         objective = (target.symbolic or (target.position and target.position.isBreadcrumb)) and "QUEST ROUTE"
             or (target.searchArea and "SEARCH AREA" or "TRACKED OBJECTIVE")
-        if project and target.exact then point = project(target) end
-        local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
-        local meters = compassMeters or (point and point.distance)
-        local distanceText = worldGuide.FormatDistance(meters)
-        if distanceText then
-            objective = objective .. "  " .. (compassMeters and "" or "~") .. distanceText
+        if settings.showObjectiveDistance then
+            local compassMeters = questMarkersStyle.GetFocusedCompassDistance(target)
+            local point = not compassMeters and project and target.exact and project(target)
+            local distanceText = worldGuide.FormatDistance(compassMeters or (point and point.distance) or nil)
+            if distanceText then
+                objective = objective .. "  " .. (compassMeters and "" or "~") .. distanceText
+            end
         end
         objectiveLabel:SetColor(red, green, blue, alpha)
     else
@@ -1454,16 +1423,16 @@ local function Update()
     if worldReady then questMarkersStyle.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
     local camera = project and readWorldCamera and readWorldCamera()
-    local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(camera)
+    local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(settings.showWorldPinHover and camera or nil)
     local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
     trace.Sample("render-world", "projector", project ~= nil, "camera", camera ~= nil,
-        "quests", settings.pinFilters.replaceNativeMarkers, "waypoint", settings.pinFilters.waypoint,
+        "quests", settings.pinFilters.replaceNativeMarkers, "waypoint", settings.worldWaypointGuide,
         "distance", maxDistance or "unlimited")
     RenderWorldQuestGuides(project, settings.pinFilters.replaceNativeMarkers, camera, considerHover, maxDistance)
 
     if updateWaypointWorldGuide then
         -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
-        local localWaypoint = project and settings.pinFilters.waypoint and waypoint and waypoint.mapId == map.id and waypoint
+        local localWaypoint = project and settings.worldWaypointGuide and waypoint and waypoint.mapId == map.id and waypoint
         updateWaypointWorldGuide(localWaypoint and project(localWaypoint, maxDistance), nil, camera, false,
             considerHover, "Player Waypoint")
     end
@@ -1492,15 +1461,114 @@ end
 
 local function ResumeRendering()
     SuspendRendering()
-    EVENT_MANAGER:RegisterForUpdate(addonName, updateMs, Update)
+    if settings.enabled and playerActive and not jumpPending then
+        EVENT_MANAGER:RegisterForUpdate(addonName, updateMs, Update)
+    end
+end
+
+local function RegisterSettings()
+    local menu = LibAddonMenu2
+    if not menu then return end
+    local panelName = addonName .. "Settings"
+    local panel = menu:RegisterAddonPanel(panelName, {
+        type = "panel",
+        name = "Geurts ESOBeast Minimap",
+        keywords = "Geurts ESO Beast minimap world pin waypoint quest layout",
+        registerForRefresh = true,
+    })
+
+    local function Layout()
+        FinishLayoutDrag(false)
+        applyLayout(settings.mapSize)
+        PositionPanel(settings.position)
+    end
+    local function Checkbox(name, key, apply, tooltip, disabled, default)
+        if default == nil then default = defaults[key] end
+        return {
+            type = "checkbox", name = name, tooltip = tooltip, default = default, disabled = disabled,
+            getFunc = function() return settings[key] end,
+            setFunc = function(value)
+                settings[key] = value
+                if apply then apply(value) end
+            end,
+        }
+    end
+    local function PinCheckbox(option)
+        local key, name = unpack(option)
+        return {
+            type = "checkbox", name = name, tooltip = option[4], default = option[3] ~= false,
+            getFunc = function() return settings.pinFilters[key] end,
+            setFunc = function(value) SetPinFilter(key, value) end,
+        }
+    end
+    local function Slider(name, key, minimum, maximum, step, default, setValue, disabled)
+        return {
+            type = "slider", name = name, min = minimum, max = maximum, step = step,
+            default = default, disabled = disabled, getFunc = function() return settings[key] end,
+            setFunc = setValue,
+        }
+    end
+
+    local pins, worldQuests = {}, nil
+    for _, option in ipairs(filterOptions) do
+        if option[1] == "replaceNativeMarkers" then
+            worldQuests = PinCheckbox(option)
+        else
+            pins[#pins + 1] = PinCheckbox(option)
+        end
+    end
+    menu:RegisterOptionControls(panelName, {
+        Checkbox("Enable minimap and world guides", "enabled", ResumeRendering,
+            "Turn the minimap and its 3D guides on or off. Native quest marker artwork is set when the add-on loads."),
+        Slider("Map size (px)", "mapSize", minSize, maxSize, 1, defaultSize, function(value)
+            settings.mapSize = ClampInteger(value, minSize, maxSize, defaultSize)
+            Layout()
+        end),
+        Slider("Minimap opacity (%)", "opacity", 25, 100, 1, defaults.opacity, function(value)
+            settings.opacity = ClampInteger(value, 25, 100, defaults.opacity)
+            root:SetAlpha(settings.opacity / 100)
+        end),
+        Checkbox("Lock position and size", "lockLayout", function(locked)
+            if locked then FinishLayoutDrag(false) end
+        end, "Disable moving and resizing by dragging."),
+        { type = "header", name = "World guides" },
+        worldQuests,
+        Checkbox("World waypoint guide", "worldWaypointGuide", nil,
+            "Show a 3D guide for your waypoint independently of its minimap pin.", nil, true),
+        Checkbox("Unlimited distance", "worldPinUnlimited", nil,
+            "Show eligible ESO Beast world guides at any distance.", nil, false),
+        Slider("World pin distance (m)", "worldPinDistance", minWorldPinDistance, maxWorldPinDistance,
+            worldPinDistanceStep, defaultWorldPinDistance, SetWorldPinDistance,
+            function() return settings.worldPinUnlimited end),
+        { type = "submenu", name = "Minimap pins", controls = pins },
+        { type = "submenu", name = "Map readouts", controls = {
+            Checkbox("Location name", "showLocation", Layout),
+            Checkbox("Zone name", "showZone", Layout),
+            Checkbox("North indicator", "showNorth", function(value) northLabel:SetHidden(not value) end),
+            Checkbox("Objective readout", "showObjective", Layout),
+            Checkbox("Objective distance", "showObjectiveDistance", nil, nil,
+                function() return not settings.showObjective end),
+            Checkbox("Dotted route to tracked objective", "showQuestRoute"),
+        } },
+        { type = "submenu", name = "Advanced", controls = {
+            PinCheckbox(worldTextFilter),
+            Checkbox("World labels on hover", "showWorldPinHover"),
+            Slider("Frame padding (px)", "padding", minPadding, maxPadding, 1, defaultPadding, function(value)
+                settings.padding = ClampInteger(value, minPadding, maxPadding, defaultPadding)
+                Layout()
+            end),
+            { type = "button", name = "Reset map position and size", func = ResetLayout },
+        } },
+    })
+    SLASH_COMMANDS["/beastmapsettings"] = function() menu:OpenToPanel(panel) end
 end
 
 local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
-    if not renderingReady or pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner then return end
+    if pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner then return end
     if eventType == PING_EVENT_REMOVED then
         waypoint = nil
         trace.Event("waypoint-removed")
-    elseif eventType == PING_EVENT_ADDED then
+    elseif renderingReady and eventType == PING_EVENT_ADDED then
         waypoint = {x = x, y = y, mapId = GetCurrentMapId()}
         trace.Event("waypoint-added", waypoint.mapId)
     end
@@ -1519,6 +1587,10 @@ local function OnLoad(_, name)
         position = defaultPosition,
         pinFilters = {},
     })
+    for key, default in pairs(defaults) do
+        if type(settings[key]) ~= type(default) then settings[key] = default end
+    end
+    settings.opacity = ClampInteger(settings.opacity, 25, 100, defaults.opacity)
     settings.padding = ClampInteger(settings.padding, minPadding, maxPadding, defaultPadding)
     -- Older profiles used separate presets. Seed the shared limit from the tracked quest preset.
     local legacyDistance = legacyWorldQuestRanges[tonumber(settings.worldQuestRangeIndex)]
@@ -1531,11 +1603,17 @@ local function OnLoad(_, name)
         local key = option[1]
         if type(settings.pinFilters[key]) ~= "boolean" then settings.pinFilters[key] = option[3] ~= false end
     end
+    if type(settings.worldWaypointGuide) ~= "boolean" then
+        settings.worldWaypointGuide = settings.pinFilters.waypoint
+    end
+    if type(settings.pinFilters.alwaysShowWorldQuestText) ~= "boolean" then
+        settings.pinFilters.alwaysShowWorldQuestText = worldTextFilter[3]
+    end
     settings.zoomStep = SliderStep(tonumber(settings.zoomStep) or defaultZoomStep, 0)
     SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultPinSizeStep)
     questMarkersStyle.Initialize()
     CreateUI()
-    RegisterWorldPinSettings()
+    RegisterSettings()
     playerActive = IsPlayerActivated()
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_MAP_PING, OnMapPing)
     local function RefreshQuestOffers()
