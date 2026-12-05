@@ -116,27 +116,52 @@ internal sealed class AddonInstaller(GitHubReleases releases)
 
     private static string PreviousFolder(string folder) => "." + folder + ".previous";
 
+    private static bool IsVersionedBackup(string name, string folder)
+    {
+        var prefix = PreviousFolder(folder) + "-";
+        if (!name.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var suffix = name.AsSpan(prefix.Length);
+        return suffix.Length == 52 && suffix[19] == '-' && long.TryParse(suffix[..19], out _) &&
+            Guid.TryParseExact(suffix[20..], "N", out _);
+    }
+
+    private static IEnumerable<string> VersionedBackups(string parent, string folder) =>
+        Directory.EnumerateDirectories(parent, PreviousFolder(folder) + "-*")
+            .Where(path => IsVersionedBackup(Path.GetFileName(path), folder));
+
     private static void RecoverPackage(string parent, string folder)
     {
         var destination = Path.Combine(parent, folder);
-        var previous = Path.Combine(parent, PreviousFolder(folder));
         EnsureRegularDirectory(destination);
-        EnsureRegularDirectory(previous);
-        if (!Directory.Exists(destination) && Directory.Exists(previous))
-            Directory.Move(previous, destination);
+        if (Directory.Exists(destination)) return;
+
+        var previous = VersionedBackups(parent, folder).OrderDescending(StringComparer.Ordinal).FirstOrDefault()
+            ?? Path.Combine(parent, PreviousFolder(folder));
+        try
+        {
+            EnsureRegularDirectory(previous);
+            if (Directory.Exists(previous))
+                Directory.Move(previous, destination);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UpdaterSettings.Log($"Could not restore the {folder} backup. {error.Message}");
+        }
     }
 
     private static async Task ReplacePackageAsync(
         string parent, string folder, Func<string, Task> prepare, CancellationToken cancellationToken)
     {
         var destination = Path.Combine(parent, folder);
-        var previous = Path.Combine(parent, PreviousFolder(folder));
+        var previous = Path.Combine(parent, $"{PreviousFolder(folder)}-{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid():N}");
         var stage = Path.Combine(parent, $".{folder}.stage-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stage);
         try
         {
             await prepare(stage);
             await RetryFileAccessAsync(() => CommitPackage(parent, folder, stage, destination, previous), cancellationToken);
+            if (Directory.Exists(previous))
+                PruneBackups(parent, folder, previous);
         }
         finally
         {
@@ -148,10 +173,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     {
         RecoverPackage(parent, folder);
         if (Directory.Exists(destination))
-        {
-            DeleteOwnedDirectory(parent, previous, folder);
             Directory.Move(destination, previous);
-        }
 
         try
         {
@@ -159,8 +181,32 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         }
         catch
         {
-            RecoverPackage(parent, folder);
+            if (!Directory.Exists(destination) && Directory.Exists(previous))
+                Directory.Move(previous, destination);
             throw;
+        }
+    }
+
+    private static void PruneBackups(string parent, string folder, string currentBackup)
+    {
+        try
+        {
+            foreach (var path in VersionedBackups(parent, folder))
+            {
+                if (string.Equals(path, currentBackup, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    DeleteOwnedDirectory(parent, path, folder);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    UpdaterSettings.Log($"Kept an older {folder} backup. {error.Message}");
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UpdaterSettings.Log($"Could not list older {folder} backups. {error.Message}");
         }
     }
 
@@ -254,7 +300,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         if (!Directory.Exists(path)) return;
         var leaf = Path.GetFileName(path);
         if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), parent, StringComparison.OrdinalIgnoreCase) ||
-            (leaf != PreviousFolder(folder) && !leaf.StartsWith($".{folder}.stage-", StringComparison.Ordinal)))
+            (!IsVersionedBackup(leaf, folder) && !leaf.StartsWith($".{folder}.stage-", StringComparison.Ordinal)))
             throw new IOException("The update tried to clean up an unexpected folder.");
         EnsureRegularDirectory(path);
         var entries = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };

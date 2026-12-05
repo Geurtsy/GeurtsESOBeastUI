@@ -7,6 +7,6 @@
     <Nullable>enable</Nullable>
     <AssemblyName>GeurtsESOBeastUISetup</AssemblyName>
     <AssemblyTitle>Geurts ESO Beast UI Installer</AssemblyTitle>
-    <Version>1.0.5</Version>
+    <Version>1.0.6</Version>
   </PropertyGroup>
 </Project>
