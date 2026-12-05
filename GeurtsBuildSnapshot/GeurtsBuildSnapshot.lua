@@ -30,7 +30,8 @@ local WEAPON_PAIRS = {
 }
 
 local playerActive = false
-local captureQueued = false
+local captureCallId
+local equipmentDirty = true
 local skillsDirty = true
 local keybindingsDirty = true
 local saved
@@ -312,6 +313,12 @@ local function CaptureBuild(forceRefresh)
     local capturedAt = GetTimeStamp()
     trace.Sample("capture", "forced", forceRefresh == true, "skill-tree-dirty", skillsDirty, "bindings-dirty", keybindingsDirty)
     local previous = saved.characters[characterId]
+    local equipment = previous and previous.equipment
+    if forceRefresh or equipmentDirty or not equipment then
+        equipment = ReadEquipment()
+        equipmentDirty = false
+    end
+
     local skillMenu = previous and previous.skillMenu
     -- Skill trees only need rebuilding after skill changes or an explicit capture.
     if forceRefresh or skillsDirty or not skillMenu then
@@ -358,7 +365,7 @@ local function CaptureBuild(forceRefresh)
             front = ReadBar(HOTBAR_CATEGORY_PRIMARY),
             back = ReadBar(HOTBAR_CATEGORY_BACKUP),
         },
-        equipment = ReadEquipment(),
+        equipment = equipment,
         skillMenu = skillMenu,
         skillMenuUnavailable = skillsDirty or nil,
         keybindings = keybindings,
@@ -367,17 +374,18 @@ local function CaptureBuild(forceRefresh)
     return true
 end
 
-local function QueueCapture()
-    if not playerActive or captureQueued then
-        return
-    end
+local function CancelQueuedCapture()
+    if not captureCallId then return end
+    zo_removeCallLater(captureCallId)
+    captureCallId = nil
+end
 
-    captureQueued = true
-    zo_callLater(function()
-        captureQueued = false
-        if playerActive then
-            CaptureBuild()
-        end
+local function QueueCapture()
+    if not playerActive or captureCallId then return end
+
+    captureCallId = zo_callLater(function()
+        captureCallId = nil
+        if playerActive then CaptureBuild() end
     end, 150)
 end
 
@@ -466,13 +474,16 @@ local function OnLoaded(_, addonName)
 
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
+        CancelQueuedCapture()
         playerActive = true
+        equipmentDirty = true
         skillsDirty = true
         CaptureBuild()
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_DEACTIVATED, function()
         trace.Event("player-deactivated")
         playerActive = false
+        CancelQueuedCapture()
     end)
 
     local buildEvents = {
@@ -481,12 +492,17 @@ local function OnLoaded(_, addonName)
         EVENT_ACTION_SLOTS_ALL_HOTBARS_UPDATED,
         EVENT_ACTIVE_WEAPON_PAIR_CHANGED,
         EVENT_ATTRIBUTE_UPGRADE_UPDATED,
-        EVENT_INVENTORY_FULL_UPDATE,
-        EVENT_INVENTORY_SINGLE_SLOT_UPDATE,
     }
     for _, event in ipairs(buildEvents) do
         EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, QueueCapture)
     end
+
+    local function OnEquipmentChanged()
+        equipmentDirty = true
+        QueueCapture()
+    end
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_INVENTORY_FULL_UPDATE, OnEquipmentChanged)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, OnEquipmentChanged)
     EVENT_MANAGER:AddFilterForEvent(ADDON_NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, REGISTER_FILTER_BAG_ID, BAG_WORN)
 
     local function OnSkillsChanged()
@@ -508,6 +524,7 @@ local function OnLoaded(_, addonName)
         EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnSkillsChanged)
     end
     if SKILLS_DATA_MANAGER then
+        SKILLS_DATA_MANAGER:RegisterCallback("FullSystemUpdated", OnSkillsChanged)
         SKILLS_DATA_MANAGER:RegisterCallback("CraftedAbilityUpdated", OnSkillsChanged)
     end
 
@@ -541,6 +558,7 @@ local function OnLoaded(_, addonName)
             d("Geurts Build Snapshot: character data is not ready. Try again after loading finishes.")
             return
         end
+        CancelQueuedCapture()
         ReloadUI("ingame")
     end
 
