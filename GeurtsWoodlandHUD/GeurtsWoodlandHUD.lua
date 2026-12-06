@@ -152,7 +152,6 @@ local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = false, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360, geurtsyScale = 100,
-    geurtsyPanelPositions = {},
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -295,7 +294,7 @@ local matrix = {
     fonts = {}, captions = {}, decorations = {}, resourceTitles = {},
     frames = {},
     compass = {
-        active = false, originalAlpha = {}, modePosition = {point = TOP, x = 0, y = 5},
+        active = false, originalAlpha = {}, modePosition = {point = TOP, x = 0, y = 0},
         halfSpan = 54, step = 5, headingWidth = 100, tickLabelWidth = 34,
         directions = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"},
     },
@@ -324,19 +323,6 @@ end
 
 function playerLayout:IsMode()
     return not not (settings and settings.enabled and settings.geurtsyMode)
-end
-
-function playerLayout:RememberModePosition(key, control, parent, position)
-    if not self:IsMode() then return end
-    local positions = settings.geurtsyPanelPositions
-    if not positions[key] and ticking and not control:IsControlHidden()
-        and control:GetWidth() > 0 and control:GetHeight() > 0 then
-        positions[key] = position and {x = position.x, y = position.y} or {
-            x = control:GetLeft() - parent:GetLeft(),
-            y = control:GetTop() - parent:GetTop(),
-        }
-    end
-    return positions[key]
 end
 
 function playerLayout:AnchorPanelAt(control, parent, position, layout)
@@ -867,9 +853,13 @@ end
 function matrix.AnchorModeChat(system, container)
     if not ticking or not playerLayout:IsMode() or not container
         or system:IsMinimized() or container:IsMinimizingOrMaximizing() then return end
-    local window = container.control
-    local position = playerLayout:RememberModePosition("chat", window, GuiRoot)
-    if position then playerLayout:AnchorPanelAt(window, GuiRoot, position, matrix.chat) end
+    local window, chat = container.control, matrix.chat
+    local frame = chat.active and chat.container == container and chat.body or window
+    if not window or not frame or frame:IsControlHidden() or frame:GetWidth() <= 0 then return end
+    -- Align the outside of the styled frame, including its bottom and side padding.
+    playerLayout:AnchorPanelAt(window, GuiRoot, {
+        point = BOTTOMLEFT, x = window:GetLeft() - frame:GetLeft(), y = window:GetBottom() - frame:GetBottom(),
+    }, chat)
 end
 
 function matrix.ApplyChatScale(window)
@@ -904,8 +894,8 @@ function matrix.UpdateChatFrame()
     playerLayout.trace.Sample("matrix-chat", "visible", not not visible)
     if not visible then
         if not chat.active then
-            if keyboard then matrix.AnchorModeChat(system, container) end
             matrix.ApplyChatScale(container and container.control)
+            if keyboard then matrix.AnchorModeChat(system, container) end
             return
         end
         chat.active = false
@@ -923,8 +913,8 @@ function matrix.UpdateChatFrame()
         for _, animation in ipairs(chat.animations) do animation:Stop() end
         chat.body:SetHidden(true)
         chat.input:SetHidden(true)
-        if keyboard then matrix.AnchorModeChat(system, container) end
         matrix.ApplyChatScale(chat.window)
+        if keyboard then matrix.AnchorModeChat(system, container) end
         return
     end
 
@@ -951,9 +941,9 @@ function matrix.UpdateChatFrame()
             matrix.MakeChatPartInheritAlpha(system[key])
         end
     end
-    matrix.AnchorModeChat(system, container)
     matrix.ApplyChatScale(chat.window)
     matrix.UpdateChatPadding(container)
+    matrix.AnchorModeChat(system, container)
     matrix.UpdateChatOpacity(container)
     matrix.UpdateChatText(system, container)
 
@@ -1604,6 +1594,9 @@ function matrix.AnchorCompass()
         frame:SetScale(compass.defaultScale)
         compass.defaultScale = nil
     end
+    if pin then
+        position.y = compass.active and frame:GetTop() - compass.panel:GetTop() or 0
+    end
     playerLayout:AnchorPanelAt(frame, GuiRoot, position, compass)
 end
 
@@ -1905,7 +1898,11 @@ function playerLayout:PositionPerformanceMonitor()
     local panel = self.performanceMonitor.control
     local position = settings.performanceMonitorPosition
     panel:SetScale(self.panels:Scale("performanceMonitor") * self.panels:ModeScale())
-    AnchorControl(panel, TOPLEFT, root, position and position.x or 16, position and position.y or 24)
+    if self:IsMode() then
+        AnchorControl(panel, TOPLEFT, root, 0, 0)
+    else
+        AnchorControl(panel, TOPLEFT, root, position and position.x or 16, position and position.y or 24)
+    end
 end
 
 function playerLayout:UpdatePerformanceMonitor()
@@ -3730,7 +3727,9 @@ end
 
 function indicatorLayout.target:ApplyLayout()
     local panel, upkeep = self.control, indicators.control
-    local combatProgress = playerLayout:IsMode() and playerLayout.mode.progress or (playerLayout.inCombat and 1 or 0)
+    local mode = playerLayout:IsMode()
+    local combatProgress = mode and playerLayout.mode.progress or (playerLayout.inCombat and 1 or 0)
+    local combatTop = mode and 0 or self.combatTop
     local scale = upkeep:GetScale() * (1 + 0.20 * combatProgress)
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
 
@@ -3747,12 +3746,12 @@ function indicatorLayout.target:ApplyLayout()
         for _, label in ipairs(self.detailLines) do label:SetWidth(contentWidth) end
     end
 
-    local parent, relativePoint, x, y = root, TOP, 0, self.combatTop
+    local parent, relativePoint, x, y = root, TOP, 0, combatTop
     if combatProgress == 0 then
         parent, relativePoint, y = upkeep, BOTTOM, self.upkeepGap
     elseif combatProgress < 1 then
         local top = upkeep:GetBottom() - root:GetTop() + self.upkeepGap
-        y = playerLayout.mode.Mix(top, self.combatTop, combatProgress)
+        y = playerLayout.mode.Mix(top, combatTop, combatProgress)
     end
     local anchored, _, previousParent, previousPoint, previousX, previousY = panel:GetAnchor(0)
     if not anchored or previousParent ~= parent or previousPoint ~= relativePoint or previousX ~= x or previousY ~= y then
@@ -4395,7 +4394,8 @@ end
 
 function groupLayout:AnchorWindow()
     groupWindow:ClearAnchors()
-    groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, settings.groupLeft, settings.groupTop)
+    local left = playerLayout:IsMode() and 0 or settings.groupLeft
+    groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, left, settings.groupTop)
 end
 
 function groupLayout:ConfiguredScale()
@@ -4726,8 +4726,10 @@ function playerLayout:SkillPanelMetrics()
     local activeY, width = paddingY, skillBars.active.width
     if self.showBackupSkillRow then
         -- Expand the frame before fading in the smaller row so the tiles have room.
-        local expansion = self:IsMode() and math.min(1, self.mode.progress / 0.75) or 1
-        activeY = activeY + (skillBars.back.height + 5) * expansion
+        local mode = self:IsMode()
+        local expansion = mode and math.min(1, self.mode.progress / 0.75) or 1
+        local gap = mode and 2 or 5
+        activeY = activeY + (skillBars.back.height + gap) * expansion
         width = math.max(width, skillBars.back.width)
     end
     width = width + 2 * paddingX
@@ -4784,7 +4786,7 @@ end
 function playerLayout:PositionModePanels()
     local progress, mix = self.mode.progress, self.mode.Mix
     local baseScale = settings.scale * settings.playerHeight / 10000 * self.panels:ModeScale()
-    local gap = settings.playerSectionGap / baseScale
+    local gap = 2 / baseScale
     local gapX = gap / self.widthRatio
     local skillWidth, skillHeight, activeY, skillPadding = self:SkillPanelMetrics()
     local paddingX, paddingY = self:AttributePadding()
@@ -4827,25 +4829,11 @@ function playerLayout:PositionModePanels()
     local quickTop = dockHeight + gap + quickHeight * quickScale
     local accessoriesHeight = buffHeight > 0 and gap + buffHeight or 0
     local bottom = quickTop + accessoriesHeight
-    local scale, bottomOffset, bottomPadding = baseScale, -settings.playerBottom, 7
-    local chat = matrix.VisibleChatFrame()
-    if chat then
-        local chatBottom = math.min(chat:GetBottom(), root:GetBottom())
-        local chatHeight = chatBottom - math.max(chat:GetTop(), root:GetTop())
-        if chatHeight > 0 then
-            scale = math.min(baseScale, chatHeight / bottom)
-            -- Share extra height between the gaps so the configured panel sizes stay legible.
-            local spareHeight = math.max(0, chatHeight / scale - bottom)
-            quickTop = quickTop + spareHeight / (buffHeight > 0 and 2 or 1)
-            bottom = bottom + spareHeight
-            bottomOffset, bottomPadding = chatBottom - root:GetBottom(), 0
-        end
-    end
-    self:AnchorPlayerWindow(bottomOffset)
-    if playerWindow:GetScale() ~= scale then playerWindow:SetScale(scale) end
+    self:AnchorPlayerWindow(0)
+    if playerWindow:GetScale() ~= baseScale then playerWindow:SetScale(baseScale) end
     local dockWidth = math.max(explorationWidth * fit, (attributesWidth + 2 * paddingX) * meterScale, skillWidth * abilityScale)
     playerWindow:SetWidth(math.max(dockWidth, quickWidth * quickScale, buffWidth * buffScale) * self.widthRatio)
-    playerWindow:SetHeight(bottom + bottomPadding)
+    playerWindow:SetHeight(bottom)
     self:PlaceSkillPanel(abilityX, bottom - abilityHeight, abilityScale, activeY, skillPadding)
     resources.control:SetScale(meterScale)
     AnchorControl(resources.control, TOP, playerWindow, meterX, bottom - meterBottom - attributeHeight + paddingY * meterScale)
@@ -5650,9 +5638,6 @@ end
 local function SetOption(key, value)
     playerLayout.trace.Event("setting", key, value)
     settings[key] = value
-    if (key == "geurtsyMode" or key == "enabled") and not playerLayout:IsMode() then
-        settings.geurtsyPanelPositions = {}
-    end
     if key == "skillExpiryAlertScope" or key == "skillExpiryCombatVisibility"
         or key == "showSkillAlertHotkey" or key == "showSkillAlertElapsed" then
         skillMotion.StopFloats()

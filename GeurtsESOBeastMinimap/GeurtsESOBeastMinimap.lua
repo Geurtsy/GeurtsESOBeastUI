@@ -253,7 +253,7 @@ end
 local function PositionPanel(savedPosition)
     local hasPosition = type(savedPosition) == "table"
     local maxTop = math.max(0, GuiRoot:GetHeight() - root:GetHeight())
-    local top = hasPosition and ClampInteger(savedPosition.y, 0, maxTop, 0) or 13
+    local top = mode.active and 0 or (hasPosition and ClampInteger(savedPosition.y, 0, maxTop, 0) or 13)
     if mode.active or not hasPosition then
         Position(root, TOPRIGHT, GuiRoot, TOPRIGHT, mode.active and 0 or -5, top)
     else
