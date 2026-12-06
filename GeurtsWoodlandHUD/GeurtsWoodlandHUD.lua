@@ -1529,8 +1529,6 @@ local function AnchorIndicators()
     local panel = indicators.control
     local scale = playerLayout.panels:Scale("upkeep") * playerLayout.panels:ModeScale()
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
-    local target = indicatorLayout.target.control
-    if target:GetScale() ~= scale then target:SetScale(scale) end
     local position = playerLayout:RememberModePosition("upkeep", panel, root, settings.indicatorPosition)
     position = position or settings.indicatorPosition
     if position then
@@ -3631,18 +3629,25 @@ local function UnitLevelText(unit)
 end
 
 function indicatorLayout.target:Create()
-    local width, height = 340, 41
+    local width, height = 340, 23
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     panel:ClearAnchors()
-    panel:SetAnchor(TOP, indicators.control, BOTTOM, 0, 6)
+    panel:SetAnchor(TOP, root, TOP, 0, 1)
     panel:SetClampedToScreen(true)
     panel:SetHidden(true)
     matrix.RoundPanel(Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border))
 
     self.control = panel
-    self.name = Label(panel, width - 145, 17, 12, 5, 12, COLORS.text, nil, true, true)
-    self.health = Label(panel, 116, 17, width - 128, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
-    self.meter = CreateMeter(panel, width - 24, 7, 12, 26, "flat")
+    self.name = Label(panel, width - 145, 14, 12, 1, 12, COLORS.text, nil, true, true)
+    self.health = Label(panel, 116, 14, width - 128, 1, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    self.meter = CreateMeter(panel, width - 24, 5, 12, 15, "flat")
+end
+
+function indicatorLayout.target:UpdateScale(combatProgress)
+    local panels = playerLayout.panels
+    local normalScale = panels:Scale("upkeep") * panels:ModeScale()
+    local scale = normalScale * (1 + 0.20 * combatProgress)
+    if self.control:GetScale() ~= scale then self.control:SetScale(scale) end
 end
 
 function indicatorLayout.target:Refresh()
@@ -4954,6 +4959,8 @@ end
 function playerLayout:ApplyModeVisibility()
     local mode, locked = self.mode, self:IsMode()
     local progress = locked and mode.progress or 0
+    local targetCombatProgress = locked and progress or (self.inCombat and 1 or 0)
+    indicatorLayout.target:UpdateScale(targetCombatProgress)
     local exploration = 1 - progress
     local opacity = settings.opacity / 100
     indicators.control:SetAlpha(opacity * exploration)
@@ -5746,7 +5753,7 @@ local function RegisterSettings()
         Checkbox("Companion frame", "showCompanion", nil, true),
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Target information", "showTargetInfo",
-            "Replace ESO's target frame with the target's name, level and health below Upkeep."),
+            "Show the target's name, level and health at the top of the screen. The bar grows by 20% in combat."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show your frame rate and server latency in place of ESO's performance meters."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
