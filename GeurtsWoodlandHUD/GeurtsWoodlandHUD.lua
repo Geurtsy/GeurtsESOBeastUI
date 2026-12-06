@@ -57,7 +57,7 @@ local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
 local indicatorLayout = { width = 360, inset = 9, statusX = 93, matrixPaddingX = 8, matrixPaddingY = 6 }
-indicatorLayout.target = { unitTag = "reticleover", upkeepGap = 8, combatTop = 1 }
+indicatorLayout.target = { unitTag = "reticleover", upkeepGap = 8, combatTop = 1, padding = 18, healthWidth = 142 }
 local cursorHotkey = { action = "TOGGLE_HUD_UI" }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
@@ -1186,18 +1186,20 @@ local function CreateResource(parent, name, x, y, width, primary, color, shortNa
     }
 end
 
-local function ResizeResource(resource, width)
-    SetLayoutWidth(resource.control, width)
-    SetLayoutWidth(resource.title, width - 44)
-    SetLayoutX(resource.value, width - 52)
-    if resource.detail then SetLayoutWidth(resource.detail, width) end
-
-    local meter = resource.meter
+function playerLayout.ResizeMeter(meter, width)
     meter.maxWidth = width - 2
     controlLayout[meter.control].width = meter.maxWidth
     local trackBounds = controlLayout[meter.track.control]
     trackBounds.width = width
     SetCapsuleWidth(meter.track, width * trackBounds.layout.widthRatio)
+end
+
+local function ResizeResource(resource, width)
+    SetLayoutWidth(resource.control, width)
+    SetLayoutWidth(resource.title, width - 44)
+    SetLayoutX(resource.value, width - 52)
+    if resource.detail then SetLayoutWidth(resource.detail, width) end
+    playerLayout.ResizeMeter(resource.meter, width)
 end
 
 local function ResizeAttributeLayout(view, progress, skillWidth, skillHeight)
@@ -1528,7 +1530,10 @@ end
 local function AnchorIndicators()
     local panel = indicators.control
     local scale = playerLayout.panels:Scale("upkeep") * playerLayout.panels:ModeScale()
-    if panel:GetScale() ~= scale then panel:SetScale(scale) end
+    if panel:GetScale() ~= scale then
+        panel:SetScale(scale)
+        indicatorLayout.target:ApplyLayout()
+    end
     local position = playerLayout:RememberModePosition("upkeep", panel, root, settings.indicatorPosition)
     position = position or settings.indicatorPosition
     if position then
@@ -3629,14 +3634,17 @@ local function UnitLevelText(unit)
 end
 
 function indicatorLayout.target:Create()
-    local width, height, padding = 400, 50, 18
-    local healthWidth = 142
+    local width, height = indicators.control:GetWidth(), 50
+    local padding, healthWidth = self.padding, self.healthWidth
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     panel:ClearAnchors()
     panel:SetAnchor(TOP, indicators.control, BOTTOM, 0, self.upkeepGap)
     panel:SetClampedToScreen(true)
     panel:SetHidden(true)
-    matrix.RoundPanel(Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border))
+    local background = Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
+    background:ClearAnchors()
+    background:SetAnchorFill(panel)
+    matrix.RoundPanel(background)
 
     self.control = panel
     self.name = Label(panel, width - 2 * padding - healthWidth - 12, 20, padding, 8, 14, COLORS.text, nil, true, true)
@@ -3644,11 +3652,19 @@ function indicatorLayout.target:Create()
     self.meter = CreateMeter(panel, width - 2 * padding, 8, padding, 32, "flat")
 end
 
-function indicatorLayout.target:ApplyLayout(combatProgress)
-    local panel, upkeep, panels = self.control, indicators.control, playerLayout.panels
-    local normalScale = panels:Scale("upkeep") * panels:ModeScale()
-    local scale = normalScale * (1 + 0.20 * combatProgress)
+function indicatorLayout.target:ApplyLayout()
+    local panel, upkeep = self.control, indicators.control
+    local combatProgress = playerLayout:IsMode() and playerLayout.mode.progress or (playerLayout.inCombat and 1 or 0)
+    local scale = upkeep:GetScale() * (1 + 0.20 * combatProgress)
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
+
+    local width = upkeep:GetWidth()
+    if panel:GetWidth() ~= width then
+        panel:SetWidth(width)
+        SetLayoutWidth(self.name, width - 2 * self.padding - self.healthWidth - 12)
+        SetLayoutX(self.health, width - self.padding - self.healthWidth)
+        playerLayout.ResizeMeter(self.meter, width - 2 * self.padding)
+    end
 
     local parent, relativePoint, x, y = root, TOP, 0, self.combatTop
     if combatProgress == 0 then
@@ -4974,8 +4990,7 @@ end
 function playerLayout:ApplyModeVisibility()
     local mode, locked = self.mode, self:IsMode()
     local progress = locked and mode.progress or 0
-    local targetCombatProgress = locked and progress or (self.inCombat and 1 or 0)
-    indicatorLayout.target:ApplyLayout(targetCombatProgress)
+    indicatorLayout.target:ApplyLayout()
     local exploration = 1 - progress
     local opacity = settings.opacity / 100
     indicators.control:SetAlpha(opacity * exploration)
