@@ -1457,8 +1457,16 @@ local function UpdateIndicators()
     playerLayout.trace.Sample("upkeep", "food-active", foodTime ~= nil, "condition", condition, "repair-needed", repair == true)
 end
 
+function indicatorLayout.HeightScale()
+    return playerLayout:IsMode() and 0.8 or 1
+end
+
 function matrix.PositionIndicators()
     local panel = indicators.control
+    local heightScale = indicatorLayout.HeightScale()
+    local function Position(control, point, x, y)
+        AnchorControl(control, point, panel, x, y * heightScale)
+    end
     local isMatrix = activePalette == THEMES.matrix
     local showShortcuts, showReload = settings.showInventoryShortcuts, settings.showReloadButton
     local buttons = indicators.buttons
@@ -1476,17 +1484,18 @@ function matrix.PositionIndicators()
         readout.title:SetHidden(not enabled)
         readout.value:SetHidden(not enabled)
         if enabled then
-            AnchorControl(readout.title, TOPLEFT, panel, titleX + paddingX, y + paddingY)
-            AnchorControl(readout.value, TOPLEFT, panel, valueX + paddingX, y + paddingY)
-            readout.title:SetWidth(valueX - titleX - 2)
-            readout.value:SetWidth(rightX - valueX)
+            Position(readout.title, TOPLEFT, titleX + paddingX, y + paddingY)
+            Position(readout.value, TOPLEFT, valueX + paddingX, y + paddingY)
+            readout.title:SetDimensions(valueX - titleX - 2, 17 * heightScale)
+            readout.value:SetDimensions(rightX - valueX, 17 * heightScale)
         end
     end
 
     local readouts = indicators.readouts
     PositionReadout(readouts.food, settings.showUpkeepFood, inset, isMatrix and 105 or indicatorLayout.statusX, contentWidth - inset)
     if settings.showUpkeepFood then
-        AnchorControl(indicators.foodTimer, TOPRIGHT, panel, -inset - paddingX, y + paddingY)
+        indicators.foodTimer:SetHeight(17 * heightScale)
+        Position(indicators.foodTimer, TOPRIGHT, -inset - paddingX, y + paddingY)
         y = y + (isMatrix and 24 or 19)
     else
         indicators.foodTimer:SetHidden(true)
@@ -1496,7 +1505,7 @@ function matrix.PositionIndicators()
     local showDividers = isMatrix and settings.showUpkeepDividers
     local dividers = indicators.dividers
     dividers[1]:SetHidden(not (showDividers and settings.showUpkeepFood and showSummary))
-    AnchorControl(dividers[1], TOPLEFT, panel, inset + paddingX, y - 4 + paddingY)
+    Position(dividers[1], TOPLEFT, inset + paddingX, y - 4 + paddingY)
     local columns = 0
     if isMatrix then
         local positions = {{inset, 43, 82}, {108, 140, 200}, {227, 270, contentWidth - inset}}
@@ -1520,17 +1529,18 @@ function matrix.PositionIndicators()
         if showBag or showBank then y = y + 22 end
     end
     dividers[2]:SetHidden(not (showDividers and (settings.showUpkeepFood or showSummary) and showButtons))
-    AnchorControl(dividers[2], TOPLEFT, panel, inset + paddingX, y - 5 + paddingY)
+    Position(dividers[2], TOPLEFT, inset + paddingX, y - 5 + paddingY)
     for index = 1, 2 do
         local divider = dividers[index + 2]
         divider:SetHidden(not (showDividers and columns > index))
+        divider:SetHeight(12 * heightScale)
         local dividerX = columns == 2 and 148 or (index == 1 and 94 or 213)
-        AnchorControl(divider, TOPLEFT, panel, dividerX + paddingX, (settings.showUpkeepFood and 31 or 7) + paddingY)
+        Position(divider, TOPLEFT, dividerX + paddingX, (settings.showUpkeepFood and 31 or 7) + paddingY)
     end
     local height = y + 2 * paddingY + (showButtons and 25 or 0) + (not isMatrix and 1 or 0)
     indicators.width = width
-    panel:SetDimensions(width, height)
-    indicators.background:SetDimensions(width, height)
+    panel:SetDimensions(width, height * heightScale)
+    indicators.background:SetDimensions(width, height * heightScale)
 
     local shortcutWidth = shortcutCount * buttons.width + math.max(0, shortcutCount - 1) * buttons.gap
     local reloadGap = shortcutCount > 0 and showReload and buttons.reloadGap or 0
@@ -1542,12 +1552,14 @@ function matrix.PositionIndicators()
         local visible = showShortcuts and settings[shortcut.key]
         shortcut.control:SetHidden(not visible)
         if visible then
-            AnchorControl(shortcut.control, TOPLEFT, panel, x, y)
+            shortcut.control:SetHeight(buttons.height * heightScale)
+            Position(shortcut.control, TOPLEFT, x, y)
             x = x + buttons.width + buttons.gap
         end
     end
     buttons.reload:SetHidden(not showReload)
-    AnchorControl(buttons.reload, TOPLEFT, panel, left + shortcutWidth + reloadGap, y)
+    buttons.reload:SetHeight(buttons.height * heightScale)
+    Position(buttons.reload, TOPLEFT, left + shortcutWidth + reloadGap, y)
 end
 
 local function AnchorIndicators()
@@ -1952,7 +1964,8 @@ local function CreateIndicators()
         foodTimer = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
     }
     indicators.foodTimer:SetHidden(true)
-    local buttonWidth, buttonGap = 64, 7
+    local buttonWidth, buttonHeight, buttonGap = 64, 19, 7
+    local buttonStyle = {stretch = true}
     local reloadWidth, reloadGap = 74, 14
     local shortcuts = {}
     for index, shortcut in ipairs({
@@ -1961,16 +1974,16 @@ local function CreateIndicators()
         { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM, key = "showRepairShortcut" },
     }) do
         local filter = shortcut.filter
-        local button, label = CreateHudButton(panel, buttonWidth, 19, 0, 65, function()
+        local button, label = CreateHudButton(panel, buttonWidth, buttonHeight, 0, 65, function()
             indicatorLayout.OpenInventory(filter)
-        end)
+        end, buttonStyle)
         matrix.Caption(label, shortcut.text)
         shortcuts[index] = {control = button, key = shortcut.key}
     end
-    local reload, label = CreateHudButton(panel, reloadWidth, 19, 0, 65, function()
+    local reload, label = CreateHudButton(panel, reloadWidth, buttonHeight, 0, 65, function()
         playerLayout.trace.Event("reload-ui")
         ReloadUI()
-    end)
+    end, buttonStyle)
     matrix.Caption(label, "Reload UI")
     SetThemedColor(label, COLORS.gold)
     reload:SetHandler("OnMouseEnter", function(control)
@@ -1978,7 +1991,7 @@ local function CreateIndicators()
     end)
     reload:SetHandler("OnMouseExit", ZO_Tooltips_HideTextTooltip)
     indicators.buttons = {
-        shortcuts = shortcuts, reload = reload, width = buttonWidth, gap = buttonGap,
+        shortcuts = shortcuts, reload = reload, width = buttonWidth, height = buttonHeight, gap = buttonGap,
         reloadWidth = reloadWidth, reloadGap = reloadGap,
     }
     matrix.PositionIndicators()
@@ -3764,10 +3777,28 @@ function indicatorLayout.target:ApplyLayout()
 end
 
 function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDebuffs)
-    if not refreshDebuffs and self.hasTarget == hasTarget and self.shieldAmount == shield
+    local heightScale = indicatorLayout.HeightScale()
+    local heightChanged = self.heightScale ~= heightScale
+    if not refreshDebuffs and not heightChanged and self.hasTarget == hasTarget and self.shieldAmount == shield
         and self.detailsWidth == self.width then return end
     self.hasTarget, self.shieldAmount, self.detailsWidth = hasTarget, shield, self.width
     local unit, panel = self.unitTag, self.control
+    if heightChanged then
+        self.heightScale = heightScale
+        self.name:SetHeight(20 * heightScale)
+        self.health:SetHeight(20 * heightScale)
+        self.percent:SetHeight(16 * heightScale)
+        self.reaction:SetHeight(self.detailHeight * heightScale)
+        self.shieldValue:SetHeight(self.detailHeight * heightScale)
+        for _, label in ipairs(self.detailLines) do label:SetHeight(self.detailHeight * heightScale) end
+        AnchorControl(self.name, TOPLEFT, panel, self.padding, 8 * heightScale)
+        AnchorControl(self.health, TOPRIGHT, panel, -self.padding, 8 * heightScale)
+        AnchorControl(self.percent, TOPRIGHT, panel, -self.padding, 28 * heightScale)
+        AnchorControl(self.meter.track.control, TOPLEFT, panel, self.padding, 32 * heightScale)
+        AnchorControl(self.reaction, TOPLEFT, panel, self.padding, (self.baseHeight - 4) * heightScale)
+        AnchorControl(self.shieldValue, TOPRIGHT, panel, -self.padding, (self.baseHeight - 4) * heightScale)
+        self.debuffs.control:SetScale(heightScale)
+    end
     local reaction = hasTarget and GetUnitReaction(unit)
     local disposition = self.reactions[reaction]
     local enemy = reaction == UNIT_REACTION_HOSTILE or reaction == UNIT_REACTION_NEUTRAL
@@ -3806,17 +3837,17 @@ function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDeb
         label:SetText(value)
         label:SetHidden(value == "")
         if value ~= "" then
-            AnchorControl(label, TOPLEFT, panel, self.padding, y)
+            AnchorControl(label, TOPLEFT, panel, self.padding, y * heightScale)
             y = y + self.detailHeight
         end
     end
 
     if refreshDebuffs or not hasTarget then UpdateBuffs(self.debuffs, unit, now, hasTarget, false) end
     if self.debuffs.height > 0 then
-        AnchorControl(self.debuffs.control, TOPLEFT, panel, self.padding, y + 3)
+        AnchorControl(self.debuffs.control, TOPLEFT, panel, self.padding, (y + 3) * heightScale)
         y = y + self.debuffs.height + 7
     end
-    local height = math.max(self.baseHeight, y + 4)
+    local height = math.max(self.baseHeight, y + 4) * heightScale
     if panel:GetHeight() ~= height then panel:SetHeight(height) end
 end
 
