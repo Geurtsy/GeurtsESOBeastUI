@@ -570,8 +570,7 @@ function log:Initialize(parent, settings, style)
     self:RegisterEvents()
 end
 
-function log:ApplyAppearance(opacity)
-    self.panel:SetAlpha(opacity)
+function log:ApplyAppearance()
     self.filterButton:SetHidden(not self.settings.showLootHistoryFilter)
     if not self.settings.lootLogPulse then self:StopPulse() end
     for _, row in ipairs(self.rows) do HideTooltip(row.control) end

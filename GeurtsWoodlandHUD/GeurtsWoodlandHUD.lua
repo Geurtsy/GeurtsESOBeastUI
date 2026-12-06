@@ -4929,7 +4929,7 @@ local function ApplySettings()
     matrix.UpdateChatFrame()
     playerLayout:LayoutMinimapStack()
     questTracker:Refresh()
-    playerLayout.lootLog:ApplyAppearance(opacity)
+    playerLayout.lootLog:ApplyAppearance()
     cursorHotkey:Anchor()
     nextDetailRefresh = 0
     if ticking then Refresh() end
@@ -4971,11 +4971,16 @@ function playerLayout:ApplyModeVisibility()
     cursorHotkey.control:SetHidden(not ticking or not settings.showCursorHotkey or IsInGamepadPreferredMode()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
     questTracker:SetModeFade(exploration)
-    local lootSavedVisible = settings.showLootLog and self:ShowsForCombat(settings.lootCombatVisibility)
-    if locked then lootSavedVisible = settings.showLootLog and settings.lootCombatVisibility ~= "peace" end
-    local lootOpacity = lootSavedVisible and 1 or (locked and exploration or 0)
-    self.lootLog.panel:SetAlpha(opacity * lootOpacity)
-    self.lootLog:SetVisible(ticking and lootOpacity > 0)
+    local lootFade = 0
+    if settings.showLootLog then
+        if locked then
+            lootFade = exploration
+        elseif self:ShowsForCombat(settings.lootCombatVisibility) then
+            lootFade = 1
+        end
+    end
+    self.lootLog.panel:SetAlpha(opacity * lootFade)
+    self.lootLog:SetVisible(ticking and lootFade > 0)
     self:FadeModeCompass()
 
     local modeScale = self.panels:ModeScale()
@@ -5779,7 +5784,7 @@ local function RegisterSettings()
     end
     local combatDisplay = {name = "Combat Display", controls = {
         CombatVisibility("Loot Log visibility", "lootCombatVisibility",
-            "Choose when the Loot Log is visible. It can still record rewards while hidden."),
+            "Choose when the Loot Log is visible outside Geurtsy Mode. Geurtsy Mode fades it out in combat. Rewards can still be recorded while hidden."),
         CombatVisibility("Quest Tracker visibility", "questCombatVisibility",
             "Choose when the custom tracker is visible. Quest map filters and Native ESO UI preferences still apply."),
         CombatVisibility("Upkeep panel visibility", "upkeepCombatVisibility"),
