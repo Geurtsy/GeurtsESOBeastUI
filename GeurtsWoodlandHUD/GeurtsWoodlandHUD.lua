@@ -1510,6 +1510,7 @@ function matrix.PositionIndicators()
         AnchorControl(divider, TOPLEFT, panel, dividerX + paddingX, (settings.showUpkeepFood and 31 or 7) + paddingY)
     end
     local height = y + 2 * paddingY + (showButtons and 25 or 0) + (not isMatrix and 1 or 0)
+    indicators.width = width
     panel:SetDimensions(width, height)
     indicators.background:SetDimensions(width, height)
 
@@ -1917,7 +1918,7 @@ local function CreateIndicators()
         dividers[index] = divider
     end
     indicators = {
-        control = panel, background = background, readouts = readouts, dividers = dividers,
+        control = panel, background = background, readouts = readouts, dividers = dividers, width = width,
         foodTimer = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
     }
     indicators.foodTimer:SetHidden(true)
@@ -3641,7 +3642,7 @@ local function UnitLevelText(unit)
 end
 
 function indicatorLayout.target:Create()
-    local width, height = indicators.control:GetWidth(), 50
+    local width, height = indicators.width, 50
     local padding, healthWidth = self.padding, self.healthWidth
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     panel:ClearAnchors()
@@ -3653,7 +3654,7 @@ function indicatorLayout.target:Create()
     background:SetAnchorFill(panel)
     matrix.RoundPanel(background)
 
-    self.control = panel
+    self.control, self.width = panel, width
     self.name = Label(panel, width - 2 * padding - healthWidth - 12, 20, padding, 8, 14, COLORS.text, nil, true, true)
     self.health = Label(panel, healthWidth, 20, width - padding - healthWidth, 8, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
     self.meter = CreateMeter(panel, width - 2 * padding, 8, padding, 32, "flat")
@@ -3665,8 +3666,9 @@ function indicatorLayout.target:ApplyLayout()
     local scale = upkeep:GetScale() * (1 + 0.20 * combatProgress)
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
 
-    local width = upkeep:GetWidth()
-    if panel:GetWidth() ~= width then
+    local width = indicators.width
+    if self.width ~= width then
+        self.width = width
         panel:SetWidth(width)
         self.name:SetWidth(width - 2 * self.padding - self.healthWidth - 12)
         AnchorControl(self.health, TOPLEFT, panel, width - self.padding - self.healthWidth, 8)
