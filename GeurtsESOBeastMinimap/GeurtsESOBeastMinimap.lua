@@ -45,7 +45,7 @@ local filterOptions = {
     {"quest", "Tracked quests"},
     {"questTurnIn", "Untracked turn-ins", false},
     {"questInProgress", "Untracked objectives", false},
-    {"questAvailable", "Available quests on map"},
+    {"questAvailable", "Available quests on map", true, "Show known quest starters on the main map and minimap."},
     {"waypoint", "Waypoint on minimap"},
     {"wayshrine", "Wayshrines"},
     {"dungeon", "Dungeons & delves"},
@@ -245,6 +245,7 @@ end
 
 local function SetPinFilter(key, enabled)
     settings.pinFilters[key] = enabled
+    if key == "questAvailable" then questOffers.SetWorldMapEnabled(enabled) end
     trace.Event("pin-filter", key, enabled)
     dataAt = 0
 end
@@ -1314,11 +1315,18 @@ local function RenderPOIs(px, py)
     poiCount = count
 end
 
-local function CollectQuestNavigation(px, py)
+local function CollectQuestNavigation(px, py, starter, starterX, starterY, sameStarterMap)
     local pins, target, edgeCount = {}, nil, 0
+    if starter then
+        local x, y = Project(starterX, starterY, px, py)
+        local atEdge = IsAtEdge(x, y, false)
+        pins[1] = {quest = starter, x = x, y = y, atEdge = atEdge, arrow = atEdge, primary = true}
+        if atEdge then edgeCount = 1 end
+    end
     for _, quest in ipairs(questData or {}) do
         if quest.index and quest.index == focus then target = quest end
-        if settings.pinFilters[quest.category] then
+        local isSelectedStarter = sameStarterMap and quest.key == starter.key
+        if settings.pinFilters[quest.category] and not isSelectedStarter then
             local seen = {}
             for index, objective in ipairs(quest.objectives or {quest}) do
                 local x, y
@@ -1393,8 +1401,16 @@ local function QuestReadout(target)
 end
 
 local function RenderNavigation(px, py, measureDistance)
+    local starter, starterMapId, starterTile = questOffers.GetSelectedStarter()
+    local starterX, starterY
+    local sameStarterMap = starter and starterMapId == map.id
+    if starter and settings.pinFilters.questAvailable and (not sameStarterMap or starterTile == GetMapTileTexture(1)) then
+        starterX, starterY = ConvertPoint(starter.x, starter.y, starterMapId, map.id)
+    end
+    if not IsFinitePoint(starterX, starterY) then starter, sameStarterMap = nil, nil end
+
     local occupied, targetX, targetY = {}, nil, nil
-    local pins, target, edgeCount = CollectQuestNavigation(px, py)
+    local pins, target, edgeCount = CollectQuestNavigation(px, py, starter, starterX, starterY, sameStarterMap)
     local wx, wy, waypointAtEdge
     if waypoint and settings.pinFilters.waypoint then
         local x, y = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
@@ -1421,7 +1437,7 @@ local function RenderNavigation(px, py, measureDistance)
         end
         local x, y = PlaceMarker(marker, pin.x, pin.y, pin.atEdge, occupied, edgeScale)
         UpdateQuestDirection(marker, pin, x, y)
-        if pin.primary and quest == target and quest.exact then targetX, targetY = x, y end
+        if pin.primary and quest == (starter or target) and quest.exact then targetX, targetY = x, y end
     end
     local waypointX, waypointY
     if showWaypoint then
@@ -1431,11 +1447,11 @@ local function RenderNavigation(px, py, measureDistance)
     markerCount = #pins
 
     local countDots = 0
-    local red, green, blue, alpha = questMarkersStyle.Color(target and target.level)
+    local red, green, blue, alpha = questMarkersStyle.Color(starter and TRACKING_LEVEL_ASSISTED or target and target.level)
     if settings.showWaypointRoute and wx and wy and waypointX and waypointY then
         countDots = DrawRoute(waypointX, waypointY, countDots, unpack(colors.blue))
     end
-    if settings.showQuestRoute and targetX and targetY then
+    if (starter or settings.showQuestRoute) and targetX and targetY then
         countDots = DrawRoute(targetX, targetY, countDots, red, green, blue, alpha)
     end
     for index = countDots + 1, dotCount do dots[index]:SetHidden(true) end
@@ -1443,13 +1459,20 @@ local function RenderNavigation(px, py, measureDistance)
     if not settings.showObjective then return end
 
     local objective, meters, approximate = "", nil, false
-    if showWaypoint and (settings.preferWaypointReadout or not target) then
+    if showWaypoint and (settings.preferWaypointReadout or not (starter or target)) then
         objective = "PLAYER WAYPOINT"
         if settings.showObjectiveDistance and settings.showWaypointDistance and measureDistance and waypoint.mapId == map.id then
             meters = measureDistance(waypoint)
             approximate = true
         end
         objectiveLabel:SetColor(unpack(colors.blue))
+    elseif starter then
+        objective = starter.name
+        if settings.showObjectiveDistance and measureDistance then
+            meters = measureDistance({x = starterX, y = starterY})
+            approximate = true
+        end
+        objectiveLabel:SetColor(red, green, blue, alpha)
     elseif target then
         objective = QuestReadout(target)
         if settings.showObjectiveDistance then
@@ -1917,6 +1940,7 @@ local function OnLoad(_, name)
     settings.zoomStep = SliderStep(tonumber(settings.zoomStep) or defaultZoomStep, 0)
     SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultPinSizeStep)
     questMarkersStyle.Initialize()
+    questOffers.InitializeWorldMap(settings.pinFilters.questAvailable)
     CreateUI()
     RegisterSettings()
     playerActive, inCombat = IsPlayerActivated(), IsUnitInCombat("player")

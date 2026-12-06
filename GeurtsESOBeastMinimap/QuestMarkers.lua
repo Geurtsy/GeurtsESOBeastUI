@@ -224,10 +224,152 @@ function markers.ApplyNativeStyles()
     ApplyCompassStyles()
 end
 
+local function GetMapTargetQuest()
+    local ping = ZO_WorldMap_GetQuestPingData()
+    if ping and IsValidQuestIndex(ping.questIndex) then return ping.questIndex, ping end
+
+    local trackedQuest
+    for index = 1, MAX_JOURNAL_QUESTS do
+        if IsValidQuestIndex(index) then
+            local level = GetTrackingLevel(TRACK_TYPE_QUEST, index, 0)
+            if level == TRACKING_LEVEL_ASSISTED then return index end
+            if level == TRACKING_LEVEL_TRACKED and not trackedQuest then trackedQuest = index end
+        end
+    end
+    return trackedQuest
+end
+
+local function FindMapTargetControl(pinManager, questPins, questIndex, ping, playerX, playerY)
+    ZO_ClearNumericallyIndexedTable(questPins)
+    pinManager:AddPinsToArray(questPins, "quest", questIndex)
+    local target, nearestDistance
+    for _, pin in ipairs(questPins) do
+        local control = pin:GetControl()
+        if not control:IsHidden() and (not ping or pin:DoesQuestDataMatchQuestPingData()) then
+            local x, y = pin:GetNormalizedPosition()
+            local distance = (x - playerX)^2 + (y - playerY)^2
+            if not nearestDistance or distance < nearestDistance then
+                target, nearestDistance = control, distance
+            end
+        end
+    end
+    return target
+end
+
+local function InitializeWorldMapQuestOverlays()
+    local updateName = "GeurtsESOBeastWorldMapQuestLine"
+    local line, lastPlayer, lastTarget
+    local questPins, areaReticles = {}, {}
+    local visibleAreaCount = 0
+
+    local function HideLine()
+        if line then line:SetHidden(true) end
+    end
+
+    local function HideUnusedAreaReticles(count)
+        for index = count + 1, visibleAreaCount do areaReticles[index]:SetHidden(true) end
+        visibleAreaCount = count
+    end
+
+    local function UpdateAreaReticles(pinManager)
+        ZO_ClearNumericallyIndexedTable(questPins)
+        pinManager:AddPinsToArray(questPins, "quest")
+        local count = 0
+        for _, pin in ipairs(questPins) do
+            local control = pin:GetControl()
+            local style = pinStyles[pin:GetPinType()]
+            if style and not control:IsHidden() and pin:GetBlobPinControl() and not pin:ShouldShowPin() then
+                count = count + 1
+                local reticle = areaReticles[count]
+                if not reticle then
+                    reticle = WINDOW_MANAGER:CreateControl(nil, control, CT_TEXTURE)
+                    reticle:SetDrawTier(DT_HIGH)
+                    reticle:SetDrawLayer(DL_CONTROLS)
+                    reticle:SetDimensions(24, 24)
+                    reticle:SetMouseEnabled(false)
+                    areaReticles[count] = reticle
+                end
+                -- Keep ESO's search circle and its original mouse hit area.
+                if reticle.pinControl ~= control then
+                    reticle:SetParent(control)
+                    reticle:ClearAnchors()
+                    reticle:SetAnchor(CENTER, control, CENTER)
+                    reticle.pinControl = control
+                end
+                if reticle.icon ~= style.icon then
+                    reticle:SetTexture(style.icon)
+                    reticle.icon = style.icon
+                end
+                reticle:SetHidden(false)
+            end
+        end
+        HideUnusedAreaReticles(count)
+    end
+
+    local function UpdateLine(pinManager)
+        local playerPin = pinManager:GetPlayerPin()
+        local player = playerPin and playerPin:GetControl()
+        if not player or player:IsHidden() then HideLine() return end
+
+        local offers = GeurtsESOBeastQuestOffers
+        local target = offers and offers.GetSelectedWorldMapControl()
+        if not target then
+            local questIndex, ping = GetMapTargetQuest()
+            if not questIndex then HideLine() return end
+            local playerX, playerY = playerPin:GetNormalizedPosition()
+            target = FindMapTargetControl(pinManager, questPins, questIndex, ping, playerX, playerY)
+        end
+        if not target then HideLine() return end
+
+        if not line then
+            line = WINDOW_MANAGER:CreateControl(updateName, ZO_WorldMapContainer, CT_LINE)
+            line:SetDrawLayer(DL_CONTROLS)
+            line:SetMouseEnabled(false)
+            line:SetThickness(3)
+            line:SetColor(unpack(focusedStyle.color))
+        end
+        if player ~= lastPlayer or target ~= lastTarget then
+            -- The native pins already move and scale with the map.
+            line:ClearAnchors()
+            line:SetAnchor(TOPLEFT, player, CENTER)
+            line:SetAnchor(BOTTOMRIGHT, target, CENTER)
+            lastPlayer, lastTarget = player, target
+        end
+        line:SetHidden(false)
+    end
+
+    local function HideOverlays()
+        HideLine()
+        HideUnusedAreaReticles(0)
+    end
+
+    local function UpdateOverlays()
+        local pinManager = ZO_WorldMap_GetPinManager()
+        if not pinManager then HideOverlays() return end
+        UpdateAreaReticles(pinManager)
+        UpdateLine(pinManager)
+    end
+
+    local function OnSceneStateChanged(_, newState)
+        if newState == SCENE_SHOWN then
+            UpdateOverlays()
+            EVENT_MANAGER:RegisterForUpdate(updateName, 100, UpdateOverlays)
+        elseif newState == SCENE_HIDING then
+            EVENT_MANAGER:UnregisterForUpdate(updateName)
+            HideOverlays()
+        end
+    end
+
+    SCENE_MANAGER:GetScene("worldMap"):RegisterCallback("StateChange", OnSceneStateChanged)
+    SCENE_MANAGER:GetScene("gamepad_worldMap"):RegisterCallback("StateChange", OnSceneStateChanged)
+    CALLBACK_MANAGER:RegisterCallback("OnWorldMapChanged", HideOverlays)
+end
+
 function markers.Initialize()
     RegisterQuestPinStyles()
     local installed = InstallFloatingArt()
     trace.Event("initialize-art", "native-registration", installed, "redirect-supported", RedirectTexture ~= nil)
     RedirectQuestTextures()
+    InitializeWorldMapQuestOverlays()
     markers.usesFixedReticles = true
 end

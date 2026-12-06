@@ -4,7 +4,7 @@
 ## APIVersion: 101051 101052
 ## Version: 1.5.53
 ## AddOnVersion: 203
-## OptionalDependsOn: GeurtsWoodlandHUD QuestMap LibQuestData LibGPS LibAddonMenu-2.0 LibDebugLogger
+## OptionalDependsOn: GeurtsWoodlandHUD LibQuestData LibGPS LibAddonMenu-2.0 LibDebugLogger
 ## SavedVariables: GeurtsESOBeastMinimapSavedVariables GeurtsESOBeastMinimapVerboseLog
 
 GeurtsESOBeastLog.lua
