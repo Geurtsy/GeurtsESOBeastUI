@@ -1188,10 +1188,14 @@ end
 
 function playerLayout.ResizeMeter(meter, width)
     meter.maxWidth = width - 2
-    controlLayout[meter.control].width = meter.maxWidth
+    local fillBounds = controlLayout[meter.control]
+    if fillBounds then fillBounds.width = meter.maxWidth end
     local trackBounds = controlLayout[meter.track.control]
-    trackBounds.width = width
-    SetCapsuleWidth(meter.track, width * trackBounds.layout.widthRatio)
+    if trackBounds then
+        trackBounds.width = width
+        width = width * trackBounds.layout.widthRatio
+    end
+    SetCapsuleWidth(meter.track, width)
 end
 
 local function ResizeResource(resource, width)
@@ -3664,8 +3668,8 @@ function indicatorLayout.target:ApplyLayout()
     local width = upkeep:GetWidth()
     if panel:GetWidth() ~= width then
         panel:SetWidth(width)
-        SetLayoutWidth(self.name, width - 2 * self.padding - self.healthWidth - 12)
-        SetLayoutX(self.health, width - self.padding - self.healthWidth)
+        self.name:SetWidth(width - 2 * self.padding - self.healthWidth - 12)
+        AnchorControl(self.health, TOPLEFT, panel, width - self.padding - self.healthWidth, 8)
         playerLayout.ResizeMeter(self.meter, width - 2 * self.padding)
     end
 
