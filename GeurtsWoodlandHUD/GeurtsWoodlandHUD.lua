@@ -3962,14 +3962,104 @@ local function UpdatePlayerAttributeAlert(view, power, now, height, instant)
     return scale
 end
 
-local function SelectPlayerAlert(healthRatio, magickaRatio, staminaRatio)
-    if settings.playerHealthAlerts and healthRatio and healthRatio < settings.playerHealthAlertThreshold / 100 then
-        return POWER_HEALTH
-    end
-    local lowMagicka = settings.playerMagickaAlerts and magickaRatio and magickaRatio < settings.playerMagickaAlertThreshold / 100
-    local lowStamina = settings.playerStaminaAlerts and staminaRatio and staminaRatio < settings.playerStaminaAlertThreshold / 100
+function playerLayout:LowResources(healthRatio, magickaRatio, staminaRatio)
+    return settings.playerHealthAlerts and healthRatio and healthRatio < settings.playerHealthAlertThreshold / 100,
+        settings.playerMagickaAlerts and magickaRatio and magickaRatio < settings.playerMagickaAlertThreshold / 100,
+        settings.playerStaminaAlerts and staminaRatio and staminaRatio < settings.playerStaminaAlertThreshold / 100
+end
+
+local function SelectPlayerAlert(lowHealth, lowMagicka, lowStamina)
+    if lowHealth then return POWER_HEALTH end
     if lowStamina and (not lowMagicka or settings.primaryStat == "stamina") then return POWER_STAMINA end
     if lowMagicka then return POWER_MAGICKA end
+end
+
+playerLayout.resourceWarning = { rowHeight = 28, padding = 10 }
+
+function playerLayout.resourceWarning:Create()
+    local panel = Backdrop(root, 1, 1, 0, 0, COLORS.panel, COLORS.border)
+    matrix.RoundPanel(panel, 8, false)
+    self.panel = panel
+    self.rows = {
+        Label(panel, 1, self.rowHeight, 0, 0, 16, COLORS.text, nil, true, true),
+        Label(panel, 1, self.rowHeight, 0, 0, 16, COLORS.magicka, nil, true, true),
+        Label(panel, 1, self.rowHeight, 0, 0, 16, COLORS.stamina, nil, true, true),
+    }
+    panel:SetHandler("OnUpdate", function(_, now)
+        if self.healthSince and settings.playerHealthAlertFlashSpeed > 0 then self:Paint(now) end
+    end)
+    self:Hide()
+end
+
+function playerLayout.resourceWarning:Hide()
+    self.healthSince = nil
+    self.panel:SetHidden(true)
+end
+
+function playerLayout.resourceWarning:Paint(now)
+    if not self.healthSince then
+        matrix.PaintPanel(self.panel, ThemeColor(COLORS.panel), ThemeColor(COLORS.border))
+        return
+    end
+
+    local color = settings.playerHealthAlertColor
+    local frequency = math.min(2.5, 2 * settings.playerHealthAlertFlashSpeed / 100)
+    local pulse = math.pow((1 + math.cos(2 * math.pi * (now - self.healthSince) * frequency)) / 2, 2)
+    local tint = 0.07 + 0.48 * pulse
+    matrix.PaintPanel(self.panel,
+        {color.r * tint, color.g * tint, color.b * tint, 0.96},
+        {color.r, color.g, color.b, 0.25 + 0.75 * pulse})
+end
+
+function playerLayout.resourceWarning:Update(now, health, magicka, stamina, mounted)
+    if not (health or magicka or stamina) or IsUnitDead(PLAYER) then
+        self:Hide()
+        return
+    end
+
+    -- Match the left edge, top edge, and width of the marked area in the reference HUD.
+    local screenWidth, screenHeight = root:GetWidth(), root:GetHeight()
+    if screenWidth <= 0 or screenHeight <= 0 then
+        self:Hide()
+        return
+    end
+    local width = screenWidth * 0.10
+    if self.screenWidth ~= screenWidth or self.screenHeight ~= screenHeight then
+        self.screenWidth, self.screenHeight = screenWidth, screenHeight
+        self.panel:SetWidth(width)
+        AnchorControl(self.panel, TOPLEFT, root, screenWidth * 0.254, screenHeight * 0.305)
+    end
+
+    local ratios = { health, magicka, stamina }
+    local captions = { "Low Health", "Low Magicka", mounted and "Low Mount Stamina" or "Low Stamina" }
+    local visibleRows = 0
+    for index, label in ipairs(self.rows) do
+        local ratio = ratios[index]
+        label:SetHidden(not ratio)
+        if ratio then
+            local text = captions[index] .. "  " .. PercentText(ratio)
+            local textWidth = width - 2 * self.padding
+            if label:GetText() ~= text or label:GetWidth() ~= textWidth then
+                label:SetWidth(textWidth)
+                matrix.SetLabelSize(label, 16)
+                label:SetText(text)
+                local measured = label:GetTextWidth()
+                if measured > textWidth then
+                    matrix.SetLabelSize(label, math.max(1, math.floor(16 * textWidth / measured)))
+                end
+            end
+            if label.warningRow ~= visibleRows then
+                label.warningRow = visibleRows
+                AnchorControl(label, TOPLEFT, self.panel, self.padding, self.padding + visibleRows * self.rowHeight)
+            end
+            visibleRows = visibleRows + 1
+        end
+    end
+
+    self.healthSince = health and (self.healthSince or now) or nil
+    self.panel:SetHeight(2 * self.padding + visibleRows * self.rowHeight)
+    self:Paint(now)
+    self.panel:SetHidden(false)
 end
 
 local function SetSettingsButtonText(reference, text)
@@ -4821,10 +4911,15 @@ local function UpdatePlayer(now, refreshDetails)
     else
         alertResize.ResetResources()
     end
-    if playerLayout:IsMode() and playerLayout.mode.target == 0 then
-        healthRatio, magickaRatio = nil, nil
+    local lowHealth, lowMagicka, lowStamina = playerLayout:LowResources(healthRatio, magickaRatio, staminaRatio)
+    local alertPower
+    if mode then
+        playerLayout.resourceWarning:Update(now, lowHealth and healthRatio, lowMagicka and magickaRatio,
+            lowStamina and staminaRatio, resources.showingMount)
+    else
+        playerLayout.resourceWarning:Hide()
+        alertPower = SelectPlayerAlert(lowHealth, lowMagicka, lowStamina)
     end
-    local alertPower = SelectPlayerAlert(healthRatio, magickaRatio, staminaRatio)
     UpdatePlayerAttributeAlert(resources, alertPower, now, attributesHeight, not attributesVisible)
     if refreshDetails then
         UpdateBuffs(playerBuffs, PLAYER, now, buffsVisible, true)
@@ -5241,6 +5336,7 @@ local function UpdateRunning()
         groupWindow:SetHidden(true)
         indicators.control:SetHidden(true)
         indicatorLayout.target.control:SetHidden(true)
+        playerLayout.resourceWarning:Hide()
     end
 end
 
@@ -5403,6 +5499,7 @@ local function CreateUI()
     local buffWidth = 420
     playerBuffs = CreateBuffs(playerWindow, 12, 28, buffWidth, 0, PLAYER_NAME_HEIGHT, true, 2)
     resources = CreateAttributePanel(playerWindow)
+    playerLayout.resourceWarning:Create()
     local health = resources.primary[2]
     local track = health.meter.track
     local flash = CreateCapsule(track.control, healthWidth, track.height, 0, 0, true)
@@ -6033,16 +6130,16 @@ local function RegisterSettings()
             Checkbox("Player shield bar", "showPlayerShield"), Checkbox("XP bar", "showXP"),
             Checkbox("XP current / required", "showXPProgress"), Checkbox("Mount stamina bar", "showMountStamina"),
             { type = "header", name = "Low health" },
-            Checkbox("Player low health alerts", "playerHealthAlerts", "Enlarge and pulse the attribute panel below the health threshold."),
+            Checkbox("Player low health alerts", "playerHealthAlerts", "Flash a red warning in Geurtsy Mode or pulse the attribute panel below the health threshold."),
             Slider("Player low health threshold (%)", "playerHealthAlertThreshold", 1, 100,
-                "The attribute panel alerts when your health falls below this percentage."),
+                "Show a low health warning below this percentage."),
             { type = "header", name = "Low Magicka and Stamina" },
-            Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Enlarge the attribute panel and pulse blue when Magicka is low."),
+            Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Show a separate warning in Geurtsy Mode or pulse the attribute panel blue when Magicka is low."),
             Slider("Player low Magicka threshold (%)", "playerMagickaAlertThreshold", 1, 100,
-                "The blue attribute panel alert starts below this percentage."),
-            Checkbox("Player low Stamina alerts", "playerStaminaAlerts", "Enlarge the attribute panel and pulse purple when Stamina is low."),
+                "Show a low Magicka warning below this percentage."),
+            Checkbox("Player low Stamina alerts", "playerStaminaAlerts", "Show a separate warning in Geurtsy Mode or pulse the attribute panel purple when Stamina is low."),
             Slider("Player low Stamina threshold (%)", "playerStaminaAlertThreshold", 1, 100,
-                "The purple attribute panel alert starts below this percentage."),
+                "Show a low Stamina warning below this percentage."),
             {
                 type = "button", name = "Preview player alert", reference = PLAYER_ALERT_PREVIEW_BUTTON,
                 tooltip = "Watch a sample attribute panel drop below the chosen health threshold.",
@@ -6314,10 +6411,10 @@ local function RegisterSettings()
             Slider("Health and Shield width (%)", "healthSectionWidth", 100, 200,
                 "Widens the center attribute column containing Health and Shield."),
             Slider("Player low health panel growth (%)", "playerHealthAlertGrowth", 0, 50,
-                "Increases the attribute panel's width and height during resource alerts."),
+                "Increases the attribute panel's width and height during resource alerts outside Geurtsy Mode."),
             Slider("Player low health flash speed (%)", "playerHealthAlertFlashSpeed", 0, 200,
-                "Sets the flash speed for resource alerts. Zero keeps the highlight steady."),
-            ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the attribute panel's border colour and background tint during a low health alert."),
+                "Sets the flash speed for resource alerts. In Geurtsy Mode only low health flashes. Zero keeps the highlight steady."),
+            ColorPicker("Player low health flash colour", "playerHealthAlertColor", "Sets the border colour and background tint of the low health warning."),
             {
                 type = "dropdown", name = "Primary stat", default = DEFAULTS.primaryStat,
                 choices = {"Magicka", "Stamina"}, choicesValues = {"magicka", "stamina"},
