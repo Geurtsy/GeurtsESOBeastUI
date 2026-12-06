@@ -313,7 +313,7 @@ function tracker:Anchor(position)
     position = position or self.settings.questTrackerPosition
     panel:ClearAnchors()
     if self.dock then
-        panel:SetAnchor(TOPLEFT, self.dock, BOTTOMLEFT, 0, self.settings.playerSectionGap)
+        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, self.settings.playerSectionGap)
     elseif position then
         panel:SetAnchor(TOPLEFT, self.parent, TOPLEFT, position.x, position.y)
     else

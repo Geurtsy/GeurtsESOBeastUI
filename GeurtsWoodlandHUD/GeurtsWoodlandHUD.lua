@@ -5058,7 +5058,7 @@ end
 
 function playerLayout:LayoutMinimapStack()
     local minimap = self:IsMode() and _G.GeurtsESOBeastMinimapWindow
-    local width = minimap and minimap:GetWidth() * minimap:GetScale()
+    local width = minimap and (minimap:GetRight() - minimap:GetLeft())
     local lootLog = self.lootLog
     if not width or width <= 0 then
         lootLog:DockTo()
@@ -5068,7 +5068,7 @@ function playerLayout:LayoutMinimapStack()
 
     local available = root:GetBottom() - minimap:GetBottom() - 2 * settings.playerSectionGap
     lootLog:DockTo(minimap, width, math.max(0, available - questTracker:MinimumDockHeight(width)))
-    local lootHeight = lootLog.panel:GetHeight() * lootLog.panel:GetScale()
+    local lootHeight = lootLog.panel:GetBottom() - lootLog.panel:GetTop()
     questTracker:DockTo(lootLog.panel, width, math.max(0, available - lootHeight))
 end
 

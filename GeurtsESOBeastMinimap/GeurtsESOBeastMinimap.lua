@@ -251,12 +251,14 @@ local function SetPinFilter(key, enabled)
 end
 
 local function PositionPanel(savedPosition)
-    if type(savedPosition) ~= "table" then
-        Position(root, TOPRIGHT, GuiRoot, TOPRIGHT, -5, 13)
+    local hasPosition = type(savedPosition) == "table"
+    local maxTop = math.max(0, GuiRoot:GetHeight() - root:GetHeight())
+    local top = hasPosition and ClampInteger(savedPosition.y, 0, maxTop, 0) or 13
+    if mode.active or not hasPosition then
+        Position(root, TOPRIGHT, GuiRoot, TOPRIGHT, mode.active and 0 or -5, top)
     else
-        local scale = root:GetScale()
-        local left = ClampInteger(savedPosition.x, 0, math.max(0, GuiRoot:GetWidth() - root:GetWidth() * scale), 0)
-        local top = ClampInteger(savedPosition.y, 0, math.max(0, GuiRoot:GetHeight() - root:GetHeight() * scale), 0)
+        local maxLeft = math.max(0, GuiRoot:GetWidth() - root:GetWidth())
+        local left = ClampInteger(savedPosition.x, 0, maxLeft, 0)
         Position(root, TOPLEFT, GuiRoot, TOPLEFT, left, top)
     end
     if anchorOptions then anchorOptions() end
@@ -1882,11 +1884,12 @@ function mode.Apply(active, progress, scale)
         end
         if not settings.enabled then ResumeRendering() end
     end
-    if mode.scale ~= scale then
+    local scaleChanged = mode.scale ~= scale
+    if scaleChanged then
         mode.scale = scale
         root:SetScale(scale)
-        PositionPanel(settings.position)
     end
+    if changed or scaleChanged then PositionPanel(settings.position) end
     mode.visual:SetAlpha(1 - progress)
     mode.visual:SetHidden(progress == 1)
     root:SetMouseEnabled(progress < 1)
