@@ -57,6 +57,7 @@ local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
 local indicatorLayout = { width = 360, inset = 9, statusX = 93, matrixPaddingX = 8, matrixPaddingY = 6 }
+indicatorLayout.target = { unitTag = "reticleover" }
 local cursorHotkey = { action = "TOGGLE_HUD_UI" }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
@@ -197,6 +198,7 @@ local DEFAULTS = {
     healthSectionWidth = 100,
     showPerformanceMonitor = true, performanceMonitorExpanded = false,
     showIndicators = true, showUpkeepFood = true, showUpkeepGear = true, showUpkeepBackpack = true, showUpkeepBank = true,
+    showTargetInfo = true,
     showFoodCountdown = true, foodExpiryWarningMinutes = 0, warnMissingFood = true, upkeepFoodTimerFormat = "clock",
     repairWarningPercent = 20, upkeepGearFormat = "theme",
     lowBagSpaceWarning = 0, lowBankSpaceWarning = 0, upkeepCapacityFormat = "used", showUpkeepDividers = true,
@@ -1527,6 +1529,8 @@ local function AnchorIndicators()
     local panel = indicators.control
     local scale = playerLayout.panels:Scale("upkeep") * playerLayout.panels:ModeScale()
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
+    local target = indicatorLayout.target.control
+    if target:GetScale() ~= scale then target:SetScale(scale) end
     local position = playerLayout:RememberModePosition("upkeep", panel, root, settings.indicatorPosition)
     position = position or settings.indicatorPosition
     if position then
@@ -3617,13 +3621,50 @@ local function CreateGroupRow(parent)
         cardHeight = height, alertScale = 1 }
 end
 
-local function GroupMemberLevelText(unit)
+local function UnitLevelText(unit)
     if IsUnitChampion(unit) then
         local points = GetUnitChampionPoints(unit)
         if points and points > 0 then return "CP " .. NumberText(points) end
     end
     local level = GetUnitLevel(unit)
     if level and level > 0 then return "Lv " .. level end
+end
+
+function indicatorLayout.target:Create()
+    local width, height = 340, 41
+    local panel = Control(root, CT_CONTROL, width, height, 0, 0)
+    panel:ClearAnchors()
+    panel:SetAnchor(TOP, indicators.control, BOTTOM, 0, 6)
+    panel:SetClampedToScreen(true)
+    panel:SetHidden(true)
+    matrix.RoundPanel(Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border))
+
+    self.control = panel
+    self.name = Label(panel, width - 145, 17, 12, 5, 12, COLORS.text, nil, true, true)
+    self.health = Label(panel, 116, 17, width - 128, 5, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    self.meter = CreateMeter(panel, width - 24, 7, 12, 26, "flat")
+end
+
+function indicatorLayout.target:Refresh()
+    local unit = self.unitTag
+    if not ticking or not settings.showTargetInfo or not DoesUnitExist(unit) then
+        self.control:SetHidden(true)
+        return
+    end
+
+    local name = UnitName(unit)
+    if name == "" then
+        self.control:SetHidden(true)
+        return
+    end
+
+    local level = UnitLevelText(unit)
+    local health, maximum = ReadPower(unit, POWER_HEALTH)
+    self.name:SetText(level and (level .. "  " .. name) or name)
+    self.health:SetText(maximum > 0 and (NumberText(health) .. " / " .. NumberText(maximum)) or "")
+    self.meter.track.control:SetHidden(maximum <= 0)
+    if maximum > 0 then SetMeter(self.meter, Ratio(health, maximum), unpack(COLORS.red)) end
+    self.control:SetHidden(false)
 end
 
 local function SetGroupMemberName(row, name, role, levelText, mode)
@@ -4273,7 +4314,7 @@ local function UpdateGroup(now, refreshBuffs)
         elseif settings.showGroupLeaderMark and member.leader then
             name = "◆ " .. name
         end
-        local level = not mode and settings.showGroupLevels and GroupMemberLevelText(unit)
+        local level = not mode and settings.showGroupLevels and UnitLevelText(unit)
         SetGroupMemberName(row, name, member.role, level, mode)
         local unitClass = (mode or settings.showGroupClasses) and GetUnitClass(unit)
         local className = unitClass and unitClass ~= "" and zo_strformat("<<C:1>>", unitClass) or ""
@@ -4754,6 +4795,7 @@ function nativePanels:Update()
         end
 
         if ZO_UnitFrames_GetUnitFrame then
+            if settings.showTargetInfo then add(unitFrames, ZO_UnitFrames_GetUnitFrame(indicatorLayout.target.unitTag)) end
             if (mode or settings.hideDefaultGroup) and settings.showGroup then
                 for index = 1, GetGroupSize() do
                     local tag = GetGroupUnitTagByIndex(index)
@@ -4804,6 +4846,7 @@ local function Refresh()
     if refreshDetails then nextDetailRefresh = now + 0.30 end
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
+    indicatorLayout.target:Refresh()
     playerLayout.panels:Arrange(playerLayout.panels.drag and playerLayout.panels.drag.target)
     nativePanels:Update()
     if refreshDetails then
@@ -4878,6 +4921,7 @@ local function ApplySettings()
     groupWindow:SetAlpha(opacity)
     groupLayout:AnchorWindow()
     cursorHotkey.control:SetAlpha(opacity)
+    indicatorLayout.target.control:SetAlpha(opacity)
     matrix.PositionIndicators()
     AnchorIndicators()
     playerLayout:PositionPerformanceMonitor()
@@ -5006,6 +5050,7 @@ local function UpdateRunning()
         playerWindow:SetHidden(true)
         groupWindow:SetHidden(true)
         indicators.control:SetHidden(true)
+        indicatorLayout.target.control:SetHidden(true)
     end
 end
 
@@ -5230,6 +5275,7 @@ local function CreateUI()
     groupWindow:SetHidden(true)
     groupHeading = Label(groupWindow, GROUP_CARD_WIDTH, 20, 0, 0, 15, COLORS.gold, nil, true)
     CreateIndicators()
+    indicatorLayout.target:Create()
     playerLayout:CreatePerformanceMonitor()
     cursorHotkey:Initialize(root, playerName, function()
         settings.showCursorHotkey = false
@@ -5694,6 +5740,8 @@ local function RegisterSettings()
         Checkbox("Party frames", "showGroup"),
         Checkbox("Companion frame", "showCompanion", nil, true),
         Checkbox("Upkeep panel", "showIndicators"),
+        Checkbox("Target information", "showTargetInfo",
+            "Replace ESO's target frame with the target's name, level and health below Upkeep."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show your frame rate and server latency in place of ESO's performance meters."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
@@ -6428,6 +6476,7 @@ local function OnLoaded(_, addonName)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
     EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_RETICLE_TARGET_CHANGED, function() indicatorLayout.target:Refresh() end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED, function(_, changed)
         if changed and ticking and playerLayout:AbilitiesVisible() then Refresh() end
     end)
