@@ -57,7 +57,7 @@ local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
 local indicatorLayout = { width = 360, inset = 9, statusX = 93, matrixPaddingX = 8, matrixPaddingY = 6 }
-indicatorLayout.target = { unitTag = "reticleover" }
+indicatorLayout.target = { unitTag = "reticleover", upkeepGap = 8, combatTop = 1 }
 local cursorHotkey = { action = "TOGGLE_HUD_UI" }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
@@ -3629,46 +3629,61 @@ local function UnitLevelText(unit)
 end
 
 function indicatorLayout.target:Create()
-    local width, height = 340, 23
+    local width, height, padding = 400, 50, 18
+    local healthWidth = 142
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     panel:ClearAnchors()
-    panel:SetAnchor(TOP, root, TOP, 0, 1)
+    panel:SetAnchor(TOP, indicators.control, BOTTOM, 0, self.upkeepGap)
     panel:SetClampedToScreen(true)
     panel:SetHidden(true)
     matrix.RoundPanel(Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border))
 
     self.control = panel
-    self.name = Label(panel, width - 145, 14, 12, 1, 12, COLORS.text, nil, true, true)
-    self.health = Label(panel, 116, 14, width - 128, 1, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
-    self.meter = CreateMeter(panel, width - 24, 5, 12, 15, "flat")
+    self.name = Label(panel, width - 2 * padding - healthWidth - 12, 20, padding, 8, 14, COLORS.text, nil, true, true)
+    self.health = Label(panel, healthWidth, 20, width - padding - healthWidth, 8, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    self.meter = CreateMeter(panel, width - 2 * padding, 8, padding, 32, "flat")
 end
 
-function indicatorLayout.target:UpdateScale(combatProgress)
-    local panels = playerLayout.panels
+function indicatorLayout.target:ApplyLayout(combatProgress)
+    local panel, upkeep, panels = self.control, indicators.control, playerLayout.panels
     local normalScale = panels:Scale("upkeep") * panels:ModeScale()
     local scale = normalScale * (1 + 0.20 * combatProgress)
-    if self.control:GetScale() ~= scale then self.control:SetScale(scale) end
+    if panel:GetScale() ~= scale then panel:SetScale(scale) end
+
+    local parent, relativePoint, x, y = root, TOP, 0, self.combatTop
+    if combatProgress == 0 then
+        parent, relativePoint, y = upkeep, BOTTOM, self.upkeepGap
+    elseif combatProgress < 1 then
+        local centerX = (upkeep:GetLeft() + upkeep:GetRight() - root:GetLeft() - root:GetRight()) / 2
+        local top = upkeep:GetBottom() - root:GetTop() + self.upkeepGap
+        x = playerLayout.mode.Mix(centerX, 0, combatProgress)
+        y = playerLayout.mode.Mix(top, self.combatTop, combatProgress)
+    end
+    local anchored, _, previousParent, previousPoint, previousX, previousY = panel:GetAnchor(0)
+    if not anchored or previousParent ~= parent or previousPoint ~= relativePoint or previousX ~= x or previousY ~= y then
+        panel:ClearAnchors()
+        panel:SetAnchor(TOP, parent, relativePoint, x, y)
+    end
 end
 
 function indicatorLayout.target:Refresh()
     local unit = self.unitTag
-    if not ticking or not settings.showTargetInfo or not DoesUnitExist(unit) then
+    if not ticking or not settings.showTargetInfo then
         self.control:SetHidden(true)
         return
     end
 
-    local name = UnitName(unit)
-    if name == "" then
-        self.control:SetHidden(true)
-        return
+    local name = DoesUnitExist(unit) and UnitName(unit) or ""
+    local level, health, maximum = nil, 0, 0
+    if name ~= "" then
+        level = UnitLevelText(unit)
+        health, maximum = ReadPower(unit, POWER_HEALTH)
+    else
+        name = "No target"
     end
-
-    local level = UnitLevelText(unit)
-    local health, maximum = ReadPower(unit, POWER_HEALTH)
     self.name:SetText(level and (level .. "  " .. name) or name)
     self.health:SetText(maximum > 0 and (NumberText(health) .. " / " .. NumberText(maximum)) or "")
-    self.meter.track.control:SetHidden(maximum <= 0)
-    if maximum > 0 then SetMeter(self.meter, Ratio(health, maximum), unpack(COLORS.red)) end
+    SetMeter(self.meter, Ratio(health, maximum), unpack(COLORS.red))
     self.control:SetHidden(false)
 end
 
@@ -4960,7 +4975,7 @@ function playerLayout:ApplyModeVisibility()
     local mode, locked = self.mode, self:IsMode()
     local progress = locked and mode.progress or 0
     local targetCombatProgress = locked and progress or (self.inCombat and 1 or 0)
-    indicatorLayout.target:UpdateScale(targetCombatProgress)
+    indicatorLayout.target:ApplyLayout(targetCombatProgress)
     local exploration = 1 - progress
     local opacity = settings.opacity / 100
     indicators.control:SetAlpha(opacity * exploration)
@@ -5753,7 +5768,7 @@ local function RegisterSettings()
         Checkbox("Companion frame", "showCompanion", nil, true),
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Target information", "showTargetInfo",
-            "Show the target's name, level and health at the top of the screen. The bar grows by 20% in combat."),
+            "Show target information below Upkeep while exploring. The bar moves to the top of the screen and grows by 20% in combat."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show your frame rate and server latency in place of ESO's performance meters."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
