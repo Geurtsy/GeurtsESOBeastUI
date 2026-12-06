@@ -4789,7 +4789,7 @@ function playerLayout:PositionModePanels()
         resource.control:SetHidden(restoredAlpha == 0)
     end
 
-    local skillScale = self.panels:Scale("abilities")
+    local skillScale = self.panels:Scale("abilities") * 0.94
     local attributeScale = self.panels:Scale("attributes")
     local viewportWidth = (root:GetWidth() - 24) / (self.widthRatio * playerWindow:GetScale())
     local explorationWidth = 2 * skillWidth * skillScale + gapX
