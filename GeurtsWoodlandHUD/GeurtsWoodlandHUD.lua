@@ -295,7 +295,7 @@ local matrix = {
     fonts = {}, captions = {}, decorations = {}, resourceTitles = {},
     frames = {},
     compass = {
-        active = false, originalAlpha = {},
+        active = false, originalAlpha = {}, modePosition = {point = TOP, x = 0, y = 5},
         halfSpan = 54, step = 5, headingWidth = 100, tickLabelWidth = 34,
         directions = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"},
     },
@@ -341,8 +341,10 @@ end
 
 function playerLayout:AnchorPanelAt(control, parent, position, layout)
     if position then
+        local anchorPoint = position.point or TOPLEFT
+        local parentPoint = position.relativePoint or anchorPoint
         local anchored, point, relativeTo, relativePoint, x, y = control:GetAnchor(0)
-        if anchored and point == TOPLEFT and relativeTo == parent and relativePoint == TOPLEFT
+        if anchored and point == anchorPoint and relativeTo == parent and relativePoint == parentPoint
             and math.abs(x - position.x) < 0.01 and math.abs(y - position.y) < 0.01
             and control:GetNumAnchors() == 1 then return end
         if layout and not layout.originalAnchors then
@@ -353,7 +355,7 @@ function playerLayout:AnchorPanelAt(control, parent, position, layout)
             end
         end
         control:ClearAnchors()
-        control:SetAnchor(TOPLEFT, parent, TOPLEFT, position.x, position.y)
+        control:SetAnchor(anchorPoint, parent, parentPoint, position.x, position.y)
     elseif layout and layout.originalAnchors then
         control:ClearAnchors()
         for _, anchor in ipairs(layout.originalAnchors) do control:SetAnchor(unpack(anchor, 2, 7)) end
@@ -1554,10 +1556,18 @@ local function AnchorIndicators()
         panel:SetScale(scale)
         indicatorLayout.target:ApplyLayout()
     end
-    local position = playerLayout:RememberModePosition("upkeep", panel, root, settings.indicatorPosition)
-    position = position or settings.indicatorPosition
-    if position then
-        playerLayout:AnchorPanelAt(panel, root, position)
+    local compass = matrix.compass
+    if playerLayout:IsMode() then
+        local reference = compass.active and compass.panel or compass.available and ZO_CompassFrame
+        if reference then
+            playerLayout:AnchorPanelAt(panel, reference, {point = TOP, relativePoint = BOTTOM, x = 0, y = settings.playerSectionGap})
+        else
+            playerLayout:AnchorPanelAt(panel, root, compass.modePosition)
+        end
+        return
+    end
+    if settings.indicatorPosition then
+        playerLayout:AnchorPanelAt(panel, root, settings.indicatorPosition)
         return
     end
     panel:ClearAnchors()
@@ -1575,14 +1585,10 @@ function matrix.AnchorCompass()
     if not frame then return end
     local panels = playerLayout.panels
     local pin = compass.available and playerLayout:IsMode()
-    local position = compass.active and settings.compassPosition
+    local position = pin and compass.modePosition or compass.active and settings.compassPosition
     if compass.active or pin then
         compass.defaultScale = compass.defaultScale or frame:GetScale()
         local baseScale = compass.defaultScale * (compass.active and panels:Scale("compass") or 1)
-        if pin then
-            if not settings.geurtsyPanelPositions.compass and frame:GetScale() ~= baseScale then frame:SetScale(baseScale) end
-            position = playerLayout:RememberModePosition("compass", frame, GuiRoot, position) or position
-        end
         local scale = baseScale * (pin and panels:ModeScale() or 1)
         if frame:GetScale() ~= scale then frame:SetScale(scale) end
     elseif compass.defaultScale then
@@ -1654,15 +1660,16 @@ function matrix.UpdateCompass(refreshLayout)
     local availabilityChanged = compass.available ~= available
     compass.available = available
     local active = available and settings.replaceDefaultCompass and activePalette == THEMES.matrix
-    if active ~= compass.active then
+    local appearanceChanged = active ~= compass.active
+    if appearanceChanged then
         if active and not compass.panel then matrix.CreateCompass(native) end
         compass.active = active
         if compass.panel then compass.panel:SetHidden(not active) end
         matrix.SetCompassChromeHidden(active)
+    end
+    if appearanceChanged or availabilityChanged or refreshLayout then
         matrix.AnchorCompass()
         AnchorIndicators()
-    elseif availabilityChanged or refreshLayout then
-        matrix.AnchorCompass()
     end
     playerLayout:FadeModeCompass()
     if not active then return end
@@ -3735,9 +3742,7 @@ function indicatorLayout.target:ApplyLayout()
     if combatProgress == 0 then
         parent, relativePoint, y = upkeep, BOTTOM, self.upkeepGap
     elseif combatProgress < 1 then
-        local centerX = (upkeep:GetLeft() + upkeep:GetRight() - root:GetLeft() - root:GetRight()) / 2
         local top = upkeep:GetBottom() - root:GetTop() + self.upkeepGap
-        x = playerLayout.mode.Mix(centerX, 0, combatProgress)
         y = playerLayout.mode.Mix(top, self.combatTop, combatProgress)
     end
     local anchored, _, previousParent, previousPoint, previousX, previousY = panel:GetAnchor(0)
