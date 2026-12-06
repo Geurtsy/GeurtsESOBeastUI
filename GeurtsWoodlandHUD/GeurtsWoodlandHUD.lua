@@ -1769,11 +1769,12 @@ function playerLayout:CreatePerformanceMonitor()
     self.performanceMonitor = monitor
 
     local toggle, toggleLabel = CreateHudButton(panel, 22, 18, width - 34, 6, function()
+        if self:IsMode() then return end
         settings.performanceMonitorExpanded = not settings.performanceMonitorExpanded
         self:ApplyPerformanceMonitorExpansion()
         self.panels:Arrange()
     end, {rounded = true, text = COLORS.gold})
-    monitor.toggleLabel = toggleLabel
+    monitor.toggle, monitor.toggleLabel = toggle, toggleLabel
     toggle:SetHandler("OnMouseEnter", function(control)
         local hint = settings.performanceMonitorExpanded and "Hide performance history" or "Show 30-second performance history"
         ZO_Tooltips_ShowTextTooltip(control, BOTTOM, hint)
@@ -1855,9 +1856,11 @@ end
 
 function playerLayout:ApplyPerformanceMonitorExpansion()
     local monitor = self.performanceMonitor
-    local expanded = settings.performanceMonitorExpanded
+    local mode = self:IsMode()
+    local expanded = mode or settings.performanceMonitorExpanded
     monitor.control:SetHeight(expanded and monitor.expandedHeight or monitor.collapsedHeight)
     monitor.details:SetHidden(not expanded)
+    monitor.toggle:SetHidden(mode)
     monitor.toggleLabel:SetText(expanded and "-" or "+")
     if expanded then self:DrawPerformanceHistory(math.floor(GetFrameTimeSeconds() * 2)) end
 end
@@ -4960,6 +4963,7 @@ local function ApplySettings()
     indicatorLayout.target.control:SetAlpha(opacity)
     matrix.PositionIndicators()
     AnchorIndicators()
+    playerLayout:ApplyPerformanceMonitorExpansion()
     playerLayout:PositionPerformanceMonitor()
     matrix.UpdateCompass(true)
     matrix.UpdateChatFrame()
@@ -5784,7 +5788,7 @@ local function RegisterSettings()
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Target information", "showTargetInfo",
             "Show target information below Upkeep while exploring. The bar moves to the top of the screen and grows by 20% in combat."),
-        Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show your frame rate and server latency in place of ESO's performance meters."),
+        Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show frame rate and server latency in place of ESO's performance meters. Geurtsy Mode keeps the stats expanded."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
     }}
