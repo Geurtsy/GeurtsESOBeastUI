@@ -1020,7 +1020,7 @@ function cursorHotkey:Anchor()
     if position then
         panel:SetAnchor(TOPLEFT, root, TOPLEFT, position.x, position.y)
     else
-        panel:SetAnchor(BOTTOM, self.anchor, TOP, 0, -settings.playerSectionGap)
+        panel:SetAnchor(BOTTOM, self.anchor, TOP, 0, -playerLayout.panels:PanelGap())
     end
 end
 
@@ -1559,7 +1559,7 @@ local function AnchorIndicators()
     if playerLayout:IsMode() then
         local reference = compass.active and compass.panel or compass.available and ZO_CompassFrame
         if reference then
-            playerLayout:AnchorPanelAt(panel, reference, {point = TOP, relativePoint = BOTTOM, x = 0, y = settings.playerSectionGap})
+            playerLayout:AnchorPanelAt(panel, reference, {point = TOP, relativePoint = BOTTOM, x = 0, y = playerLayout.panels:PanelGap()})
         else
             playerLayout:AnchorPanelAt(panel, root, compass.modePosition)
         end
@@ -1571,9 +1571,9 @@ local function AnchorIndicators()
     end
     panel:ClearAnchors()
     if matrix.compass.active then
-        panel:SetAnchor(TOP, matrix.compass.panel, BOTTOM, 0, settings.playerSectionGap)
+        panel:SetAnchor(TOP, matrix.compass.panel, BOTTOM, 0, playerLayout.panels:PanelGap())
     elseif ZO_CompassFrame then
-        panel:SetAnchor(TOP, ZO_CompassFrame, BOTTOM, 0, settings.playerSectionGap)
+        panel:SetAnchor(TOP, ZO_CompassFrame, BOTTOM, 0, playerLayout.panels:PanelGap())
     else
         panel:SetAnchor(TOP, root, TOP, 0, 84)
     end
@@ -3730,6 +3730,7 @@ function indicatorLayout.target:ApplyLayout()
     local mode = playerLayout:IsMode()
     local combatProgress = mode and playerLayout.mode.progress or (playerLayout.inCombat and 1 or 0)
     local combatTop = mode and 0 or self.combatTop
+    local upkeepGap = mode and playerLayout.panels:PanelGap() or self.upkeepGap
     local scale = upkeep:GetScale() * (1 + 0.20 * combatProgress)
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
 
@@ -3748,9 +3749,9 @@ function indicatorLayout.target:ApplyLayout()
 
     local parent, relativePoint, x, y = root, TOP, 0, combatTop
     if combatProgress == 0 then
-        parent, relativePoint, y = upkeep, BOTTOM, self.upkeepGap
+        parent, relativePoint, y = upkeep, BOTTOM, upkeepGap
     elseif combatProgress < 1 then
-        local top = upkeep:GetBottom() - root:GetTop() + self.upkeepGap
+        local top = upkeep:GetBottom() - root:GetTop() + upkeepGap
         y = playerLayout.mode.Mix(top, combatTop, combatProgress)
     end
     local anchored, _, previousParent, previousPoint, previousX, previousY = panel:GetAnchor(0)
@@ -4409,7 +4410,7 @@ function groupLayout:FitAboveChat(scale, left, right, bottom)
 
     local groupLeft, groupTop = groupWindow:GetLeft(), groupWindow:GetTop()
     if groupLeft + right * scale <= chat:GetLeft() or groupLeft + left * scale >= chat:GetRight() then return scale end
-    local available = chat:GetTop() - groupTop - settings.playerSectionGap
+    local available = chat:GetTop() - groupTop - playerLayout.panels:PanelGap()
     if available <= 0 or bottom <= 0 then return scale end
     return math.min(scale, available / bottom)
 end
@@ -4423,7 +4424,7 @@ function groupLayout:PositionFrames()
     local rowsPerColumn = settings.groupRowsPerColumn
     local paddingX, paddingY = self.FramePadding()
     local scale = self:ConfiguredScale()
-    local rowGap = settings.playerSectionGap / scale
+    local rowGap = playerLayout.panels:PanelGap() / scale
     local columnGap = rowGap / self.widthRatio
     local visibleLeft, visibleRight, visibleBottom = 0, firstY > 0 and GROUP_CARD_WIDTH * self.widthRatio or 0, firstY
     for index = 1, rowCount do
@@ -4678,7 +4679,7 @@ end
 
 function playerLayout:PositionInteractionPanel(width, height, x, top, scale)
     self.interaction.control:SetScale(scale)
-    local gap = settings.playerSectionGap / (scale * playerWindow:GetScale())
+    local gap = self.panels:PanelGap() / (scale * playerWindow:GetScale())
     local panelHeight = self.interaction:Layout(width, height, self.widthRatio, activePalette, gap)
     AnchorControl(self.interaction.control, TOP, playerWindow, x, top)
     return panelHeight * scale
@@ -4689,7 +4690,7 @@ function playerLayout:PositionStandaloneInteraction()
     local scale = self.panels:Scale("interaction") * self.panels:ModeScale()
     local width = math.min(360, (root:GetWidth() - 20) / (scale * matrix.panelPulseScale))
     control:SetScale(scale)
-    self.interaction:Layout(width / self.widthRatio, 82, self.widthRatio, activePalette, settings.playerSectionGap / scale)
+    self.interaction:Layout(width / self.widthRatio, 82, self.widthRatio, activePalette, self.panels:PanelGap() / scale)
     local position = settings.interactionPosition
     control:ClearAnchors()
     if position then
@@ -4728,7 +4729,7 @@ function playerLayout:SkillPanelMetrics()
         -- Expand the frame before fading in the smaller row so the tiles have room.
         local mode = self:IsMode()
         local expansion = mode and math.min(1, self.mode.progress / 0.75) or 1
-        local gap = mode and 2 or 5
+        local gap = mode and self.panels:PanelGap() or 5
         activeY = activeY + (skillBars.back.height + gap) * expansion
         width = math.max(width, skillBars.back.width)
     end
@@ -4786,7 +4787,7 @@ end
 function playerLayout:PositionModePanels()
     local progress, mix = self.mode.progress, self.mode.Mix
     local baseScale = settings.scale * settings.playerHeight / 10000 * self.panels:ModeScale()
-    local gap = 2 / baseScale
+    local gap = self.panels:PanelGap() / baseScale
     local gapX = gap / self.widthRatio
     local skillWidth, skillHeight, activeY, skillPadding = self:SkillPanelMetrics()
     local paddingX, paddingY = self:AttributePadding()
@@ -4884,7 +4885,7 @@ function playerLayout:PositionPanels()
     playerWindow:SetWidth(windowWidth * self.widthRatio)
 
     -- Size the default stack from its content, then offset each section independently.
-    local y, gap = 0, settings.playerSectionGap / playerWindow:GetScale()
+    local y, gap = 0, self.panels:PanelGap() / playerWindow:GetScale()
     local buffScale = self.panels:Scale("buffs")
     playerName:SetScale(buffScale)
     playerBuffs.control:SetScale(buffScale)
@@ -5182,6 +5183,7 @@ local function Refresh()
         if playerLayout:IsMode() then
             matrix.AnchorCompass()
             AnchorIndicators()
+            playerLayout:LayoutMinimapStack()
         end
         playerLayout:UpdatePerformanceMonitor()
         RefreshHoveredTooltip(now)
@@ -5207,16 +5209,18 @@ function playerLayout:LayoutMinimapStack()
     local minimap = self:IsMode() and _G.GeurtsESOBeastMinimapWindow
     local width = minimap and (minimap:GetRight() - minimap:GetLeft())
     local lootLog = self.lootLog
-    if not width or width <= 0 then
+    local gap = self.panels:PanelGap()
+    local available = width and root:GetBottom() - minimap:GetBottom() - 2 * gap
+    if not width or width <= 0 or available <= 0 then
         lootLog:DockTo()
         questTracker:DockTo()
         return
     end
 
-    local available = root:GetBottom() - minimap:GetBottom() - 2 * settings.playerSectionGap
-    lootLog:DockTo(minimap, width, math.max(0, available - questTracker:MinimumDockHeight(width)))
+    local questReserve = math.min(available / 2, questTracker:MinimumDockHeight(width))
+    lootLog:DockTo(minimap, width, available - questReserve)
     local lootHeight = lootLog.panel:GetBottom() - lootLog.panel:GetTop()
-    questTracker:DockTo(lootLog.panel, width, math.max(0, available - lootHeight))
+    questTracker:DockTo(lootLog.panel, width, available - lootHeight)
 end
 
 local function ApplySettings()

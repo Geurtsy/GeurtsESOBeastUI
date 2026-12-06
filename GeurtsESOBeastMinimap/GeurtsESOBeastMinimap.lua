@@ -594,6 +594,12 @@ applyLayout = function(requestedSize)
         GuiRoot:GetHeight() - 4 * padding - 64))
     size = ClampInteger(requestedSize, math.min(minSize, limit), limit, math.min(defaultSize, limit))
     panelWidth = size + 2 * padding + railWidth
+    if mode.active then
+        panelWidth = panelWidth * 0.85
+        local maxViewportHeight = GuiRoot:GetHeight() * 0.70 / root:GetScale() - 4 * padding - 64
+        size = math.max(1, math.min(panelWidth - 2 * padding - railWidth, maxViewportHeight))
+        panelWidth = size + 2 * padding + railWidth
+    end
     contentInset = padding + 10
     headerTextWidth = panelWidth - 2 * contentInset
     local footerTextWidth = headerTextWidth - mapButtonWidth - filterButtonWidth - buttonGap - 8
@@ -1889,7 +1895,10 @@ function mode.Apply(active, progress, scale)
         mode.scale = scale
         root:SetScale(scale)
     end
-    if changed or scaleChanged then PositionPanel(settings.position) end
+    if changed or scaleChanged then
+        applyLayout(settings.mapSize)
+        PositionPanel(settings.position)
+    end
     mode.visual:SetAlpha(1 - progress)
     mode.visual:SetHidden(progress == 1)
     root:SetMouseEnabled(progress < 1)

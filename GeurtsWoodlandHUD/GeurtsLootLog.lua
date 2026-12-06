@@ -435,23 +435,24 @@ function log:Anchor()
     local layout = GeurtsWoodlandPanelLayout
     local scale = layout:Scale("loot") * layout:ModeScale()
     local dockWidth = self.dockWidth
-    if dockWidth then scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH) end
+    if dockWidth then scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH, self.dockHeight / MIN_HEIGHT) end
     panel:SetScale(scale)
     self:LayoutWidth(dockWidth and dockWidth / scale or WIDTH)
     self:LayoutHeight()
     panel:ClearAnchors()
     if self.dock then
-        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, self.settings.playerSectionGap)
+        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, layout:PanelGap())
     elseif position then
         panel:SetAnchor(TOPLEFT, parent, TOPLEFT, position.x, position.y)
     elseif minimap then
-        panel:SetAnchor(TOPRIGHT, minimap, BOTTOMRIGHT, 0, self.settings.playerSectionGap or 12)
+        panel:SetAnchor(TOPRIGHT, minimap, BOTTOMRIGHT, 0, layout:PanelGap())
     else
         panel:SetAnchor(TOPRIGHT, parent, TOPRIGHT, -14, 14)
     end
 end
 
 function log:DockTo(minimap, width, height)
+    if minimap and self.dock == minimap and self.dockWidth == width and self.dockHeight == height then return end
     if self.dock ~= minimap then
         self.face:SetScale(1)
         self.panel:SetClampedToScreen(not minimap)

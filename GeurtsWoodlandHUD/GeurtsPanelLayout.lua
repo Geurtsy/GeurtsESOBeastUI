@@ -13,6 +13,11 @@ function layout:IsLocked()
     return self.settings and (self.settings.lockHudLayout or self.settings.enabled and self.settings.geurtsyMode)
 end
 
+function layout:PanelGap()
+    local settings = self.settings
+    return settings and (settings.enabled and settings.geurtsyMode and 2 or settings.playerSectionGap) or 12
+end
+
 function layout:ModeScale()
     local settings = self.settings
     return settings and settings.enabled and settings.geurtsyMode and settings.geurtsyScale / 100 or 1
@@ -167,7 +172,7 @@ function layout:PlaceDrag(target, surface, dx, dy)
         end
     end
     local candidate = {left = rect.left + dx, top = rect.top + dy, right = rect.right + dx, bottom = rect.bottom + dy}
-    local x, y = self.FindSpace(candidate, Bounds(self.root), occupied, self.settings.playerSectionGap)
+    local x, y = self.FindSpace(candidate, Bounds(self.root), occupied, self:PanelGap())
     if not x then return false end
     if math.abs(x - rect.left) > 0.1 or math.abs(y - rect.top) > 0.1 then
         target.move(x - rect.left, y - rect.top)
@@ -185,7 +190,7 @@ function layout:Arrange(lastTarget)
     local function Place(target)
         local rect = self:Measure(target, surfaces[target])
         if not rect or rect.right <= rect.left or rect.bottom <= rect.top then return end
-        local x, y = self.FindSpace(rect, viewport, occupied, self.settings.playerSectionGap)
+        local x, y = self.FindSpace(rect, viewport, occupied, self:PanelGap())
         if x and (math.abs(x - rect.left) > 0.1 or math.abs(y - rect.top) > 0.1) then
             target.move(x - rect.left, y - rect.top)
             rect = self:Measure(target, surfaces[target])

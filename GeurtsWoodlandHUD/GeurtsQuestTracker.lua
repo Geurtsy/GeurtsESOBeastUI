@@ -313,7 +313,7 @@ function tracker:Anchor(position)
     position = position or self.settings.questTrackerPosition
     panel:ClearAnchors()
     if self.dock then
-        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, self.settings.playerSectionGap)
+        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, GeurtsWoodlandPanelLayout:PanelGap())
     elseif position then
         panel:SetAnchor(TOPLEFT, self.parent, TOPLEFT, position.x, position.y)
     else
@@ -713,7 +713,7 @@ function tracker:Render(quests, visible, global)
     quests = ReadVisibleQuests(quests, view, settings.questTrackerSort)
     local questCount = #quests
     local showEmpty = questCount == 0
-    visible = visible and not (showEmpty and settings.hideEmptyQuestTracker)
+    visible = visible and not (showEmpty and settings.hideEmptyQuestTracker and not self.dock)
     if self.resizeDrag and not visible then self:FinishResize(false) end
 
     local layout = ReadLayout(settings)
@@ -724,6 +724,7 @@ function tracker:Render(quests, visible, global)
     self.minimumHeight = 2 * INSET + minimumContentHeight + (questCount > 1 and pagedFooter or simpleFooter)
     local dockWidth = self.dockWidth
     local scale = self:DockScale(dockWidth)
+    if self.dockHeight then scale = math.min(scale, self.dockHeight / self.minimumHeight) end
     panel:SetScale(scale)
     local dimensions = self.resizeDrag or settings.questTrackerDimensions
     local width = dockWidth and dockWidth / scale
@@ -731,7 +732,8 @@ function tracker:Render(quests, visible, global)
     self:ResizeWidth(width)
 
     local maximumHeight = (self.dockHeight or self.parent:GetHeight()) / scale
-    local height = dimensions and math.max(self.minimumHeight, math.min(dimensions.height, maximumHeight))
+    local height = self.dockHeight and maximumHeight
+        or dimensions and math.max(self.minimumHeight, math.min(dimensions.height, maximumHeight))
     local availableHeight = (height or maximumHeight) - 2 * INSET
     local pageLimit = settings.questTrackerPageLimit
     if pageLimit == 0 then pageLimit = dimensions and math.max(1, questCount) or DEFAULT_PAGE_SIZE end
