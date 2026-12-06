@@ -160,7 +160,7 @@ local DEFAULTS = {
     groupMemberVisibility = "all", showOwnGroupCard = true, groupMemberSort = "eso", groupNameFormat = "character",
     showGroupTravel = true, showGroupManagement = true, showGroupHeading = true,
     showGroupLevels = true, showGroupLeaderMark = true, groupRowsPerColumn = GROUP_ROWS_PER_COLUMN,
-    showAwayCompanion = true, showCompanionShield = false, companionPlacement = "first",
+    showAwayCompanion = true, showCompanionShield = false, showCompanionBuffs = true, companionPlacement = "first",
     hideDefaultCompanion = true, hideDefaultAttributes = true, hideDefaultBuffs = true,
     hideDefaultSkills = true, hideDefaultQuickslot = true, replaceDefaultCompass = true,
     groupHealthAlerts = true, groupHealthAlertThreshold = 40, alertDefeatedGroupMembers = true,
@@ -2299,6 +2299,7 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     local columns = isPlayerStrip and settings.playerBuffColumns or strip.columns
     local limit = isPlayerStrip and columns * settings.playerBuffRows or #strip.slots
     local alignment = isPlayerStrip and settings.playerBuffAlignment or "left"
+    local showOverflow = not isPlayerStrip or settings.showPlayerBuffOverflow
     local showTimers, showStacks = settings.showGroupBuffTimers, settings.showGroupBuffStacks
     if isPlayerStrip then showTimers, showStacks = settings.showBuffTimers, settings.showBuffStacks end
     if targetDebuffs then showTimers, showStacks = true, true end
@@ -2323,7 +2324,7 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
             local freeWidth = strip.width - inRow * step + BUFF_GAP
             local firstX = alignment == "right" and freeWidth or (alignment == "center" and freeWidth / 2 or 0)
             AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % columns) * step, row * step)
-            local overflow = (targetDebuffs or isPlayerStrip and settings.showPlayerBuffOverflow) and index == shown and count > shown
+            local overflow = showOverflow and index == shown and count > shown or false
             if slot.overflow ~= overflow then slot.icon:SetHidden(overflow) end
             slot.overflow = overflow
             local text, color, fontSize = "", COLORS.text, strip.size < 29 and 10 or 12
@@ -3487,6 +3488,13 @@ function groupLayout.CardHeight(action)
     return GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + (showRoleRow and 16 or 0)
 end
 
+function groupLayout.PositionBuffStrip(strip, card, below)
+    if strip.height == 0 then return 0 end
+    local y = below or 22
+    if controlLayout[strip.control].y ~= y then AnchorControl(strip.control, TOPLEFT, card, 8, y) end
+    return below and strip.height + 6 or 0
+end
+
 function groupLayout.FramePadding()
     if activePalette == THEMES.matrix then return 7, 5 end
     return 0, 0
@@ -3519,13 +3527,13 @@ function groupLayout.CreateCombatMeters(card)
 end
 
 function groupLayout.CreatePlayerDetails(card)
-    local control = Control(card, CT_CONTROL, 200, 127, 8, 24)
+    local control = Control(card, CT_CONTROL, 200, 111, 8, 24)
     local function Field(width, x, y, color, alignment)
         return Label(control, width, 15, x, y, 12, color, alignment, false, true)
     end
     control:SetHidden(true)
     return {
-        control = control, effects = {},
+        control = control,
         secondaryName = Field(122, 0, 0, COLORS.text),
         membership = Field(76, 124, 0, COLORS.gold, TEXT_ALIGN_RIGHT),
         className = Field(94, 0, 16, COLORS.gold),
@@ -3538,17 +3546,21 @@ function groupLayout.CreatePlayerDetails(card)
         title = Field(200, 0, 80, COLORS.muted),
         status = Field(88, 0, 96, COLORS.text),
         condition = Field(109, 91, 96, COLORS.text, TEXT_ALIGN_RIGHT),
-        buffs = Field(200, 0, 112, COLORS.muted),
     }
 end
 
 function groupLayout.FadeModeContent(row)
     if not row or not row.combatMeters then return end
     local progress = playerLayout.mode.progress
-    local combatAlpha = alertResize.Ease(Clamp((progress - 0.45) / 0.55, 0, 1))
+    local combatStart = row.playerDetails and 0.45 or 0.6
+    local combatAlpha = alertResize.Ease(Clamp((progress - combatStart) / (1 - combatStart), 0, 1))
     local meters = row.combatMeters.control
     meters:SetHidden(combatAlpha == 0)
     meters:SetAlpha(combatAlpha)
+    if not row.playerDetails and combatAlpha > 0 then
+        local metersY = row.contentHeight - 52
+        if controlLayout[meters].y ~= metersY then AnchorControl(meters, TOPLEFT, row.control, 8, metersY) end
+    end
     if row.playerDetails then
         local detailAlpha = 1 - alertResize.Ease(Clamp(progress / 0.45, 0, 1))
         local details = row.playerDetails.control
@@ -3560,7 +3572,7 @@ function groupLayout.FadeModeContent(row)
         row.roleName:SetAlpha(combatAlpha)
 
         local action = row.action
-        local actionY = row.cardHeight - (row.detailsAt or 25) - 24
+        local actionY = row.contentHeight - (row.detailsAt or 25) - 24
         local travelX = action.mode and 54 or 142
         local travelBounds, buttonBounds = controlLayout[action.travelButton], controlLayout[action.button]
         if travelBounds.x ~= travelX or travelBounds.y ~= actionY then
@@ -3889,7 +3901,10 @@ function alertResize.UpdatePanel(view, active, now, growth, flashSpeed, color, i
 end
 
 function groupLayout.SizePlayerCard(row, mode, scaleChanged)
-    local height = groupLayout.CardHeight(row.action)
+    local contentHeight = groupLayout.CardHeight(row.action)
+    local height = contentHeight + groupLayout.PositionBuffStrip(row.buffs, row.card, mode and contentHeight)
+    local contentChanged = contentHeight ~= row.contentHeight
+    row.contentHeight = contentHeight
     local heightChanged = height ~= row.cardHeight
     local _, paddingY = groupLayout.FramePadding()
     groupLayout.PadFrame(row.background, row.card)
@@ -3899,9 +3914,9 @@ function groupLayout.SizePlayerCard(row, mode, scaleChanged)
         row.cardHeight = height
         row.card:SetHeight(height)
     end
-    if heightChanged or row.detailsAt ~= detailsY then
+    if contentChanged or row.detailsAt ~= detailsY then
         row.detailsAt = detailsY
-        row.details:SetHeight(height - detailsY)
+        row.details:SetHeight(contentHeight - detailsY)
         AnchorControl(row.details, TOPLEFT, row.card, 8, detailsY)
     end
     if heightChanged or scaleChanged then row.control:SetHeight(height * row.alertScale) end
@@ -4185,6 +4200,7 @@ function groupLayout.CreateCompanionRow()
         percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
         health = CreateMeter(control, 200, 7, 8, 24, "flat"),
         maximum = Label(control, 82, 14, 126, 34, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true),
+        buffs = CreateBuffs(control, 7, 23, 200, 8, height),
     }
     matrix.PositionCompanion(row)
     local panels = playerLayout.panels
@@ -4203,7 +4219,9 @@ function groupLayout:SizeCompanion(row)
     local mode = playerLayout:IsMode()
     local progress = mode and playerLayout.mode.progress or 0
     local regularHeight = not mode and settings.showCompanionShield and 74 or 52
-    local height = playerLayout.mode.Mix(regularHeight, 110, progress)
+    local contentHeight = playerLayout.mode.Mix(regularHeight, 110, progress)
+    local height = contentHeight + self.PositionBuffStrip(row.buffs, row.control, contentHeight)
+    row.contentHeight = contentHeight
     if height == row.cardHeight then return end
     row.cardHeight = height
     row.control:SetHeight(height)
@@ -4211,7 +4229,7 @@ function groupLayout:SizeCompanion(row)
     row.background:SetHeight(height + 2 * paddingY)
 end
 
-function groupLayout:UpdateCompanion(ownTag)
+function groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     local unit
     if settings.showCompanion then
         local groupTag = ownTag and ownTag ~= "" and GetCompanionUnitTagByGroupUnitTag(ownTag)
@@ -4226,13 +4244,22 @@ function groupLayout:UpdateCompanion(ownTag)
     local visible = settings.showCompanion and (maximum > 0 or settings.showAwayCompanion and (unit ~= nil or HasActiveCompanion()))
     self.companionVisible = visible
     if not visible then
-        if self.companion then self.companion.control:SetHidden(true) end
+        if self.companion then
+            self.companion.control:SetHidden(true)
+            self.companion.buffUnit = nil
+            UpdateBuffs(self.companion.buffs, nil, now, false)
+        end
         return
     end
     if not self.companion then self.companion = self.CreateCompanionRow() end
     local row = self.companion
     local mode = playerLayout:IsMode()
     local inCombat = mode and playerLayout.mode.target == 1
+    local buffUnit = settings.showCompanionBuffs and maximum > 0 and unit or nil
+    if refreshBuffs or row.buffUnit ~= buffUnit then
+        UpdateBuffs(row.buffs, buffUnit, now, buffUnit ~= nil)
+        row.buffUnit = buffUnit
+    end
     self:SizeCompanion(row)
     row.control:SetHidden(false)
     row.shield.control:SetHidden(mode or not settings.showCompanionShield)
@@ -4349,7 +4376,7 @@ function groupLayout.PlainAccountName(name)
     return (name or ""):gsub("^@", "")
 end
 
-function groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, className, now)
+function groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, className)
     local details, unit = row.playerDetails, member.unit
     account = groupLayout.PlainAccountName(account)
     if account == "" and unit == PLAYER then account = groupLayout.PlainAccountName(GetDisplayName()) end
@@ -4395,17 +4422,10 @@ function groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, c
         local value = label:GetText()
         if value ~= "" then tooltip[#tooltip + 1] = value end
     end
-    local buffText = ""
-    if nearby and settings.showGroupBuffs then
-        ReadBuffs(details.effects, unit, now, false)
-        local first = details.effects[1]
-        if first then
-            buffText = "Buffs " .. #details.effects .. "   " .. first.name
-            tooltip[#tooltip + 1] = "Active buffs"
-            for _, effect in ipairs(details.effects) do tooltip[#tooltip + 1] = effect.name end
-        end
+    if row.buffs.visible then
+        tooltip[#tooltip + 1] = "Active buffs"
+        for _, effect in ipairs(row.buffs.effects) do tooltip[#tooltip + 1] = effect.name end
     end
-    details.buffs:SetText(buffText)
     row.detailsTooltip = table.concat(tooltip, "\n")
 end
 
@@ -4424,12 +4444,13 @@ local function UpdateGroup(now, refreshBuffs)
     for index = size + 1, groupLayout.size do
         local row = groupRows[index]
         row.control:SetHidden(true)
+        UpdateBuffs(row.buffs, nil, now, false)
         groupActions.Update(row)
         row.unit, row.account, row.character, row.nearby, row.detailsTooltip = nil, nil, nil, nil, nil
         UpdateGroupHealthAlert(row, false, now, true)
     end
     groupLayout.size = size
-    groupLayout:UpdateCompanion(ownTag)
+    groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
     local visible = size > 0 or groupLayout.companionVisible
     groupWindow:SetHidden(not visible)
@@ -4477,13 +4498,15 @@ local function UpdateGroup(now, refreshBuffs)
         local unitClass = (mode or settings.showGroupClasses) and GetUnitClass(unit)
         local className = unitClass and unitClass ~= "" and zo_strformat("<<C:1>>", unitClass) or ""
         row.className:SetText(className)
+        if refreshBuffs or changedMember or row.nearby ~= nearby then
+            UpdateBuffs(row.buffs, unit, now, nearby and settings.showGroupBuffs)
+        end
         UpdateGroupHealthAlert(row, lowHealth, now)
         if mode then
             row.percent:SetHidden(true)
-            row.buffs.control:SetHidden(true)
             local updateDetails = changedMember or refreshBuffs or row.nearby ~= nearby or not row.detailsTooltip
             if (not inCombat or playerLayout.mode.progress < 0.45) and updateDetails then
-                groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, className, now)
+                groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, className)
             end
             if not inCombat then row.name.tooltip = row.detailsTooltip end
             groupLayout.UpdateCombatMeters(row, hasHealth and unit, current, maximum, online and "Away" or "Offline")
@@ -4494,9 +4517,6 @@ local function UpdateGroup(now, refreshBuffs)
             SetMeter(row.health, ratio, HealthColor(ratio))
             row.shield.control:SetHidden(not settings.showGroupShield)
             if settings.showGroupShield then SetShield(row.shield, hasHealth and ReadShield(unit) or nil, maximum) end
-            if refreshBuffs or changedMember or row.nearby ~= nearby then
-                UpdateBuffs(row.buffs, unit, now, nearby and settings.showGroupBuffs)
-            end
         end
         row.unit, row.account, row.character, row.nearby = unit, account, character, nearby
     end
@@ -6121,6 +6141,7 @@ local function RegisterSettings()
                 "Control the group-management shortcuts on the party cards. ESO's group menu still offers the available actions."),
             { type = "header", name = "Companion card" },
             Checkbox("Companion frame", "showCompanion", "Show your companion independently of the party frames.", true),
+            Checkbox("Companion buffs reported by ESO", "showCompanionBuffs"),
             Checkbox("Companion health percentage", "showCompanionPercent", nil, true),
             Checkbox("Companion maximum health", "showCompanionMaxHealth", nil, false),
             Checkbox("Show companion while away", "showAwayCompanion", "Keep the companion card visible while your companion is unavailable."),
@@ -6398,11 +6419,11 @@ local function RegisterSettings()
             Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
                 "Higher values pulse faster. Zero keeps the highlight steady."),
             ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
-            { type = "header", name = "Party buffs" },
-            Checkbox("Include permanent party buffs", "showGroupPermanentBuffs"),
-            Checkbox("Show party buff countdowns", "showGroupBuffTimers"),
-            Checkbox("Show party buff stack counts", "showGroupBuffStacks"),
-            Checkbox("Show party buff hover tooltips", "groupBuffTooltips"),
+            { type = "header", name = "Party and companion buffs" },
+            Checkbox("Include permanent buffs on party and companion cards", "showGroupPermanentBuffs"),
+            Checkbox("Show buff countdowns on party and companion cards", "showGroupBuffTimers"),
+            Checkbox("Show buff stack counts on party and companion cards", "showGroupBuffStacks"),
+            Checkbox("Show buff hover tooltips on party and companion cards", "groupBuffTooltips"),
         } },
         { name = "Upkeep panel", controls = {
             { type = "header", name = "Readout formats" },
