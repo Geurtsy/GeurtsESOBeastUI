@@ -883,6 +883,15 @@ function matrix.ApplyChatScale(window)
     chat.defaultScale = factor ~= 1 and baseScale or nil
 end
 
+function matrix.VisibleChatFrame()
+    if ZO_ChatSystem_ShouldUseKeyboardChatSystem and not ZO_ChatSystem_ShouldUseKeyboardChatSystem() then return end
+    local system = KEYBOARD_CHAT_SYSTEM
+    local container = system and system.primaryContainer
+    if not container or system:IsMinimized() then return end
+    local chat = matrix.chat.active and matrix.chat.container == container and matrix.chat.body or container.control
+    if chat and not chat:IsControlHidden() then return chat end
+end
+
 function matrix.UpdateChatFrame()
     local chat = matrix.chat
     local system = KEYBOARD_CHAT_SYSTEM
@@ -4395,13 +4404,8 @@ function groupLayout:ConfiguredScale()
 end
 
 function groupLayout:FitAboveChat(scale, left, right, bottom)
-    if not playerLayout:IsMode()
-        or ZO_ChatSystem_ShouldUseKeyboardChatSystem and not ZO_ChatSystem_ShouldUseKeyboardChatSystem() then return scale end
-    local system = KEYBOARD_CHAT_SYSTEM
-    local container = system and system.primaryContainer
-    if not container or system:IsMinimized() then return scale end
-    local chat = matrix.chat.active and matrix.chat.container == container and matrix.chat.body or container.control
-    if not chat or chat:IsControlHidden() then return scale end
+    local chat = playerLayout:IsMode() and matrix.VisibleChatFrame()
+    if not chat then return scale end
 
     local groupLeft, groupTop = groupWindow:GetLeft(), groupWindow:GetTop()
     if groupLeft + right * scale <= chat:GetLeft() or groupLeft + left * scale >= chat:GetRight() then return scale end
@@ -4771,9 +4775,16 @@ function playerLayout:PlaceQuickslots(x, top, scale, paddingY, gutter)
     AnchorControl(quickslots.control, TOP, playerWindow, x + gutter * scale / 2, top + paddingY * scale)
 end
 
+function playerLayout:AnchorPlayerWindow(bottomOffset)
+    if self.playerBottomAnchor == bottomOffset then return end
+    self.playerBottomAnchor = bottomOffset
+    AnchorControl(playerWindow, BOTTOM, root, 0, bottomOffset)
+end
+
 function playerLayout:PositionModePanels()
     local progress, mix = self.mode.progress, self.mode.Mix
-    local gap = settings.playerSectionGap / playerWindow:GetScale()
+    local baseScale = settings.scale * settings.playerHeight / 10000 * self.panels:ModeScale()
+    local gap = settings.playerSectionGap / baseScale
     local gapX = gap / self.widthRatio
     local skillWidth, skillHeight, activeY, skillPadding = self:SkillPanelMetrics()
     local paddingX, paddingY = self:AttributePadding()
@@ -4791,7 +4802,7 @@ function playerLayout:PositionModePanels()
 
     local skillScale = self.panels:Scale("abilities") * 0.94
     local attributeScale = self.panels:Scale("attributes")
-    local viewportWidth = (root:GetWidth() - 24) / (self.widthRatio * playerWindow:GetScale())
+    local viewportWidth = (root:GetWidth() - 24) / (self.widthRatio * baseScale)
     local explorationWidth = 2 * skillWidth * skillScale + gapX
     local fit = math.min(1, viewportWidth / explorationWidth)
     local explorationScale = skillScale * fit
@@ -4815,11 +4826,26 @@ function playerLayout:PositionModePanels()
     local buffHeight = (nameHeight + playerBuffs.height) * buffScale
     local quickTop = dockHeight + gap + quickHeight * quickScale
     local accessoriesHeight = buffHeight > 0 and gap + buffHeight or 0
-    local windowHeight = quickTop + accessoriesHeight + 7
-    local bottom = windowHeight - 7
+    local bottom = quickTop + accessoriesHeight
+    local scale, bottomOffset, bottomPadding = baseScale, -settings.playerBottom, 7
+    local chat = matrix.VisibleChatFrame()
+    if chat then
+        local chatBottom = math.min(chat:GetBottom(), root:GetBottom())
+        local chatHeight = chatBottom - math.max(chat:GetTop(), root:GetTop())
+        if chatHeight > 0 then
+            scale = math.min(baseScale, chatHeight / bottom)
+            -- Share extra height between the gaps so the configured panel sizes stay legible.
+            local spareHeight = math.max(0, chatHeight / scale - bottom)
+            quickTop = quickTop + spareHeight / (buffHeight > 0 and 2 or 1)
+            bottom = bottom + spareHeight
+            bottomOffset, bottomPadding = chatBottom - root:GetBottom(), 0
+        end
+    end
+    self:AnchorPlayerWindow(bottomOffset)
+    if playerWindow:GetScale() ~= scale then playerWindow:SetScale(scale) end
     local dockWidth = math.max(explorationWidth * fit, (attributesWidth + 2 * paddingX) * meterScale, skillWidth * abilityScale)
     playerWindow:SetWidth(math.max(dockWidth, quickWidth * quickScale, buffWidth * buffScale) * self.widthRatio)
-    playerWindow:SetHeight(windowHeight)
+    playerWindow:SetHeight(bottom + bottomPadding)
     self:PlaceSkillPanel(abilityX, bottom - abilityHeight, abilityScale, activeY, skillPadding)
     resources.control:SetScale(meterScale)
     AnchorControl(resources.control, TOP, playerWindow, meterX, bottom - meterBottom - attributeHeight + paddingY * meterScale)
@@ -5226,8 +5252,7 @@ local function ApplySettings()
         end
     end
     if skillPreview then ApplySkillDurationBarAppearance(skillPreview.slot.durationBar) end
-    playerWindow:ClearAnchors()
-    playerWindow:SetAnchor(BOTTOM, root, BOTTOM, 0, -settings.playerBottom)
+    if not playerLayout:IsMode() then playerLayout:AnchorPlayerWindow(-settings.playerBottom) end
     ResizeWindow(groupWindow, groupLayout, GROUP_WIDTH, scale * playerLayout.panels:Scale("group"), settings.groupWidth, settings.groupHeight)
     groupWindow:SetAlpha(opacity)
     groupLayout:AnchorWindow()
