@@ -57,7 +57,22 @@ local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
 local indicatorLayout = { width = 360, inset = 9, statusX = 93, matrixPaddingX = 8, matrixPaddingY = 6 }
-indicatorLayout.target = { unitTag = "reticleover", upkeepGap = 8, combatTop = 1, padding = 18, healthWidth = 142 }
+indicatorLayout.target = {
+    unitTag = "reticleover", upkeepGap = 8, combatTop = 1, padding = 18,
+    healthWidth = 142, percentWidth = 37, baseHeight = 50, detailHeight = 18,
+    reactions = {
+        [UNIT_REACTION_FRIENDLY] = {"Friendly", "green"},
+        [UNIT_REACTION_NPC_ALLY] = {"Friendly", "green"},
+        [UNIT_REACTION_PLAYER_ALLY] = {"Friendly", "green"},
+        [UNIT_REACTION_COMPANION] = {"Friendly", "green"},
+        [UNIT_REACTION_NEUTRAL] = {"Neutral", "yellow"},
+        [UNIT_REACTION_HOSTILE] = {"Hostile", "red"},
+    },
+    difficulties = {
+        [MONSTER_DIFFICULTY_EASY] = "Easy", [MONSTER_DIFFICULTY_NORMAL] = "Normal",
+        [MONSTER_DIFFICULTY_HARD] = "Hard", [MONSTER_DIFFICULTY_DEADLY] = "Deadly",
+    },
+}
 local cursorHotkey = { action = "TOGGLE_HUD_UI" }
 local FONT = "$(MEDIUM_FONT)|%d|soft-shadow-thin"
 local BOLD = "$(BOLD_FONT)|%d|soft-shadow-thin"
@@ -2086,8 +2101,10 @@ local function CreateIcon(parent, size, x, y, border, customCounters)
     local cell = Control(parent, CT_CONTROL, size, size, x, y)
     local frame = Control(cell, CT_CONTROL, size, size, 0, 0)
     local bounds = controlLayout[frame]
-    bounds.square = true
-    ResizeControlWidth(frame, bounds)
+    if bounds then
+        bounds.square = true
+        ResizeControlWidth(frame, bounds)
+    end
 
     local art = Control(frame, CT_CONTROL, size, size, 0, 0)
     art:SetMouseEnabled(false)
@@ -2116,17 +2133,18 @@ local function SetIconTexture(slot, texture)
     end
 end
 
-local function CreateBuffs(parent, columns, size, width, x, y, isPlayerStrip, rows)
+local function CreateBuffs(parent, columns, size, width, x, y, isPlayerStrip, rows, targetDebuffs)
     local control = Control(parent, CT_CONTROL, width, size, x, y)
     local slots = {}
     for index = 1, columns * (rows or 1) do
         local slot = CreateIcon(control, size, 0, 0, COLORS.border)
-        slot.tooltipSetting = isPlayerStrip and "buffTooltips" or "groupBuffTooltips"
+        slot.tooltipSetting = targetDebuffs and "showTargetInfo" or (isPlayerStrip and "buffTooltips" or "groupBuffTooltips")
         slot.stacks = Label(slot.frame, size - 5, 10, 2, 1, 9, COLORS.gold, TEXT_ALIGN_LEFT, true)
         slot.frame:SetHidden(true)
         slots[index] = slot
     end
-    return { control = control, slots = slots, columns = columns, size = size, width = width, height = 0, effects = {} }
+    return { control = control, slots = slots, columns = columns, size = size, width = width, height = 0,
+        effects = {}, targetDebuffs = targetDebuffs }
 end
 
 local function BuffOrder(left, right)
@@ -2151,9 +2169,10 @@ local function AddBuff(effects, count, name, started, ending, stacks, icon, prio
     return count
 end
 
-local function ReadBuffs(effects, unit, now, isPlayerStrip)
+local function ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
     local count, hasESOPlus, recallIndex = 0, false, nil
     local showPermanent = settings.showGroupPermanentBuffs
+    if targetDebuffs then showPermanent = true end
     local mundus, plusName, recallName
     if isPlayerStrip then
         showPermanent = settings.showPermanentBuffs
@@ -2188,6 +2207,8 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip)
             isESOPlus = abilityId == ESO_PLUS_BUFF or icon == ESO_PLUS_ICON
             isRecall = abilityId == RECALL_BUFF or icon == RECALL_ICON and name == recallName
             priority = PlayerEffectPriority(effectType, started, ending, mundus[index], isESOPlus, isRecall)
+        elseif targetDebuffs then
+            if effectType == BUFF_EFFECT_TYPE_DEBUFF then priority = castByPlayer and 0 or 1 end
         elseif effectType == BUFF_EFFECT_TYPE_BUFF then
             priority = 3
         end
@@ -2197,7 +2218,7 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip)
             if count > previousCount then
                 local effect = effects[count]
                 effect.abilityId, effect.castByPlayer = abilityId, castByPlayer
-                effect.harmful = priority == 0
+                effect.harmful = targetDebuffs or priority == 0
                 hasESOPlus = hasESOPlus or isESOPlus
                 if isRecall then recallIndex = count end
             end
@@ -2270,8 +2291,9 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
         return
     end
     local effects = strip.effects
-    local count = ReadBuffs(effects, unit, now, isPlayerStrip)
-    local feature = isPlayerStrip and "player-buffs" or "group-buffs"
+    local targetDebuffs = strip.targetDebuffs
+    local count = ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
+    local feature = targetDebuffs and "target-debuffs" or (isPlayerStrip and "player-buffs" or "group-buffs")
     playerLayout.trace.Sample(feature, "count", count, "player-strip", isPlayerStrip)
 
     local columns = isPlayerStrip and settings.playerBuffColumns or strip.columns
@@ -2279,6 +2301,7 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     local alignment = isPlayerStrip and settings.playerBuffAlignment or "left"
     local showTimers, showStacks = settings.showGroupBuffTimers, settings.showGroupBuffStacks
     if isPlayerStrip then showTimers, showStacks = settings.showBuffTimers, settings.showBuffStacks end
+    if targetDebuffs then showTimers, showStacks = true, true end
     local shown = math.min(count, limit, #strip.slots)
     local step = strip.size + BUFF_GAP
     local height = shown > 0 and math.ceil(shown / columns) * step - BUFF_GAP or 0
@@ -2300,7 +2323,7 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
             local freeWidth = strip.width - inRow * step + BUFF_GAP
             local firstX = alignment == "right" and freeWidth or (alignment == "center" and freeWidth / 2 or 0)
             AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % columns) * step, row * step)
-            local overflow = isPlayerStrip and settings.showPlayerBuffOverflow and index == shown and count > shown
+            local overflow = (targetDebuffs or isPlayerStrip and settings.showPlayerBuffOverflow) and index == shown and count > shown
             if slot.overflow ~= overflow then slot.icon:SetHidden(overflow) end
             slot.overflow = overflow
             local text, color, fontSize = "", COLORS.text, strip.size < 29 and 10 or 12
@@ -2341,10 +2364,10 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
                     SetFontForWidth(slot.text, bounds.font, fontSize, bounds.layout.widthRatio)
                 end
                 if themedControls[slot.text] ~= color then SetThemedColor(slot.text, color) end
-                if themedBackdrops[slot.backdrop].edge ~= border then
-                    themedBackdrops[slot.backdrop].edge = border
-                    slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
-                end
+            end
+            if (isPlayerStrip or targetDebuffs) and themedBackdrops[slot.backdrop].edge ~= border then
+                themedBackdrops[slot.backdrop].edge = border
+                slot.backdrop:SetEdgeColor(unpack(ThemeColor(border)))
             end
         end
     end
@@ -3642,8 +3665,9 @@ local function UnitLevelText(unit)
 end
 
 function indicatorLayout.target:Create()
-    local width, height = indicators.width, 50
+    local width, height = indicators.width, self.baseHeight
     local padding, healthWidth = self.padding, self.healthWidth
+    local contentWidth = width - 2 * padding
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     panel:ClearAnchors()
     panel:SetAnchor(TOP, indicators.control, BOTTOM, 0, self.upkeepGap)
@@ -3655,9 +3679,25 @@ function indicatorLayout.target:Create()
     matrix.RoundPanel(background)
 
     self.control, self.width = panel, width
-    self.name = Label(panel, width - 2 * padding - healthWidth - 12, 20, padding, 8, 14, COLORS.text, nil, true, true)
-    self.health = Label(panel, healthWidth, 20, width - padding - healthWidth, 8, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
-    self.meter = CreateMeter(panel, width - 2 * padding, 8, padding, 32, "flat")
+    self.name = Label(panel, contentWidth - healthWidth - 12, 20, padding, 8, 14, COLORS.text, nil, true, true)
+    self.health = Label(panel, healthWidth, 20, 0, 0, 11, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    AnchorControl(self.health, TOPRIGHT, panel, -padding, 8)
+    self.percent = Label(panel, self.percentWidth, 16, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    AnchorControl(self.percent, TOPRIGHT, panel, -padding, 28)
+    self.meter = CreateMeter(panel, contentWidth - self.percentWidth - 6, 8, padding, 32, "flat")
+    local track = self.meter.track.control
+    self.shield = matrix.Solid(track, DL_OVERLAY, unpack(COLORS.shield))
+    self.shield:SetAnchor(TOPLEFT, track, TOPLEFT, 1, 1)
+    self.shield:SetHeight(3)
+    self.shield:SetHidden(true)
+    self.reaction = Label(panel, contentWidth, self.detailHeight, padding, height - 4, 12, COLORS.muted, nil, true, true)
+    self.shieldValue = Label(panel, healthWidth, self.detailHeight, 0, 0, 11, COLORS.shield, TEXT_ALIGN_RIGHT, true, true)
+    AnchorControl(self.shieldValue, TOPRIGHT, panel, -padding, height - 4)
+    self.detailLines = {}
+    for index = 1, 3 do
+        self.detailLines[index] = Label(panel, contentWidth, self.detailHeight, padding, 0, 12, COLORS.text, nil, false, true)
+    end
+    self.debuffs = CreateBuffs(panel, 9, 28, contentWidth, padding, 0, false, 1, true)
 end
 
 function indicatorLayout.target:ApplyLayout()
@@ -3669,10 +3709,14 @@ function indicatorLayout.target:ApplyLayout()
     local width = indicators.width
     if self.width ~= width then
         self.width = width
+        local contentWidth = width - 2 * self.padding
+        local meterWidth = contentWidth - self.percentWidth - 6
         panel:SetWidth(width)
-        self.name:SetWidth(width - 2 * self.padding - self.healthWidth - 12)
-        AnchorControl(self.health, TOPLEFT, panel, width - self.padding - self.healthWidth, 8)
-        playerLayout.ResizeMeter(self.meter, width - 2 * self.padding)
+        self.name:SetWidth(contentWidth - self.healthWidth - 12)
+        playerLayout.ResizeMeter(self.meter, meterWidth)
+        self.debuffs.width = contentWidth
+        self.debuffs.control:SetWidth(contentWidth)
+        for _, label in ipairs(self.detailLines) do label:SetWidth(contentWidth) end
     end
 
     local parent, relativePoint, x, y = root, TOP, 0, self.combatTop
@@ -3691,7 +3735,64 @@ function indicatorLayout.target:ApplyLayout()
     end
 end
 
-function indicatorLayout.target:Refresh()
+function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDebuffs)
+    if not refreshDebuffs and self.hasTarget == hasTarget and self.shieldAmount == shield
+        and self.detailsWidth == self.width then return end
+    self.hasTarget, self.shieldAmount, self.detailsWidth = hasTarget, shield, self.width
+    local unit, panel = self.unitTag, self.control
+    local reaction = hasTarget and GetUnitReaction(unit)
+    local disposition = self.reactions[reaction]
+    local enemy = reaction == UNIT_REACTION_HOSTILE or reaction == UNIT_REACTION_NEUTRAL
+    local isPlayer = hasTarget and IsUnitPlayer(unit)
+    local difficulty = enemy and not isPlayer and self.difficulties[GetUnitDifficulty(unit)]
+    local reactionText = disposition and disposition[1] or ""
+    if difficulty then reactionText = reactionText .. "  ·  " .. difficulty end
+    local shieldText = shield > 0 and ("Shield " .. NumberText(shield)) or ""
+    local width = self.width - 2 * self.padding
+    self.reaction:SetWidth(shield > 0 and width - self.healthWidth - 8 or width)
+    SetThemedColor(self.reaction, disposition and COLORS[disposition[2]] or COLORS.muted)
+    self.reaction:SetText(reactionText)
+    self.shieldValue:SetText(shieldText)
+
+    local identity, title, targetName = "", "", ""
+    if isPlayer then
+        local account = GetUnitDisplayName(unit) or ""
+        local alliance = GetUnitAlliance(unit)
+        local allianceName = alliance and alliance > 0 and GetAllianceName(alliance) or ""
+        local separator = account ~= "" and allianceName ~= "" and "  ·  " or ""
+        identity = account .. separator .. allianceName
+        title = GetUnitTitle(unit) or ""
+    elseif hasTarget then
+        local caption = GetUnitCaption(unit)
+        if caption and caption ~= "" then identity = zo_strformat(SI_TOOLTIP_UNIT_CAPTION, caption) end
+    end
+    if enemy and DoesUnitExist("reticleovertarget") then
+        local name = AreUnitsEqual("reticleovertarget", PLAYER) and "You" or UnitName("reticleovertarget")
+        if name ~= "" then targetName = "Targeting " .. name end
+    end
+
+    local y = self.baseHeight - 4
+    if reactionText ~= "" or shieldText ~= "" then y = y + self.detailHeight end
+    for index, value in ipairs({identity, title, targetName}) do
+        local label = self.detailLines[index]
+        label:SetText(value)
+        label:SetHidden(value == "")
+        if value ~= "" then
+            AnchorControl(label, TOPLEFT, panel, self.padding, y)
+            y = y + self.detailHeight
+        end
+    end
+
+    if refreshDebuffs or not hasTarget then UpdateBuffs(self.debuffs, unit, now, hasTarget, false) end
+    if self.debuffs.height > 0 then
+        AnchorControl(self.debuffs.control, TOPLEFT, panel, self.padding, y + 3)
+        y = y + self.debuffs.height + 7
+    end
+    local height = math.max(self.baseHeight, y + 4)
+    if panel:GetHeight() ~= height then panel:SetHeight(height) end
+end
+
+function indicatorLayout.target:Refresh(now, refreshDebuffs)
     local unit = self.unitTag
     if not ticking or not settings.showTargetInfo then
         self.control:SetHidden(true)
@@ -3699,16 +3800,28 @@ function indicatorLayout.target:Refresh()
     end
 
     local name = DoesUnitExist(unit) and UnitName(unit) or ""
-    local level, health, maximum = nil, 0, 0
-    if name ~= "" then
+    local hasTarget = name ~= ""
+    local level, health, maximum, shield = nil, 0, 0, 0
+    if hasTarget then
         level = UnitLevelText(unit)
         health, maximum = ReadPower(unit, POWER_HEALTH)
+        shield = math.max(0, ReadShield(unit))
+        local marker = GetUnitTargetMarkerType(unit)
+        if marker and marker ~= TARGET_MARKER_TYPE_NONE then
+            local icon = ZO_GetPlatformTargetMarkerIcon(marker)
+            if icon and icon ~= "" then name = zo_iconFormat(icon, 16, 16) .. " " .. name end
+        end
     else
         name = "No target"
     end
     self.name:SetText(level and (level .. "  " .. name) or name)
     self.health:SetText(maximum > 0 and (NumberText(health) .. " / " .. NumberText(maximum)) or "")
-    SetMeter(self.meter, Ratio(health, maximum), unpack(COLORS.red))
+    local ratio = Ratio(health, maximum)
+    self.percent:SetText(maximum > 0 and PercentText(ratio) or "")
+    SetMeter(self.meter, ratio, unpack(ThemeColor(COLORS.red)))
+    self.shield:SetHidden(shield <= 0 or maximum <= 0)
+    if shield > 0 and maximum > 0 then self.shield:SetWidth(math.max(1, self.meter.maxWidth * Ratio(shield, maximum))) end
+    self:UpdateDetails(hasTarget, shield, now, refreshDebuffs)
     self.control:SetHidden(false)
 end
 
@@ -4891,7 +5004,7 @@ local function Refresh()
     if refreshDetails then nextDetailRefresh = now + 0.30 end
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
-    indicatorLayout.target:Refresh()
+    indicatorLayout.target:Refresh(now, refreshDetails)
     playerLayout.panels:Arrange(playerLayout.panels.drag and playerLayout.panels.drag.target)
     nativePanels:Update()
     if refreshDetails then
@@ -5793,7 +5906,7 @@ local function RegisterSettings()
         Checkbox("Companion frame", "showCompanion", nil, true),
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Target information", "showTargetInfo",
-            "Show target information below Upkeep while exploring. The bar moves to the top of the screen and grows by 20% in combat."),
+            "Show target health, shields, identity and debuffs below Upkeep. The panel moves to the top in combat."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show frame rate and server latency in place of ESO's performance meters. Geurtsy Mode keeps the stats expanded."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
@@ -6528,7 +6641,9 @@ local function OnLoaded(_, addonName)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
     EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
-    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_RETICLE_TARGET_CHANGED, function() indicatorLayout.target:Refresh() end)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_RETICLE_TARGET_CHANGED, function()
+        indicatorLayout.target:Refresh(GetFrameTimeSeconds(), true)
+    end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED, function(_, changed)
         if changed and ticking and playerLayout:AbilitiesVisible() then Refresh() end
     end)
