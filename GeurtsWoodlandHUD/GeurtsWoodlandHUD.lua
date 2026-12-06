@@ -60,6 +60,7 @@ local indicatorLayout = { width = 360, inset = 9, statusX = 93, matrixPaddingX =
 indicatorLayout.target = {
     unitTag = "reticleover", upkeepGap = 8, combatTop = 1, padding = 18,
     healthWidth = 142, percentWidth = 37, baseHeight = 50, detailHeight = 18,
+    soloMarkerDelay = 0.25,
     reactions = {
         [UNIT_REACTION_FRIENDLY] = {"Friendly", "green"},
         [UNIT_REACTION_NPC_ALLY] = {"Friendly", "green"},
@@ -213,6 +214,7 @@ local DEFAULTS = {
     showPerformanceMonitor = true, performanceMonitorExpanded = false,
     showIndicators = true, showUpkeepFood = true, showUpkeepGear = true, showUpkeepBackpack = true, showUpkeepBank = true,
     showTargetInfo = true,
+    showSoloTargetMarker = true,
     showFoodCountdown = true, foodExpiryWarningMinutes = 0, warnMissingFood = true, upkeepFoodTimerFormat = "clock",
     repairWarningPercent = 20, upkeepGearFormat = "theme",
     lowBagSpaceWarning = 0, lowBankSpaceWarning = 0, upkeepCapacityFormat = "used", showUpkeepDividers = true,
@@ -3818,6 +3820,26 @@ function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDeb
     if panel:GetHeight() ~= height then panel:SetHeight(height) end
 end
 
+function indicatorLayout.target:UpdateSoloMarker(now)
+    if not ticking or not settings.showSoloTargetMarker or IsUnitGrouped(PLAYER) or not SCENE_MANAGER:IsShowing("hud") then
+        self.soloMarkerActive, self.soloMarkerAt = false, nil
+        return
+    end
+    if not self.soloMarkerActive then
+        self.soloMarkerActive, self.soloMarkerAt = true, now + self.soloMarkerDelay
+    end
+    if not self.soloMarkerAt or now < self.soloMarkerAt then return end
+    self.soloMarkerAt = nil
+
+    local unit = self.unitTag
+    if not DoesUnitExist(unit) or AreUnitsEqual(unit, PLAYER) or IsUnitDead(unit)
+        or GetUnitTargetMarkerType(unit) ~= TARGET_MARKER_TYPE_NONE then return end
+    local unitType = GetUnitType(unit)
+    if unitType == UNIT_TYPE_INTERACTOBJ or unitType == UNIT_TYPE_INTERACTFIXTURE
+        or unitType == UNIT_TYPE_SIMPLEINTERACTOBJ or unitType == UNIT_TYPE_SIMPLEINTERACTFIXTURE then return end
+    AssignTargetMarkerToReticleTarget(TARGET_MARKER_TYPE_TWO) -- Gold star in ESO's target marker wheel.
+end
+
 function indicatorLayout.target:Refresh(now, refreshDebuffs)
     local unit = self.unitTag
     if not ticking or not settings.showTargetInfo then
@@ -5173,6 +5195,7 @@ local function Refresh()
     end
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
+    indicatorLayout.target:UpdateSoloMarker(now)
     indicatorLayout.target:Refresh(now, refreshDetails)
     playerLayout.panels:Arrange(playerLayout.panels.drag and playerLayout.panels.drag.target)
     nativePanels:Update()
@@ -5386,6 +5409,7 @@ local function UpdateRunning()
         groupWindow:SetHidden(true)
         indicators.control:SetHidden(true)
         indicatorLayout.target.control:SetHidden(true)
+        indicatorLayout.target.soloMarkerActive, indicatorLayout.target.soloMarkerAt = false, nil
         playerLayout.resourceWarning:Hide()
     end
 end
@@ -6073,6 +6097,8 @@ local function RegisterSettings()
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Target information", "showTargetInfo",
             "Show target health, shields, identity and debuffs below Upkeep. The panel moves to the top in combat."),
+        Checkbox("Gold star on solo targets", "showSoloTargetMarker",
+            "Move ESO's overhead gold star to your current unmarked target while playing solo."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show frame rate and server latency in place of ESO's performance meters. Geurtsy Mode keeps the stats expanded."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
@@ -6809,7 +6835,9 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
     EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_RETICLE_TARGET_CHANGED, function()
-        indicatorLayout.target:Refresh(GetFrameTimeSeconds(), true)
+        local target, now = indicatorLayout.target, GetFrameTimeSeconds()
+        target.soloMarkerAt = now + target.soloMarkerDelay
+        target:Refresh(now, true)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_ACTION_SLOTS_ACTIVE_HOTBAR_UPDATED, function(_, changed)
         if changed and ticking and playerLayout:AbilitiesVisible() then Refresh() end
