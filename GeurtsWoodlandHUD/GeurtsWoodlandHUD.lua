@@ -4389,6 +4389,27 @@ function groupLayout:AnchorWindow()
     groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, settings.groupLeft, settings.groupTop)
 end
 
+function groupLayout:ConfiguredScale()
+    local panels = playerLayout.panels
+    return settings.scale * settings.groupHeight / 10000 * panels:ModeScale() * panels:Scale("group")
+end
+
+function groupLayout:FitAboveChat(scale, left, right, bottom)
+    if not playerLayout:IsMode()
+        or ZO_ChatSystem_ShouldUseKeyboardChatSystem and not ZO_ChatSystem_ShouldUseKeyboardChatSystem() then return scale end
+    local system = KEYBOARD_CHAT_SYSTEM
+    local container = system and system.primaryContainer
+    if not container or system:IsMinimized() then return scale end
+    local chat = matrix.chat.active and matrix.chat.container == container and matrix.chat.body or container.control
+    if not chat or chat:IsControlHidden() then return scale end
+
+    local groupLeft, groupTop = groupWindow:GetLeft(), groupWindow:GetTop()
+    if groupLeft + right * scale <= chat:GetLeft() or groupLeft + left * scale >= chat:GetRight() then return scale end
+    local available = chat:GetTop() - groupTop - settings.playerSectionGap
+    if available <= 0 or bottom <= 0 then return scale end
+    return math.min(scale, available / bottom)
+end
+
 function groupLayout:PositionFrames()
     local firstY = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
     local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
@@ -4397,8 +4418,10 @@ function groupLayout:PositionFrames()
     local companionIndex = self.companionVisible and (companionFirst and 1 or rowCount)
     local rowsPerColumn = settings.groupRowsPerColumn
     local paddingX, paddingY = self.FramePadding()
-    local rowGap = settings.playerSectionGap / groupWindow:GetScale()
+    local scale = self:ConfiguredScale()
+    local rowGap = settings.playerSectionGap / scale
     local columnGap = rowGap / self.widthRatio
+    local visibleLeft, visibleRight, visibleBottom = 0, firstY > 0 and GROUP_CARD_WIDTH * self.widthRatio or 0, firstY
     for index = 1, rowCount do
         if (index - 1) % rowsPerColumn == 0 then
             columnX = columnX + columnWidth
@@ -4406,13 +4429,13 @@ function groupLayout:PositionFrames()
         end
         local partyIndex = index - (companionFirst and 1 or 0)
         local row = index == companionIndex and self.companion or groupRows[partyIndex]
-        local scale = row.alertScale
+        local rowScale = row.alertScale
         if row == self.companion then
             local companionScale = playerLayout.panels:Scale("companion")
             row.control:SetScale(companionScale)
-            scale = scale * companionScale
+            rowScale = rowScale * companionScale
         end
-        local rowX, cardY = columnX + paddingX * scale, rowY + paddingY * scale
+        local rowX, cardY = columnX + paddingX * rowScale, rowY + paddingY * rowScale
         if row == self.companion then
             rowX = rowX + settings.companionOffsetX
             cardY = cardY + settings.companionOffsetY
@@ -4421,12 +4444,20 @@ function groupLayout:PositionFrames()
             AnchorControl(row.control, TOPLEFT, groupWindow, rowX, cardY)
             row.x, row.y = rowX, cardY
         end
-        rowY = rowY + (row.cardHeight + 2 * paddingY) * scale + rowGap
-        columnWidth = math.max(columnWidth, (GROUP_CARD_WIDTH + 2 * paddingX) * scale + columnGap)
+        local frameWidth = (GROUP_CARD_WIDTH + 2 * paddingX) * rowScale
+        local frameHeight = (row.cardHeight + 2 * paddingY) * rowScale
+        local frameLeft = rowX - paddingX * rowScale
+        visibleLeft = math.min(visibleLeft, frameLeft * self.widthRatio)
+        visibleRight = math.max(visibleRight, (frameLeft + frameWidth) * self.widthRatio)
+        visibleBottom = math.max(visibleBottom, cardY + (row.cardHeight + paddingY) * rowScale)
+        rowY = rowY + frameHeight + rowGap
+        columnWidth = math.max(columnWidth, frameWidth + columnGap)
         totalHeight = math.max(totalHeight, rowY)
     end
     groupWindow:SetWidth(math.max(1, columnX + columnWidth - columnGap) * self.widthRatio)
     groupWindow:SetHeight(totalHeight)
+    local fittedScale = self:FitAboveChat(scale, visibleLeft, visibleRight, visibleBottom)
+    if groupWindow:GetScale() ~= fittedScale then groupWindow:SetScale(fittedScale) end
 end
 
 function groupLayout:ReadMembers(rosterSize, ownTag)
@@ -5121,7 +5152,10 @@ local function Refresh()
     if not activeCharacter or not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return end
     local now = GetFrameTimeSeconds()
     local refreshDetails = now >= nextDetailRefresh
-    if refreshDetails then nextDetailRefresh = now + 0.30 end
+    if refreshDetails then
+        nextDetailRefresh = now + 0.30
+        matrix.UpdateChatFrame()
+    end
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
     indicatorLayout.target:Refresh(now, refreshDetails)
@@ -5136,7 +5170,6 @@ local function Refresh()
             AnchorIndicators()
         end
         playerLayout:UpdatePerformanceMonitor()
-        matrix.UpdateChatFrame()
         RefreshHoveredTooltip(now)
     end
     alertResize.Start()
@@ -5435,10 +5468,7 @@ function playerLayout:BindPanelPositions()
     local group = panels:OffsetTarget(groupWindow,
         {x = "groupLeft", y = "groupTop", defaultX = DEFAULTS.groupLeft, defaultY = DEFAULTS.groupTop},
         function() groupLayout:AnchorWindow() end)
-    panels:EnableResize(group, "group", function()
-        groupWindow:SetScale(settings.scale * settings.groupHeight / 10000 * panels:Scale("group"))
-        groupLayout:PositionFrames()
-    end)
+    panels:EnableResize(group, "group", function() groupLayout:PositionFrames() end)
     group.measure = function()
         local rows = {}
         for index = 1, groupLayout.size do rows[#rows + 1] = groupRows[index].background end
