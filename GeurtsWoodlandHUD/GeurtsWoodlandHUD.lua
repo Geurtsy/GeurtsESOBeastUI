@@ -135,7 +135,7 @@ local THEMES = {
 local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = false, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
-    geurtsyTransitionMs = 360,
+    geurtsyTransitionMs = 360, geurtsyScale = 100,
     geurtsyPanelPositions = {},
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
@@ -775,7 +775,7 @@ function matrix.CreateChatFrame(system, container, editBackdrop)
         reset = function() system:ResetContainerPositionAndSize(container) end,
     }
     panels:EnableResize(target, "chat", function()
-        window:SetScale(chat.defaultScale * panels:Scale("chat"))
+        matrix.ApplyChatScale(window)
     end)
     panels:Bind(chat.body, target)
     panels:AddCorners(chat.body)
@@ -853,6 +853,17 @@ function matrix.AnchorModeChat(system, container)
     if position then playerLayout:AnchorPanelAt(window, GuiRoot, position, matrix.chat) end
 end
 
+function matrix.ApplyChatScale(window)
+    if not window then return end
+    local chat, panels = matrix.chat, playerLayout.panels
+    local factor = (chat.active and panels:Scale("chat") or 1) * panels:ModeScale()
+    if not chat.defaultScale and factor == 1 then return end
+    local baseScale = chat.defaultScale or window:GetScale()
+    local scale = baseScale * factor
+    if window:GetScale() ~= scale then window:SetScale(scale) end
+    chat.defaultScale = factor ~= 1 and baseScale or nil
+end
+
 function matrix.UpdateChatFrame()
     local chat = matrix.chat
     local system = KEYBOARD_CHAT_SYSTEM
@@ -864,8 +875,11 @@ function matrix.UpdateChatFrame()
         and keyboard and container and editBackdrop
     playerLayout.trace.Sample("matrix-chat", "visible", not not visible)
     if not visible then
-        if keyboard and not chat.active then matrix.AnchorModeChat(system, container) end
-        if not chat.active then return end
+        if not chat.active then
+            if keyboard then matrix.AnchorModeChat(system, container) end
+            matrix.ApplyChatScale(container and container.control)
+            return
+        end
         chat.active = false
         matrix.RestoreChatText(chat.system, chat.container)
         if chat.focused then chat.container:FadeIn(0) else chat.container:FadeOut(0) end
@@ -878,11 +892,11 @@ function matrix.UpdateChatFrame()
         chat.editBackdrop:SetCenterColor(unpack(chat.editCenter))
         chat.editBackdrop:SetEdgeColor(unpack(chat.editEdge))
         chat.window:SetClampedToScreenInsets(unpack(chat.originalInsets))
-        chat.window:SetScale(chat.defaultScale)
         for _, animation in ipairs(chat.animations) do animation:Stop() end
         chat.body:SetHidden(true)
         chat.input:SetHidden(true)
         if keyboard then matrix.AnchorModeChat(system, container) end
+        matrix.ApplyChatScale(chat.window)
         return
     end
 
@@ -890,8 +904,6 @@ function matrix.UpdateChatFrame()
     if not chat.active then
         chat.system, chat.container = system, container
         chat.window = container.control
-        chat.defaultScale = chat.window:GetScale()
-        chat.window:SetScale(chat.defaultScale * playerLayout.panels:Scale("chat"))
         chat.originalInsets = {chat.window:GetClampedToScreenInsets()}
         chat.sides, chat.top, chat.bottom = nil, nil, nil
         chat.minimumAlpha, chat.maximumAlpha = nil, nil
@@ -911,8 +923,9 @@ function matrix.UpdateChatFrame()
             matrix.MakeChatPartInheritAlpha(system[key])
         end
     end
-    matrix.UpdateChatPadding(container)
     matrix.AnchorModeChat(system, container)
+    matrix.ApplyChatScale(chat.window)
+    matrix.UpdateChatPadding(container)
     matrix.UpdateChatOpacity(container)
     matrix.UpdateChatText(system, container)
 
@@ -984,7 +997,7 @@ end
 
 function cursorHotkey:Anchor()
     local panel, position = self.control, settings.cursorKeyPosition
-    panel:SetScale(playerLayout.panels:Scale("cursor"))
+    panel:SetScale(playerLayout.panels:Scale("cursor") * playerLayout.panels:ModeScale())
     panel:ClearAnchors()
     if position then
         panel:SetAnchor(TOPLEFT, root, TOPLEFT, position.x, position.y)
@@ -1512,7 +1525,7 @@ end
 
 local function AnchorIndicators()
     local panel = indicators.control
-    local scale = playerLayout.panels:Scale("upkeep")
+    local scale = playerLayout.panels:Scale("upkeep") * playerLayout.panels:ModeScale()
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
     local position = playerLayout:RememberModePosition("upkeep", panel, root, settings.indicatorPosition)
     position = position or settings.indicatorPosition
@@ -1533,17 +1546,21 @@ end
 function matrix.AnchorCompass()
     local compass, frame = matrix.compass, ZO_CompassFrame
     if not frame then return end
-    if compass.active then
+    local panels = playerLayout.panels
+    local pin = compass.available and playerLayout:IsMode()
+    local position = compass.active and settings.compassPosition
+    if compass.active or pin then
         compass.defaultScale = compass.defaultScale or frame:GetScale()
-        local scale = compass.defaultScale * playerLayout.panels:Scale("compass")
+        local baseScale = compass.defaultScale * (compass.active and panels:Scale("compass") or 1)
+        if pin then
+            if not settings.geurtsyPanelPositions.compass and frame:GetScale() ~= baseScale then frame:SetScale(baseScale) end
+            position = playerLayout:RememberModePosition("compass", frame, GuiRoot, position) or position
+        end
+        local scale = baseScale * (pin and panels:ModeScale() or 1)
         if frame:GetScale() ~= scale then frame:SetScale(scale) end
     elseif compass.defaultScale then
         frame:SetScale(compass.defaultScale)
         compass.defaultScale = nil
-    end
-    local position = compass.active and settings.compassPosition
-    if compass.available then
-        position = playerLayout:RememberModePosition("compass", frame, GuiRoot, position) or position
     end
     playerLayout:AnchorPanelAt(frame, GuiRoot, position, compass)
 end
@@ -1841,7 +1858,7 @@ end
 function playerLayout:PositionPerformanceMonitor()
     local panel = self.performanceMonitor.control
     local position = settings.performanceMonitorPosition
-    panel:SetScale(self.panels:Scale("performanceMonitor"))
+    panel:SetScale(self.panels:Scale("performanceMonitor") * self.panels:ModeScale())
     AnchorControl(panel, TOPLEFT, root, position and position.x or 16, position and position.y or 24)
 end
 
@@ -4320,7 +4337,7 @@ end
 
 function playerLayout:PositionStandaloneInteraction()
     local control = self.interaction.control
-    local scale = self.panels:Scale("interaction")
+    local scale = self.panels:Scale("interaction") * self.panels:ModeScale()
     local width = math.min(360, (root:GetWidth() - 20) / (scale * matrix.panelPulseScale))
     control:SetScale(scale)
     self.interaction:Layout(width / self.widthRatio, 82, self.widthRatio, activePalette, settings.playerSectionGap / scale)
@@ -4820,7 +4837,7 @@ end
 
 function playerLayout:LayoutMinimapStack()
     local minimap = self:IsMode() and _G.GeurtsESOBeastMinimapWindow
-    local width = minimap and minimap:GetWidth()
+    local width = minimap and minimap:GetWidth() * minimap:GetScale()
     local lootLog = self.lootLog
     if not width or width <= 0 then
         lootLog:DockTo()
@@ -4842,7 +4859,7 @@ local function ApplySettings()
     if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
     skillMotion.PositionFloatLane()
     resources.background:SetHidden(not resources.alertStarted and activePalette == THEMES.woodland)
-    local scale = settings.scale / 100
+    local scale = settings.scale / 100 * playerLayout.panels:ModeScale()
     local opacity = settings.opacity / 100
     skillMotion.floats.lane:SetScale(scale * settings.skillExpiryAlertSize / 100)
     local playerWidth = ResizeAttributeLayout(resources) + 2 * PLAYER_INSET
@@ -4917,9 +4934,10 @@ function playerLayout:ApplyModeVisibility()
     self.lootLog:SetVisible(ticking and lootOpacity > 0)
     self:FadeModeCompass()
 
-    if locked ~= self.panels.geurtsyMode or progress ~= self.panels.geurtsyProgress then
-        self.panels.geurtsyMode, self.panels.geurtsyProgress = locked, progress
-        CALLBACK_MANAGER:FireCallbacks("GeurtsESOBeastModeChanged", locked, progress)
+    local modeScale = self.panels:ModeScale()
+    if locked ~= self.panels.geurtsyMode or progress ~= self.panels.geurtsyProgress or modeScale ~= self.panels.geurtsyScale then
+        self.panels.geurtsyMode, self.panels.geurtsyProgress, self.panels.geurtsyScale = locked, progress, modeScale
+        CALLBACK_MANAGER:FireCallbacks("GeurtsESOBeastModeChanged", locked, progress, modeScale)
     end
 end
 
@@ -5660,6 +5678,8 @@ local function RegisterSettings()
         enabled,
         Checkbox("Geurtsy Mode", "geurtsyMode",
             "Anchor the HUD and switch smoothly between exploration and combat. Turn this off to edit panel positions."),
+        Slider("Geurtsy Mode scale (%)", "geurtsyScale", 65, 125,
+            "Resize the Geurtsy Mode HUD and its minimap stack. At 100%, it uses your usual panel sizes."),
         scale, opacity,
         Checkbox("Lock HUD layout", "lockHudLayout",
             "Prevent accidental panel moves and resizes. QuickSlot assignments use their own drag setting."),

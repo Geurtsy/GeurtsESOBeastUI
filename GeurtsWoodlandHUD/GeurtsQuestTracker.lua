@@ -593,7 +593,7 @@ local function FooterHeight(markerToggle, viewToggle, hasPages)
 end
 
 function tracker:DockScale(width)
-    local scale = self.settings.questTrackerScale / 100
+    local scale = self.settings.questTrackerScale / 100 * GeurtsWoodlandPanelLayout:ModeScale()
     return width and math.min(scale, width / MIN_WIDTH) or scale
 end
 

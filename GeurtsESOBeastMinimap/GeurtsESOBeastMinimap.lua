@@ -65,7 +65,7 @@ local waypointIcon = "GeurtsESOBeastMinimap/WaypointSquare.dds"
 local playerIcon = "GeurtsESOBeastMinimap/PlayerChevron.dds"
 local poiFrame = "GeurtsESOBeastMinimap/POIFrame.dds"
 local wm = WINDOW_MANAGER
-local mode = {active = false, progress = 0}
+local mode = {active = false, progress = 0, scale = 1}
 local root, viewport, locationLabel, zoneLabel, objectiveLabel, mapButton, player, waypointMarker
 local minimapFragment, renderingReady
 local questWorldGuides = {}
@@ -253,8 +253,9 @@ local function PositionPanel(savedPosition)
     if type(savedPosition) ~= "table" then
         Position(root, TOPRIGHT, GuiRoot, TOPRIGHT, -5, 13)
     else
-        local left = ClampInteger(savedPosition.x, 0, math.max(0, GuiRoot:GetWidth() - root:GetWidth()), 0)
-        local top = ClampInteger(savedPosition.y, 0, math.max(0, GuiRoot:GetHeight() - root:GetHeight()), 0)
+        local scale = root:GetScale()
+        local left = ClampInteger(savedPosition.x, 0, math.max(0, GuiRoot:GetWidth() - root:GetWidth() * scale), 0)
+        local top = ClampInteger(savedPosition.y, 0, math.max(0, GuiRoot:GetHeight() - root:GetHeight() * scale), 0)
         Position(root, TOPLEFT, GuiRoot, TOPLEFT, left, top)
     end
     if anchorOptions then anchorOptions() end
@@ -1845,8 +1846,9 @@ local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
     end
 end
 
-function mode.Apply(active, progress)
+function mode.Apply(active, progress, scale)
     active, progress = active == true, progress or 0
+    scale = active and scale or 1
     local changed = active ~= mode.active
     mode.active, mode.progress = active, progress
     if changed then
@@ -1856,6 +1858,11 @@ function mode.Apply(active, progress)
             mode.positionMenu:SetHidden(true)
         end
         if not settings.enabled then ResumeRendering() end
+    end
+    if mode.scale ~= scale then
+        mode.scale = scale
+        root:SetScale(scale)
+        PositionPanel(settings.position)
     end
     mode.visual:SetAlpha(1 - progress)
     mode.visual:SetHidden(progress == 1)
@@ -1914,7 +1921,7 @@ local function OnLoad(_, name)
     RegisterSettings()
     playerActive, inCombat = IsPlayerActivated(), IsUnitInCombat("player")
     local hudLayout = GeurtsWoodlandPanelLayout
-    if hudLayout then mode.Apply(hudLayout.geurtsyMode, hudLayout.geurtsyProgress) end
+    if hudLayout then mode.Apply(hudLayout.geurtsyMode, hudLayout.geurtsyProgress, hudLayout.geurtsyScale) end
     CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastModeChanged", mode.Apply)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_COMBAT_STATE, function(_, active)
         inCombat = active

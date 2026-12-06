@@ -13,6 +13,11 @@ function layout:IsLocked()
     return self.settings and (self.settings.lockHudLayout or self.settings.enabled and self.settings.geurtsyMode)
 end
 
+function layout:ModeScale()
+    local settings = self.settings
+    return settings and settings.enabled and settings.geurtsyMode and settings.geurtsyScale / 100 or 1
+end
+
 function layout:Scale(key)
     local scales = self.settings and self.settings.panelScales
     return scales and scales[key] or 1

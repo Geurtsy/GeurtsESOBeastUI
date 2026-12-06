@@ -432,7 +432,8 @@ function log:Anchor()
     local panel, parent = self.panel, self.parent
     local position = self.settings.lootLogPosition
     local minimap = _G.GeurtsESOBeastMinimapWindow
-    local scale = GeurtsWoodlandPanelLayout:Scale("loot")
+    local layout = GeurtsWoodlandPanelLayout
+    local scale = layout:Scale("loot") * layout:ModeScale()
     local dockWidth = self.dockWidth
     if dockWidth then scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH) end
     panel:SetScale(scale)
