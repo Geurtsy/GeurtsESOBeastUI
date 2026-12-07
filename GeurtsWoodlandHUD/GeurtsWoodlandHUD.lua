@@ -20,7 +20,7 @@ local QUICK_SLOTS = ACTION_BAR_UTILITY_BAR_SIZE
 local QUICK_GAP = 8
 local QUICKSLOT_BINDING_PREFIX = "GEURTS_WOODLAND_QUICKSLOT_"
 local BANDITS_QUICKSLOT_ORDER = {4, 3, 2, 1, 8, 7, 5, 6}
-local ACTIVE_SLOT_SIZE = 40
+local ACTIVE_SLOT_SIZE = 46
 local SKILL_SLOTS, SKILL_SLOT_GAP = 6, 5
 local SKILL_PANEL_PADDING = 8
 local SKILL_KEY_HEIGHT = 14
@@ -749,7 +749,8 @@ function cursorHotkey:Anchor()
 end
 
 function cursorHotkey:Initialize(parent, anchor, onHide)
-    local expandedWidth, rowHeight = 246, 28
+    local expandedWidth, rowHeight = 264, 34
+    local hideWidth, bindWidth, buttonGap = 52, 62, 6
     local panel = Control(parent, CT_CONTROL, expandedWidth, rowHeight, 0, 0)
     panel:SetClampedToScreen(true)
     panel:SetHidden(true)
@@ -765,10 +766,10 @@ function cursorHotkey:Initialize(parent, anchor, onHide)
     title:SetText("Cursor Key")
     local hotkey = Label(panel, 1, rowHeight, 91, 0, 13, COLORS.text, nil, true, true)
     local hint = Label(panel, expandedWidth - 20, 34, 10, rowHeight - 1, 12, COLORS.text)
-    local hide, hideLabel = CreateHudButton(panel, 44, 20, 0, 0, onHide, {rounded = true})
+    local hide, hideLabel = CreateHudButton(panel, hideWidth, 26, 0, 0, onHide, {rounded = true})
     AnchorControl(hide, TOPRIGHT, panel, -8, 4)
     hideLabel:SetText("Hide")
-    local bind, bindLabel = CreateHudButton(panel, 54, 20, 0, 0, function()
+    local bind, bindLabel = CreateHudButton(panel, bindWidth, 26, 0, 0, function()
         local layer, category, action = GetActionIndicesFromName(self.action)
         if not layer then return end
         GeurtsWoodlandChatBox:FinishRename(false)
@@ -780,7 +781,6 @@ function cursorHotkey:Initialize(parent, anchor, onHide)
             localizedActionName = GetString(_G["SI_BINDING_NAME_" .. self.action]),
         })
     end, { rounded = true })
-    AnchorControl(bind, TOPRIGHT, panel, -58, 4)
     bindLabel:SetText("Bind")
 
     local function RefreshBinding()
@@ -792,10 +792,10 @@ function cursorHotkey:Initialize(parent, anchor, onHide)
         local showBind = not isBound or settings.showCursorBindWhenBound
         hide:SetHidden(not showHide)
         bind:SetHidden(not showBind)
-        AnchorControl(bind, TOPRIGHT, panel, showHide and -58 or -8, 4)
+        AnchorControl(bind, TOPRIGHT, panel, showHide and -(8 + hideWidth + buttonGap) or -8, 4)
         hotkey:SetHidden(not isBound)
         hint:SetHidden(not showHint)
-        local buttonWidth = (showHide and 48 or 0) + (showBind and 58 or 0)
+        local buttonWidth = (showHide and hideWidth + buttonGap or 0) + (showBind and bindWidth + buttonGap or 0)
         if isBound then
             local width = math.ceil(hotkey:GetStringWidth(binding)) + 4
             hotkey:SetWidth(width)
@@ -1506,7 +1506,7 @@ function indicatorLayout.CloseShortcuts()
 end
 
 function playerLayout:CreatePerformanceMonitor()
-    local width, height, detailHeight = 248, 30, 84
+    local width, height, detailHeight = 256, 30, 84
     local panel = Control(root, CT_CONTROL, width, height, 0, 0)
     panel:SetClampedToScreen(true)
     panel:SetHidden(true)
@@ -1536,7 +1536,7 @@ function playerLayout:CreatePerformanceMonitor()
     }
     self.performanceMonitor = monitor
 
-    local toggle, toggleLabel = CreateHudButton(panel, 22, 18, width - 34, 6, function()
+    local toggle, toggleLabel = CreateHudButton(panel, 30, 24, width - 42, 3, function()
         if self:IsMode() or not settings.performanceShowHistoryButton or not settings.performanceShowHistory then return end
         settings.performanceMonitorExpanded = not settings.performanceMonitorExpanded
         self:ApplyPerformanceMonitorExpansion()
@@ -1662,7 +1662,7 @@ function playerLayout:ApplyPerformanceMonitorExpansion()
     local detailHeight = showGraph and (showPeak and 84 or 65) or 24
     local width = monitor.fullWidth
     if not expanded and (not showFps or not showPing) then
-        width = (showPing and 128 or 106) + (showToggle and 26 or 0)
+        width = (showPing and 128 or 106) + (showToggle and 34 or 0)
         if not showFps and not showPing then width = 168 end
     end
     monitor.presentationShown = showFps or showPing or expanded or showToggle
@@ -1685,8 +1685,8 @@ function playerLayout:ApplyPerformanceMonitorExpansion()
     AnchorControl(monitor.peakTitle, TOPLEFT, monitor.details, 14, peakY)
     AnchorControl(monitor.peakPing, TOPRIGHT, monitor.details, -14, peakY)
     monitor.toggle:SetHidden(not showToggle)
-    AnchorControl(monitor.toggle, TOPRIGHT, monitor.control, -12, 6)
-    monitor.title:SetWidth((monitor.layoutWidth or width) - 28 - (showToggle and 26 or 0))
+    AnchorControl(monitor.toggle, TOPRIGHT, monitor.control, -12, 3)
+    monitor.title:SetWidth((monitor.layoutWidth or width) - 28 - (showToggle and 34 or 0))
     monitor.toggleLabel:SetText(expanded and "-" or "+")
 
     local latency = settings.performanceGraphMetric == "ping"
@@ -1746,7 +1746,7 @@ function playerLayout:SizePerformanceMonitor()
     monitor.control:SetWidth(width)
     monitor.details:SetWidth(width)
     monitor.graphView:SetWidth(width)
-    monitor.title:SetWidth(width - 28 - (monitor.toggleShown and 26 or 0))
+    monitor.title:SetWidth(width - 28 - (monitor.toggleShown and 34 or 0))
     monitor.graphWidth = width - monitor.graphInset
     monitor.graph:SetWidth(monitor.graphWidth)
     monitor.graphColumns, monitor.lastDrawnBucket = nil, nil
@@ -2931,7 +2931,7 @@ function GeurtsWoodlandHUD_SelectQuickslot(index)
 end
 
 local function CreateQuickslots(parent)
-    local smallSize, activeSize, gap = 34, 48, 4
+    local smallSize, activeSize, gap = 40, 54, 4
     local quickWidth = QUICK_SLOTS * smallSize + (QUICK_SLOTS - 1) * gap
     local width = quickWidth + QUICK_GAP + activeSize
     local control = Control(parent, CT_CONTROL, width, activeSize, 0, 0)
@@ -3359,13 +3359,13 @@ end
 
 function groupActions.Create(details)
     local action = {}
-    action.button, action.label = CreateHudButton(details, 84, 18, 116, 14, function()
+    action.button, action.label = CreateHudButton(details, 90, 24, 110, 14, function()
         groupActions.Activate(action)
     end)
     action.button:SetHidden(true)
 
     local travelLabel
-    action.travelButton, travelLabel = CreateHudButton(details, 58, 18, 142, 14, function()
+    action.travelButton, travelLabel = CreateHudButton(details, 64, 24, 136, 14, function()
         if playerLayout:IsMode() and playerLayout.mode.target == 1 then return end
         local target = groupActions.TravelTarget(action.tag, GetLocalPlayerGroupUnitTag())
         if target and target == action.travelTarget then
@@ -3395,9 +3395,9 @@ function groupActions.Update(row, tag, mode, ownTag, character, account)
     action.label:SetText(mode or "")
     action.travelButton:SetHidden(not travelTarget)
 
-    local roleWidth = mode and 112 or 200
+    local roleWidth = mode and 106 or 200
     if travelTarget then
-        local travelX = mode and 54 or 142
+        local travelX = mode and 42 or 136
         AnchorControl(action.travelButton, TOPLEFT, row.details, travelX, 14)
         roleWidth = travelX - 4
     end
@@ -3412,8 +3412,9 @@ function groupLayout.CardHeight(mode)
     if mode then
         return playerLayout.mode.Mix(groupLayout.explorationHeight, groupLayout.combatHeight, playerLayout.mode.progress)
     end
-    local showRoleRow = settings.showGroupRoles or settings.showGroupTravel or settings.showGroupManagement
-    local partyHeight = GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + (showRoleRow and 16 or 0)
+    local showActions = settings.showGroupTravel or settings.showGroupManagement
+    local detailSpace = showActions and 24 or (settings.showGroupRoles and 16 or 0)
+    local partyHeight = GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + detailSpace
     return math.max(partyHeight, settings.showCompanion and settings.showCompanionShield and 74 or 52)
 end
 
@@ -3506,12 +3507,12 @@ function groupLayout.FadeModeContent(row)
 
         local action = row.action
         local actionY = row.contentHeight - (row.detailsAt or 25) - 24
-        local travelX = action.mode and 54 or 142
+        local travelX = action.mode and 42 or 136
         local travelBounds, buttonBounds = controlLayout[action.travelButton], controlLayout[action.button]
         if travelBounds.x ~= travelX or travelBounds.y ~= actionY then
             AnchorControl(action.travelButton, TOPLEFT, row.details, travelX, actionY)
         end
-        if buttonBounds.y ~= actionY then AnchorControl(action.button, TOPLEFT, row.details, 116, actionY) end
+        if buttonBounds.y ~= actionY then AnchorControl(action.button, TOPLEFT, row.details, 110, actionY) end
         action.button:SetAlpha(detailAlpha)
         action.travelButton:SetAlpha(detailAlpha)
         action.button:SetHidden(detailAlpha == 0 or not action.mode)
@@ -3557,8 +3558,8 @@ function groupLayout.SetRowMode(row, mode)
         action.travelButton:SetAlpha(1)
         action.button:SetHidden(not action.mode)
         action.travelButton:SetHidden(not action.travelTarget)
-        local travelX = action.mode and 54 or 142
-        AnchorControl(action.button, TOPLEFT, row.details, 116, 14)
+        local travelX = action.mode and 42 or 136
+        AnchorControl(action.button, TOPLEFT, row.details, 110, 14)
         AnchorControl(action.travelButton, TOPLEFT, row.details, travelX, 14)
         SetLayoutWidth(row.roleName, action.travelTarget and travelX - 4 or (action.mode and 112 or 200))
     end
@@ -5738,7 +5739,7 @@ local function CreateUI()
     matrix.RoundPanel(skillPanel)
     skillPanel:SetMouseEnabled(false)
     skillPanel:SetHidden(true)
-    skillBars = { back = CreateSkillRow(playerWindow, 32), active = CreateSkillRow(playerWindow, ACTIVE_SLOT_SIZE) }
+    skillBars = { back = CreateSkillRow(playerWindow, 38), active = CreateSkillRow(playerWindow, ACTIVE_SLOT_SIZE) }
     local panelStyle = {
         Control = Control, Backdrop = Backdrop, Label = Label, Width = SetLayoutWidth,
         Color = SetThemedColor, Anchor = AnchorControl, Button = CreateHudButton,
@@ -5772,7 +5773,7 @@ local function CreateUI()
             for _, refresh in pairs(playerLayout.refreshHotkeyLabels or {}) do refresh() end
         end)
     end
-    local moveWidth, moveHeight, moveInset = 48, 28, 8
+    local moveWidth, moveHeight, moveInset = 56, 34, 8
     quickslots.moveGutter = moveWidth + moveInset
     quickslots.background = Backdrop(playerWindow, dockWidth, quickslots.height + 10, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(quickslots.background)
@@ -6025,7 +6026,11 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             else
                 control = LAMCreateControl[option.type](panel, option)
                 if option.type == "button" and control.button then
-                    control.button:SetClickSound(HUD_CLICK_SOUND)
+                    local button = control.button
+                    local buttonWidth, buttonHeight = button:GetDimensions()
+                    button:SetDimensions(option.icon and buttonWidth + 6 or buttonWidth * 1.2, buttonHeight + 6)
+                    control:SetHeight(math.max(control:GetHeight() + 6, buttonHeight + 6))
+                    button:SetClickSound(HUD_CLICK_SOUND)
                 end
             end
             AnchorSetting(control, previous)
@@ -6102,7 +6107,8 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         end
 
         local search = WM:CreateControlFromVirtual(ADDON .. "SettingsSearch", window, "ZO_DefaultEdit")
-        local searchWidth = width - contentX - inset - 90
+        local clearWidth = 92
+        local searchWidth = width - contentX - inset - clearWidth - 12
         local searchBackdrop = Backdrop(window, searchWidth, 32, contentX, 23, COLORS.panel, COLORS.border)
         search:SetAnchor(LEFT, searchBackdrop, LEFT, 9, 0)
         search:SetDimensions(searchWidth - 18, 30)
@@ -6135,7 +6141,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             if activeCategory == results then SelectCategory(previousCategory or quickSettings) end
         end
         local clearLabel
-        clear, clearLabel = CreateHudButton(window, 78, 32, width - inset - 78, 23, ClearSearch, {rounded = true})
+        clear, clearLabel = CreateHudButton(window, clearWidth, 38, width - inset - clearWidth, 20, ClearSearch, {rounded = true})
         clearLabel:SetText("Clear")
         clear:SetHidden(true)
 
@@ -6225,8 +6231,9 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         ZO_Scroll_SetUseFadeGradient(navigation, false)
         local navigationContents = navigation:GetNamedChild("ScrollChild")
         navigationContents:SetResizeToFitPadding(0, 8)
+        local sidebarButtonHeight, sidebarStep = 38, 44
         local function AddSidebarButton(category, y)
-            local button = Control(navigationContents, CT_BUTTON, sidebarWidth - 8, 32, 0, y)
+            local button = Control(navigationContents, CT_BUTTON, sidebarWidth - 4, sidebarButtonHeight, 0, y)
             button:SetMouseEnabled(true)
             button:SetClickSound(HUD_CLICK_SOUND)
             button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
@@ -6234,9 +6241,9 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             category.highlight:SetAnchorFill(button)
             category.highlight:SetHidden(true)
             local accent = matrix.Solid(category.highlight, DL_CONTROLS, 0.38, 1, 0.65, 1)
-            accent:SetDimensions(2, 26)
+            accent:SetDimensions(2, sidebarButtonHeight - 6)
             accent:SetAnchor(LEFT, category.highlight, LEFT, 0, 0)
-            category.label = Label(button, sidebarWidth - 22, 32, 13, 0, 15, COLORS.muted, nil, true)
+            category.label = Label(button, sidebarWidth - 18, sidebarButtonHeight, 13, 0, 15, COLORS.muted, nil, true)
             category.label:SetText(category.name)
             category.label:SetMouseEnabled(false)
             button:SetHandler("OnClicked", function(_, mouseButton)
@@ -6248,13 +6255,13 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         AddSidebarButton(quickSettings, 0)
         local quickDivider = matrix.Solid(navigationContents, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
         quickDivider:SetDimensions(sidebarWidth - 24, 1)
-        quickDivider:SetAnchor(TOPLEFT, navigationContents, TOPLEFT, 8, 42)
-        local featureLabel = Label(navigationContents, sidebarWidth - 16, 20, 8, 52, 12, COLORS.muted, nil, true)
+        quickDivider:SetAnchor(TOPLEFT, navigationContents, TOPLEFT, 8, 46)
+        local featureLabel = Label(navigationContents, sidebarWidth - 16, 20, 8, 56, 12, COLORS.muted, nil, true)
         featureLabel:SetText("FEATURES")
         for index, category in ipairs(features) do
-            AddSidebarButton(category, 76 + (index - 1) * 38)
+            AddSidebarButton(category, 80 + (index - 1) * sidebarStep)
         end
-        local advancedY = 76 + #features * 38 + 12
+        local advancedY = 80 + #features * sidebarStep + 12
         local advancedDivider = matrix.Solid(navigationContents, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
         advancedDivider:SetDimensions(sidebarWidth - 24, 1)
         advancedDivider:SetAnchor(TOPLEFT, navigationContents, TOPLEFT, 8, advancedY - 9)
@@ -6405,12 +6412,12 @@ local function RegisterSettings()
     for _, shortcut in ipairs(playerLayout.hotkeys) do
         local actionName = shortcut.action or ("GEURTS_WOODLAND_" .. shortcut.id)
         hotkeys.controls[#hotkeys.controls + 1] = {
-            type = "custom", minHeight = 30, maxHeight = 30,
+            type = "custom", minHeight = 36, maxHeight = 36,
             createFunc = function(control)
                 local width = control:GetWidth()
-                local label = Label(control, width - 155, 30, 0, 0, 15, COLORS.text, nil, true, true)
+                local label = Label(control, width - 179, 36, 0, 0, 15, COLORS.text, nil, true, true)
                 label:SetText(shortcut.name)
-                local button, valueLabel = CreateHudButton(control, 144, 28, width - 144, 0, function()
+                local button, valueLabel = CreateHudButton(control, 168, 34, width - 168, 0, function()
                     local layer, category, action = GetActionIndicesFromName(actionName)
                     if not layer then return end
                     ZO_Dialogs_ShowDialog("BINDINGS", {
