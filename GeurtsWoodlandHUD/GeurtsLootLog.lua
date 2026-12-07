@@ -5,6 +5,7 @@ local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 100, 10, 500, 10
 local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 346, 12, 34, 22, 7
 local MIN_DOCK_WIDTH = 275
+local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 2, 1
 local FOOTER_HEIGHT, FOOTER_GAP, EXPAND_WIDTH = 29, 6, 74
 local LIST_HEIGHT = ROW_HEIGHT * DEFAULT_ROWS
 local HEIGHT = LIST_TOP + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
@@ -169,6 +170,10 @@ function log:UpdateEffects(now)
     end
 end
 
+local function HasCombatDivider(entry, adjacent)
+    return entry and adjacent and (entry.combatSession or 0) ~= (adjacent.combatSession or 0)
+end
+
 function log:Render()
     if not self.visible then return end
     local colors = self.style.colors
@@ -188,9 +193,8 @@ function log:Render()
     for index, row in ipairs(self.rows) do
         local viewIndex = self.offset + index
         local entry = index <= self.visibleRows and self.viewEntries[viewIndex] or nil
-        local previous = self.viewEntries[viewIndex - 1]
-        row.separator:SetHidden(not (entry and previous
-            and (entry.combatSession or 0) ~= (previous.combatSession or 0)))
+        local divider = HasCombatDivider(entry, self.viewEntries[viewIndex - 1])
+        row.separator:SetHidden(not divider)
         if row.entry ~= entry then
             local hovered = ItemTooltip:GetOwner() == row.control or InformationTooltip:GetOwner() == row.control
             HideTooltip(row.control)
@@ -207,6 +211,16 @@ function log:Render()
             end
         end
         if entry then
+            local topPadding = divider and DIVIDER_HEIGHT + DIVIDER_PADDING or 0
+            local bottomPadding = HasCombatDivider(entry, self.viewEntries[viewIndex + 1]) and DIVIDER_PADDING or 1
+            if row.topPadding ~= topPadding or row.bottomPadding ~= bottomPadding then
+                local height = ROW_HEIGHT - topPadding - bottomPadding
+                self.style.Anchor(row.background, TOPLEFT, row.control, 0, topPadding)
+                self.style.Anchor(row.highlight, TOPLEFT, row.control, 0, topPadding)
+                row.background:SetHeight(height)
+                row.highlight:SetHeight(height)
+                row.topPadding, row.bottomPadding = topPadding, bottomPadding
+            end
             local showIcons = self.settings.showLootIcons
             row.icon:SetHidden(not showIcons or not entry.icon or entry.icon == "")
             if row.showIcons ~= showIcons then
@@ -360,11 +374,14 @@ function log:CreateRow(index)
     local highlight = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.green, colors.green)
     highlight:SetDrawLevel(1)
     highlight:SetAlpha(0)
-    local separator = style.Backdrop(control, width - 8, 2, 4, 0, colors.green, colors.green)
+    local separator = style.Control(control, CT_TEXTURE, width - 2 * DIVIDER_INSET, DIVIDER_HEIGHT, DIVIDER_INSET, 0)
+    separator:SetTexture("/GeurtsWoodlandHUD/MatrixPanel.dds")
+    separator:SetTextureCoords(0.20, 0.30, 0.40, 0.60)
+    style.Color(separator, colors.green)
     separator:SetDrawLayer(DL_CONTROLS)
     separator:SetAlpha(0.7)
     separator:SetHidden(true)
-    local icon = style.Control(control, CT_TEXTURE, 17, 17, 4, 2)
+    local icon = style.Control(control, CT_TEXTURE, 17, 17, 4, 3)
     icon:SetDrawLayer(DL_CONTROLS)
     local name = style.Label(control, width - 100, ROW_HEIGHT, 28, 0, 12, colors.text, nil, false, true)
     local amount = style.Label(control, 66, ROW_HEIGHT, width - 72, 0, 12, colors.gold, TEXT_ALIGN_RIGHT, true, true)
@@ -403,7 +420,7 @@ function log:LayoutWidth(width)
         row.control:SetWidth(rowWidth)
         row.background:SetWidth(rowWidth)
         row.highlight:SetWidth(rowWidth)
-        row.separator:SetWidth(rowWidth - 8)
+        row.separator:SetWidth(rowWidth - 2 * DIVIDER_INSET)
         row.name:SetWidth(rowWidth - 72 - (self.settings.showLootIcons and 28 or 5))
         anchor(row.amount, TOPLEFT, row.control, rowWidth - 72, 0)
     end
