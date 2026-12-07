@@ -60,6 +60,7 @@ local indicatorLayout = { width = 360, inset = 9, statusX = 93, matrixPaddingX =
 indicatorLayout.target = {
     unitTag = "reticleover", upkeepGap = 8, combatTop = 1, padding = 18,
     healthWidth = 142, percentWidth = 37, baseHeight = 50, detailHeight = 18,
+    friendlyHealthColor = {0.11, 0.48, 0.24, 1},
     reactions = {
         [UNIT_REACTION_FRIENDLY] = {"Friendly", "green"},
         [UNIT_REACTION_NPC_ALLY] = {"Friendly", "green"},
@@ -230,7 +231,7 @@ local DEFAULTS = {
     showIndicators = true, showUpkeepFood = true, showUpkeepGear = true, showUpkeepBackpack = true, showUpkeepBank = true,
     showTargetInfo = true, targetInfoFilter = "all", targetInfoCombatVisibility = "always",
     targetRememberLast = true, targetMemorySeconds = 0, targetShowEmpty = true, hideDefaultTargetFrame = true,
-    targetHealthReadout = "both", targetShowHealthBar = true, targetShowShield = true, targetUseReactionHealthColor = false,
+    targetHealthReadout = "both", targetShowHealthBar = true, targetShowShield = true, targetUseReactionHealthColor = true,
     targetShowLevel = true, targetShowMarker = true, targetShowReaction = true, targetShowDifficulty = true,
     targetShowIdentity = true, targetShowTitle = true, targetShowTargetsTarget = true,
     targetShowDebuffs = true, targetDebuffSource = "all", targetDebuffTimers = true, targetDebuffStacks = true,
@@ -576,18 +577,28 @@ end
 
 function matrix.PaintPanel(panel, center, edge)
     local frame = matrix.frames[panel]
-    if not frame or activePalette ~= THEMES.matrix then
+    if not frame or (activePalette ~= THEMES.matrix and not frame.fillGradient) then
         panel:SetCenterColor(unpack(center))
         panel:SetEdgeColor(unpack(edge))
         return
     end
     panel:SetCenterColor(0, 0, 0, 0)
     panel:SetEdgeColor(0, 0, 0, 0)
-    for _, tile in ipairs(frame.fill) do tile:SetColor(unpack(center)) end
+    local accent = frame.fillGradient and skillMotion.BlendColor(center, edge, frame.fillGradient)
+    if accent then accent[4] = center[4] end
+    for index, tile in ipairs(frame.fill) do
+        local column = (index - 1) % 3
+        if accent and column == 1 then
+            tile:SetGradientColors(ORIENTATION_HORIZONTAL, accent[1], accent[2], accent[3], accent[4],
+                center[1], center[2], center[3], center[4])
+        else
+            tile:SetColor(unpack(accent and column == 0 and accent or center))
+        end
+    end
     for _, tile in ipairs(frame.edge) do tile:SetColor(edge[1], edge[2], edge[3], edge[4] * 0.76) end
 end
 
-function matrix.RoundPanel(panel, radius, bracketInset)
+function matrix.RoundPanel(panel, radius, bracketInset, fillGradient)
     -- The atlas has separate fill and outline masks with fixed-size corner slices.
     radius = radius or 8
     local points = {
@@ -597,13 +608,14 @@ function matrix.RoundPanel(panel, radius, bracketInset)
         {BOTTOMLEFT, BOTTOMLEFT, BOTTOMRIGHT, BOTTOMRIGHT},
     }
     local offsets, pixels = {0, radius, -radius, 0}, {8, 24, 40, 56}
-    local frame = { fill = {}, edge = {} }
+    local frame = { fill = {}, edge = {}, fillGradient = fillGradient }
     matrix.frames[panel] = frame
     for _, layer in ipairs({{tiles = frame.fill, shift = 0}, {tiles = frame.edge, shift = 64}}) do
         for y = 1, 3 do
             for x = 1, 3 do
                 if layer.shift == 0 or x ~= 2 or y ~= 2 then
-                    local tile = matrix.Decoration(WM:CreateControl(nil, panel, CT_TEXTURE))
+                    local tile = WM:CreateControl(nil, panel, CT_TEXTURE)
+                    if not fillGradient then matrix.Decoration(tile) end
                     tile:SetTexture(matrix.panelTexture)
                     tile:SetTextureCoords((pixels[x] + layer.shift) / 128, (pixels[x + 1] + layer.shift) / 128,
                         pixels[y] / 64, pixels[y + 1] / 64)
@@ -3643,7 +3655,7 @@ function indicatorLayout.target:Create()
     local background = Backdrop(panel, width, height, 0, 0, COLORS.panel, COLORS.border)
     background:ClearAnchors()
     background:SetAnchorFill(panel)
-    matrix.RoundPanel(background)
+    matrix.RoundPanel(background, nil, nil, 0.20)
 
     self.control, self.width = panel, width
     self.name = Label(panel, contentWidth - healthWidth - 12, 20, padding, 8, 14, COLORS.text, nil, true, true)
@@ -3651,7 +3663,7 @@ function indicatorLayout.target:Create()
     AnchorControl(self.health, TOPRIGHT, panel, -padding, 8)
     self.percent = Label(panel, self.percentWidth, 16, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
     AnchorControl(self.percent, TOPRIGHT, panel, -padding, 28)
-    self.meter = CreateMeter(panel, contentWidth - self.percentWidth - 6, 8, padding, 32, "flat")
+    self.meter = CreateMeter(panel, contentWidth - self.percentWidth - 6, 8, padding, 32, nil, nil, true)
     local track = self.meter.track.control
     self.shield = matrix.Solid(track, DL_OVERLAY, unpack(COLORS.shield))
     self.shield:SetAnchor(TOPLEFT, track, TOPLEFT, 1, 1)
@@ -3890,8 +3902,9 @@ function indicatorLayout.target:Refresh(now, refreshDebuffs)
     self.percent:SetText(self.showPercent and maximum > 0 and PercentText(ratio) or "")
     local disposition = target and self.reactions[target.reaction]
     if self.showMeter then
-        local color = settings.targetUseReactionHealthColor and disposition and COLORS[disposition[2]] or COLORS.red
-        SetMeter(self.meter, ratio, unpack(ThemeColor(color)))
+        local color = settings.targetUseReactionHealthColor and disposition and disposition[2] or "red"
+        local fill = color == "green" and self.friendlyHealthColor or ThemeColor(COLORS[color])
+        SetMeter(self.meter, ratio, unpack(fill))
     end
     local showShield = settings.targetShowShield and self.showMeter and shield > 0 and maximum > 0
     self.shield:SetHidden(not showShield)
@@ -7203,6 +7216,10 @@ local function OnLoaded(_, addonName)
     }
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    if not settings.targetHealthReactionMigrated then
+        settings.targetUseReactionHealthColor = DEFAULTS.targetUseReactionHealthColor
+        settings.targetHealthReactionMigrated = true
+    end
     playerLayout.MigrateSectionOrder()
     questTracker.MigrateView(settings)
     if settings.showCustomTravelConfirmation == nil then
