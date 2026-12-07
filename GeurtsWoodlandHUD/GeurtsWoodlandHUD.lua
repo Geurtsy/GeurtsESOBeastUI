@@ -4677,6 +4677,36 @@ function groupLayout.QueueRandomNormalDungeon()
     if result ~= ACTIVITY_QUEUE_RESULT_SUCCESS then ZO_AlertEvent(EVENT_ACTIVITY_QUEUE_RESULT, result) end
 end
 
+function groupLayout:ActivateQueueCommand()
+    if self.waitingForQueue then
+        if GetActivityFinderStatus() == ACTIVITY_FINDER_STATUS_QUEUED and IsUnitSoloOrGroupLeader(PLAYER) then
+            ZO_Dialogs_ShowPlatformDialog("LFG_LEAVE_QUEUE_CONFIRMATION")
+        end
+        return
+    end
+    self.QueueRandomNormalDungeon()
+end
+
+function groupLayout:UpdateQueueCommand()
+    local status = GetActivityFinderStatus()
+    local waiting = status == ACTIVITY_FINDER_STATUS_QUEUED
+    local ready = status == ACTIVITY_FINDER_STATUS_READY_CHECK
+    local forming = status == ACTIVITY_FINDER_STATUS_FORMING_GROUP
+    local text = waiting and "Leave Queue" or ready and "Ready Check" or forming and "Forming Group"
+        or "Queue Random Normal Dungeon"
+    if self.commandLabel:GetText() ~= text then self.commandLabel:SetText(text) end
+    self.commandButton:SetEnabled(not ready and not forming and (not waiting or IsUnitSoloOrGroupLeader(PLAYER)))
+    self.waitingForQueue = waiting
+    self.commandWait:SetHidden(not waiting)
+    if waiting then
+        local startMs = GetLFGSearchTimes()
+        local elapsed = startMs and startMs > 0 and math.max(0, GetFrameTimeMilliseconds() - startMs) or 0
+        local clock = ZO_FormatTimeMilliseconds(elapsed, TIME_FORMAT_STYLE_COLONS, TIME_FORMAT_PRECISION_TWELVE_HOUR)
+        local wait = "Wait " .. clock
+        if self.commandWait:GetText() ~= wait then self.commandWait:SetText(wait) end
+    end
+end
+
 function groupLayout:CreateCommands()
     local paddingY, spacing = 10, 6
     local titleHeight, buttonHeight = 15, 21
@@ -4689,11 +4719,27 @@ function groupLayout:CreateCommands()
     local title = Label(content, 200, titleHeight, self.commandInset, paddingY, 12, COLORS.gold, nil, true, true)
     matrix.Caption(title, "Group Commands")
     local button, label = CreateHudButton(content, 208, buttonHeight, self.commandInset, paddingY + titleHeight + spacing,
-        self.QueueRandomNormalDungeon, {stretch = true})
+        function() self:ActivateQueueCommand() end, {stretch = true})
     label:SetText("Queue Random Normal Dungeon")
+    local wait = Label(content, 100, buttonHeight, 0, 0, 11, COLORS.text, nil, true, true)
+    wait:ClearAnchors()
+    wait:SetAnchor(LEFT, button, RIGHT, 10, 0)
+    wait:SetHidden(true)
     self.commands, self.commandContent, self.commandTitle, self.commandButton, self.commandLabel = panel, content, title, button, label
+    self.commandWait = wait
     self.groupBounds = WM:CreateControl(nil, groupWindow, CT_CONTROL)
     self.groupBounds:SetHidden(true)
+end
+
+function groupLayout:LayoutCommands(width, height)
+    local buttonWidth = math.ceil(self.commandLabel:GetTextWidth()) + 20
+    local waitWidth = self.waitingForQueue and (math.ceil(self.commandWait:GetTextWidth()) + 2) or 0
+    local rowWidth = buttonWidth + (self.waitingForQueue and 10 + waitWidth or 0)
+    local scale = math.min(1, height / self.commandsHeight, width / (rowWidth + self.commandInset * 2))
+    self.commandContent:SetScale(scale)
+    self.commandTitle:SetWidth(width / scale - self.commandInset * 2)
+    self.commandButton:SetWidth(buttonWidth)
+    if self.waitingForQueue then self.commandWait:SetWidth(waitWidth) end
 end
 
 function groupLayout:TopOffset()
@@ -4757,12 +4803,7 @@ function groupLayout:PositionDockedFrames()
     groupWindow:SetScale(1)
     self.commands:SetHidden(false)
     self.commands:SetHeight(commandsHeight)
-    local buttonWidth = math.ceil(self.commandLabel:GetTextWidth()) + 20
-    local contentScale = math.min(1, commandsHeight / self.commandsHeight, width / (buttonWidth + self.commandInset * 2))
-    self.commandContent:SetScale(contentScale)
-    local innerWidth = width / contentScale - self.commandInset * 2
-    self.commandTitle:SetWidth(innerWidth)
-    self.commandButton:SetWidth(math.min(innerWidth, buttonWidth))
+    self:LayoutCommands(width, commandsHeight)
 
     local y = commandsHeight
     if self.companionVisible then
@@ -4818,13 +4859,12 @@ function groupLayout:PositionFrames()
     if playerLayout:IsMode() then self:PositionDockedFrames(); return end
     self.groupBounds:SetHidden(true)
     self.commands:SetHeight(self.commandsHeight)
-    self.commandContent:SetScale(1)
     groupHeading:SetScale(1)
     local headingHeight = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
     groupHeading:SetHidden(headingHeight == 0)
     groupHeading:SetAlpha(headingHeight / GROUP_HEADING_HEIGHT)
     local rowCount = self.size + (self.companionVisible and 1 or 0)
-    if rowCount == 0 then
+    if rowCount == 0 and not self.waitingForQueue then
         groupWindow:SetHidden(true)
         return
     end
@@ -4877,12 +4917,9 @@ function groupLayout:PositionFrames()
         totalHeight = math.max(totalHeight, rowY + soloOffsetY - rowGap)
     end
     if controlLayout[groupHeading].y ~= headingY then AnchorControl(groupHeading, TOPLEFT, groupWindow, 0, headingY) end
-    local width = math.max(1, columnX + columnWidth - columnGap)
+    local width = rowCount > 0 and math.max(1, columnX + columnWidth - columnGap) or baseWidth
     if controlLayout[self.commands].width ~= width then SetLayoutWidth(self.commands, width) end
-    local contentWidth = math.max(1, width * widthRatio - self.commandInset * 2)
-    if self.commandTitle:GetWidth() ~= contentWidth then self.commandTitle:SetWidth(contentWidth) end
-    local commandWidth = math.min(contentWidth, math.ceil(self.commandLabel:GetTextWidth()) + 20)
-    if self.commandButton:GetWidth() ~= commandWidth then self.commandButton:SetWidth(commandWidth) end
+    self:LayoutCommands(width * widthRatio, self.commandsHeight)
     groupWindow:SetWidth(width * widthRatio)
     groupWindow:SetHeight(totalHeight)
 end
@@ -5004,8 +5041,9 @@ local function UpdateGroup(now, refreshBuffs)
     end
     groupLayout.size = size
     groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
+    groupLayout:UpdateQueueCommand()
     playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
-    local visible = mode or size > 0 or groupLayout.companionVisible
+    local visible = mode or size > 0 or groupLayout.companionVisible or groupLayout.waitingForQueue
     if not visible then
         groupLayout.noDockRoom = nil
         groupWindow:SetHidden(true)
