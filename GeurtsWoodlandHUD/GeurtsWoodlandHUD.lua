@@ -751,10 +751,11 @@ function matrix.PlayButtonHoverSound()
     local now = GetFrameTimeMilliseconds()
     if matrix.lastButtonHoverSoundMs and now - matrix.lastButtonHoverSoundMs < 140 then return end
     matrix.lastButtonHoverSoundMs = now
-    PlaySound(SOUNDS.GAMEPAD_MENU_RIGHT)
+    PlaySound(SOUNDS.QUICKSLOT_MOUSEOVER or SOUNDS.DEFAULT_CLICK)
 end
 
 function matrix.AddButtonHover(control, canHighlight, soundOnly)
+    local handler = "GeurtsHudButtonHover"
     local isButton = control:GetType() == CT_BUTTON
     local function CanHover()
         local state = isButton and control:GetState()
@@ -762,12 +763,13 @@ function matrix.AddButtonHover(control, canHighlight, soundOnly)
             and (not canHighlight or canHighlight())
     end
 
-    control:SetHandler("OnMouseEnter", function()
-        if CanHover() then matrix.PlayButtonHoverSound() end
-    end, "GeurtsHudButtonHoverSound")
-    if soundOnly then return end
+    if soundOnly then
+        control:SetHandler("OnMouseEnter", function()
+            if CanHover() then matrix.PlayButtonHoverSound() end
+        end, handler)
+        return
+    end
 
-    local handler = "GeurtsHudButtonHover"
     local hoverAlpha = 0.24
     local highlight, animation, lit
 
@@ -803,6 +805,7 @@ function matrix.AddButtonHover(control, canHighlight, soundOnly)
 
     control:SetHandler("OnMouseEnter", function()
         RefreshHighlight()
+        if lit then matrix.PlayButtonHoverSound() end
         if isButton or canHighlight then
             -- A button can become unavailable while the cursor is still on it.
             control:SetHandler("OnUpdate", RefreshHighlight, handler)
