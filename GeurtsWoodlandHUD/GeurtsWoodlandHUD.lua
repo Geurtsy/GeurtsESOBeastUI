@@ -173,6 +173,7 @@ local DEFAULTS = {
     primaryStat = "magicka",
     showSkills = true, bothSkills = true, showQuickslots = true,
     interactionPlacement = "standalone", showCursorHotkey = false,
+    showDeathRecap = true, deathRecapSeconds = GeurtsWoodlandDeathRecap.defaultSeconds,
     showWayshrineQuestPicker = true, interactionOffsetX = 0, interactionOffsetY = 52,
     showLootLog = true, recordLoot = true, lootLogLimit = 100, lootLogEntries = {},
     recordLootItems = true, recordLootQuestItems = true, recordLootCurrency = true,
@@ -5309,6 +5310,7 @@ end
 
 local function ApplySettings()
     playerLayout.trace.Event("apply-settings", "enabled", settings.enabled, "scale", settings.scale, "opacity", settings.opacity)
+    GeurtsWoodlandDeathRecap:Configure(settings)
     ApplyTheme()
     if not playerLayout:QuickslotsVisible() then GeurtsWoodlandQuickslotPicker:Close() end
     GeurtsWoodlandQuickslotPicker:ApplySettings()
@@ -6348,6 +6350,10 @@ local function RegisterSettings()
         } },
         { name = "Interaction & Cursor", controls = {
             interaction, cursorKey,
+            Checkbox("Full-screen death recap", "showDeathRecap", "Replace ESO's death recap with combat stats and recent attacks."),
+            Slider("Death recap duration (seconds)", "deathRecapSeconds",
+                GeurtsWoodlandDeathRecap.minSeconds, GeurtsWoodlandDeathRecap.maxSeconds,
+                "How long the recap stays on screen.", nil, nil, function() return not settings.showDeathRecap end),
             Checkbox("Wayshrine quest picker", "showWayshrineQuestPicker",
                 "Offer quest destinations on the travel screen when the interaction panel and ability bars are enabled."),
             { type = "button", name = "Reset interaction panel position", disabled = ModeLocksLayout,
@@ -6891,6 +6897,7 @@ local function OnLoaded(_, addonName)
     end
     playerLayout.inCombat = IsUnitInCombat(PLAYER)
     CreateUI()
+    GeurtsWoodlandDeathRecap:Initialize()
     groupActions.RegisterDialog()
     ApplySettings()
     RegisterSettings()

@@ -27,7 +27,8 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     private static readonly string[] HudFilesWithMatrix = [.. HudFilesWithFont, MatrixTexture];
     private static readonly string[] AdditionalFiles =
     [
-        "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua", "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua", "GeurtsQuickslots.lua",
+        "GeurtsDeathRecap.lua", "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua",
+        "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua", "GeurtsQuickslots.lua",
         MatrixFont, "IBMPlexMono-OFL.txt", MatrixTexture, "README.txt", DiagnosticsFile,
     ];
     private static readonly string[] MinimapFiles =
