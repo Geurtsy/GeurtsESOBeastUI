@@ -268,6 +268,7 @@ local playerLayout = {
     hotkeys = {
         {id = "SETTINGS", name = "Open ESO Beast settings"},
         {id = "TOGGLE_MODE", name = "Toggle Geurtsy Mode", key = "geurtsyMode"},
+        {id = "FREELOOK_FOV", name = "Minimum FreeLook FOV (hold)"},
         {id = "LOCK_LAYOUT", name = "Toggle HUD layout lock", key = "lockHudLayout"},
         {id = "LOOT_LOG", name = "Toggle Loot Log", key = "showLootLog"},
         {id = "QUEST_TRACKER", name = "Toggle Quest Tracker", key = "showQuestTracker"},
@@ -5439,8 +5440,30 @@ function playerLayout:SyncMode(animate, inCombat)
     end)
 end
 
+function playerLayout:SetFreeLookFov(held)
+    local camera, fieldOfView = SETTING_TYPE_CAMERA, CAMERA_SETTING_THIRD_PERSON_FIELD_OF_VIEW
+    local minimum = 35 -- ESO displays this camera slider value as 70.
+    if not held then
+        local previous = self.freeLookPreviousFov
+        self.freeLookPreviousFov = nil
+        if previous and tonumber(GetSetting(camera, fieldOfView)) == minimum then
+            SetSetting(camera, fieldOfView, previous)
+        end
+        return
+    end
+
+    if self.freeLookPreviousFov or not ticking or not self:IsMode()
+        or not IsGameCameraActive() or IsGameCameraUIModeActive() then return end
+    local previous = GetSetting(camera, fieldOfView)
+    local current = tonumber(previous)
+    if not current or current <= minimum then return end
+    self.freeLookPreviousFov = previous
+    SetSetting(camera, fieldOfView, tostring(minimum))
+end
+
 local function UpdateRunning()
     local shouldTick = settings.enabled and activeCharacter and sceneShowing
+    if not shouldTick or not playerLayout:IsMode() then playerLayout:SetFreeLookFov(false) end
     playerLayout.interaction:ConfigureTravel(settings.enabled and activeCharacter and (settings.showSkills or playerLayout:IsMode())
         and settings.showWayshrineQuestPicker and settings.interactionPlacement ~= "off")
     questTracker:SetHUDState(activeCharacter, shouldTick and (playerLayout:IsMode() or playerLayout:ShowsForCombat(settings.questCombatVisibility)))
@@ -5741,7 +5764,11 @@ local function SetOption(key, value)
     UpdatePlayerAlertPreview()
 end
 
-function GeurtsWoodlandHUD_RunHotkey(id)
+function GeurtsWoodlandHUD_RunHotkey(id, held)
+    if id == "FREELOOK_FOV" then
+        playerLayout:SetFreeLookFov(held)
+        return
+    end
     if not settings or not activeCharacter then return end
     if id == "SETTINGS" then
         playerLayout:OpenSettings()
@@ -6880,6 +6907,12 @@ local function OnLoaded(_, addonName)
         if ticking and playerLayout:AbilitiesVisible() then Refresh() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAMEPAD_PREFERRED_MODE_CHANGED, UpdateRunning)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAME_FOCUS_CHANGED, function(_, hasFocus)
+        if not hasFocus then playerLayout:SetFreeLookFov(false) end
+    end)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAME_CAMERA_UI_MODE_CHANGED, function()
+        if IsGameCameraUIModeActive() then playerLayout:SetFreeLookFov(false) end
+    end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
         playerLayout.inCombat = inCombat
         if playerLayout:IsMode() then
