@@ -22,7 +22,7 @@ local function ReadLabel(label)
     end
 end
 
-local function AddOption(prompt, button, canClick)
+local function AddOption(prompt, button, canClick, slot)
     if not IsVisible(button) or not button.nameText or button.nameText == "" then return end
     local prefix = ReadLabel(button:GetNamedChild("ReviveText"))
     prompt.options[#prompt.options + 1] = {
@@ -32,28 +32,38 @@ local function AddOption(prompt, button, canClick)
         key = ReadLabel(button.keyLabel) or "",
         enabled = button:IsEnabled(),
         canClick = canClick,
+        slot = slot,
     }
     if canClick then prompt.originals[button] = true end
 end
 
-function panel:ReadHudPrompt()
-    if ZO_Dialogs_IsShowingDialog() then return end
-    local deathType = DEATH and DEATH.currentType and DEATH.types[DEATH.currentType]
-    if deathType and IsVisible(deathType.control) then
-        local prompt = {source = deathType.control, options = {}, originals = {}, title = "Respawn"}
-        for index = 1, 3 do AddOption(prompt, deathType.buttons[index], true) end
-        -- A waiting state may have only a timer or message. Leave that presentation with ESO.
-        if #prompt.options == 0 then return end
+function panel:ReadDeathPrompt(includeRecap)
+    local kind = DEATH and DEATH.currentType
+    local deathType = kind and DEATH.types[kind]
+    if not deathType or not IsVisible(deathType.control) then return end
+    local prompt = {source = deathType.control, kind = kind, options = {}, originals = {}, title = "Respawn"}
+    for index = 1, 3 do AddOption(prompt, deathType.buttons[index], true, index) end
+    if includeRecap and #prompt.options > 0 then
         AddOption(prompt, deathType.deathRecapToggleButton, true)
-        local message = deathType.control:GetNamedChild("Message")
-        local messageText = message and message.GetText and ReadLabel(message)
-        if messageText then
-            prompt.title = messageText
-            prompt.originals[message] = false
-        end
-        prompt.detail = ReadLabel(deathType.cyclicRespawnLabel)
-        if prompt.detail then prompt.originals[deathType.cyclicRespawnLabel] = false end
-        return prompt
+    end
+    local message = deathType.control:GetNamedChild("Message")
+    local messageText = message and message.GetText and ReadLabel(message)
+    if messageText then
+        prompt.title = messageText
+        prompt.originals[message] = false
+    end
+    prompt.detail = ReadLabel(deathType.cyclicRespawnLabel)
+    if prompt.detail then prompt.originals[deathType.cyclicRespawnLabel] = false end
+    return prompt
+end
+
+function panel:ReadHudPrompt()
+    if ZO_Dialogs_IsShowingDialog() or GeurtsWoodlandDeathRecap:OwnsRespawnPrompt() then return end
+    local death = self:ReadDeathPrompt(true)
+    if death then
+        -- Native waiting states can contain a message without any actions.
+        if #death.options > 0 then return death end
+        return
     end
 
     if not IsGameCameraActive() or IsGameCameraUIModeActive() or not RETICLE or not IsVisible(RETICLE.interact) then return end

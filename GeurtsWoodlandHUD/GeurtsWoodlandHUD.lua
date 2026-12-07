@@ -6160,7 +6160,7 @@ local function RegisterSettings()
         type = "dropdown", name = "Interaction panel", default = DEFAULTS.interactionPlacement,
         choices = {"Off", "Replace ability bars", "Replace attributes bar", "Near the crosshair"},
         choicesValues = {"off", "abilities", "attributes", "standalone"},
-        tooltip = "Choose where interaction and respawn prompts appear on the player HUD.",
+        tooltip = "Choose where interaction prompts appear on the player HUD. The full-screen death recap handles respawn prompts when enabled.",
         getFunc = function() return settings.interactionPlacement end,
         setFunc = function(value) SetOption("interactionPlacement", value) end,
     }
@@ -6353,10 +6353,11 @@ local function RegisterSettings()
         } },
         { name = "Interaction & Cursor", controls = {
             interaction, cursorKey,
-            Checkbox("Full-screen death recap", "showDeathRecap", "Replace ESO's death recap with combat stats and recent attacks."),
+            Checkbox("Full-screen death recap", "showDeathRecap", "Show combat stats, respawn actions, and incoming revive offers on the death screen."),
             Slider("Death recap duration (seconds)", "deathRecapSeconds",
                 GeurtsWoodlandDeathRecap.minSeconds, GeurtsWoodlandDeathRecap.maxSeconds,
-                "How long the recap stays on screen.", nil, nil, function() return not settings.showDeathRecap end),
+                "How long combat stats stay visible. Respawn options stay available while you are dead.", nil, nil,
+                function() return not settings.showDeathRecap end),
             Checkbox("Wayshrine quest picker", "showWayshrineQuestPicker",
                 "Offer quest destinations on the travel screen when the interaction panel and ability bars are enabled."),
             { type = "button", name = "Reset interaction panel position", disabled = ModeLocksLayout,
