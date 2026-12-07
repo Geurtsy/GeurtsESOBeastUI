@@ -1,8 +1,6 @@
-local hud = GeurtsWoodlandHUD
-local trace = GeurtsESOBeastLog.For("HUD", "QuestTravel")
+local hud = GeurtsESOBeast.hud
+local trace = GeurtsESOBeast.log.For("HUD", "QuestTravel")
 hud.questTravel = {}
--- Older separately installed Minimap releases still read this export.
-GeurtsWoodlandQuestTravel = hud.questTravel
 local travel = hud.questTravel
 
 local LOOKUP_TIMEOUT_MS, LOOKUP_INTERVAL_MS = 3000, 100
@@ -28,7 +26,7 @@ end
 
 local function ReadObjectivePoint(questIndex)
     local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
-    local steps = breadcrumbs and breadcrumbs:GetSteps(questIndex)
+    local steps = breadcrumbs:GetSteps(questIndex)
     local bestStep, bestCondition, x, y
     for stepIndex, conditions in pairs(steps or {}) do
         for conditionIndex, point in pairs(conditions) do
@@ -232,7 +230,7 @@ local function ResolveDestination(request)
     request.sawMap = mapShowing
     local expired = GetFrameTimeMilliseconds() >= request.deadline
     local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
-    if not expired and (not mapShowing or (breadcrumbs and breadcrumbs:DoesQuestHavePendingTasks(request.index))) then
+    if not expired and (not mapShowing or breadcrumbs:DoesQuestHavePendingTasks(request.index)) then
         ScheduleLookup(request, ResolveDestination, LOOKUP_INTERVAL_MS)
         return
     end

@@ -1,5 +1,6 @@
-GeurtsESOBeastMinimap = {}
-local minimap = GeurtsESOBeastMinimap
+local beast = GeurtsESOBeast
+local minimap = {}
+beast.minimap = minimap
 minimap.walkingRoutes = {}
 local routes = minimap.walkingRoutes
 routes.color = {0.25, 1, 0.42, 1}

@@ -1,6 +1,6 @@
-local minimap = GeurtsESOBeastMinimap
+local minimap = GeurtsESOBeast.minimap
 local addonName = "GeurtsESOBeastMinimap"
-local trace = GeurtsESOBeastLog.For("Minimap", "Map")
+local trace = GeurtsESOBeast.log.For("Minimap", "Map")
 local questOffers = minimap.questOffers
 local walkingRoutes = minimap.walkingRoutes
 local worldGuide = minimap.worldGuide
@@ -677,7 +677,6 @@ local function FinishLayoutDrag(save)
     if save then UpdateLayoutDrag() end
     layoutDrag = nil
     EVENT_MANAGER:UnregisterForUpdate(layoutDragUpdate)
-    EVENT_MANAGER:UnregisterForEvent(layoutDragUpdate, EVENT_GLOBAL_MOUSE_UP)
     wm:SetMouseCursor(MOUSE_CURSOR_DO_NOT_CARE)
     if not drag.changed then return end
     if save then
@@ -707,9 +706,6 @@ local function StartLayoutDrag(horizontal, vertical, move)
         scaleX = scaleX, scaleY = scaleY, mouseX = mouseX, mouseY = mouseY, size = size,
     }
     EVENT_MANAGER:RegisterForUpdate(layoutDragUpdate, 16, UpdateLayoutDrag)
-    EVENT_MANAGER:RegisterForEvent(layoutDragUpdate, EVENT_GLOBAL_MOUSE_UP, function(_, button)
-        if button == MOUSE_BUTTON_INDEX_LEFT then FinishLayoutDrag(true) end
-    end)
 end
 
 function pan.Finish(save)
@@ -719,7 +715,6 @@ function pan.Finish(save)
     if drag.changed then pan.releasedDrag = drag.control end
     pan.drag = nil
     EVENT_MANAGER:UnregisterForUpdate(pan.updateName)
-    EVENT_MANAGER:UnregisterForEvent(pan.updateName, EVENT_GLOBAL_MOUSE_UP)
 end
 
 function pan.WasDragged(control)
@@ -770,9 +765,6 @@ function pan.Start(control, button)
         minX = math.min(0.5, size / (2 * mapWidth)), minY = math.min(0.5, size / (2 * mapHeight)),
     }
     EVENT_MANAGER:RegisterForUpdate(pan.updateName, 16, pan.Update)
-    EVENT_MANAGER:RegisterForEvent(pan.updateName, EVENT_GLOBAL_MOUSE_UP, function(_, released)
-        if released == MOUSE_BUTTON_INDEX_LEFT then pan.Finish(true) end
-    end)
 end
 
 local function CreateLayoutGrips()
@@ -957,7 +949,7 @@ local function CreateUI()
     end)
     mapButton:SetHandler("OnClicked", OpenWorldMap)
     mode.closeOptions = CreateOptions(mapButton)
-    local travel = GeurtsWoodlandQuestTravel
+    local travel = GeurtsESOBeast.hud and GeurtsESOBeast.hud.questTravel or GeurtsWoodlandQuestTravel
     if travel and travel.OpenWaypoint then
         mode.waypointButton = HudButton(mode.visual, 134, 21, "Travel to Waypoint", function()
             return "Travel to Waypoint", "Travel to the closest unlocked wayshrine to your map waypoint."
@@ -1109,7 +1101,7 @@ end
 
 local function ReadQuestLocations(questIndex, previous, ping)
     local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
-    local steps = breadcrumbs and breadcrumbs:GetSteps(questIndex)
+    local steps = breadcrumbs:GetSteps(questIndex)
     local selectedStep = ping and ping.questIndex == questIndex and ping.stepIndex
     local selectedCondition = selectedStep and ping.conditionIndex
     local zoneName, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
@@ -1729,7 +1721,7 @@ local function IsWorldReady()
 end
 
 local function UpdateMinimap(worldReady)
-    local questTravel = GeurtsWoodlandQuestTravel
+    local questTravel = GeurtsESOBeast.hud and GeurtsESOBeast.hud.questTravel or GeurtsWoodlandQuestTravel
     if questTravel and questTravel.IsLookingUpShrineQuest and questTravel.IsLookingUpShrineQuest() then return end
     if ZO_WorldMap_IsWorldMapShowing() then
         ReadWaypoint()
@@ -1931,9 +1923,6 @@ function minimap.ToggleVisibility()
     ResumeRendering()
 end
 
--- Earlier HUD versions use this entry point for the minimap hotkey.
-GeurtsESOBeastMinimap_ToggleVisibility = minimap.ToggleVisibility
-
 local function CreateSettingsOptions()
     local function Layout()
         FinishLayoutDrag(false)
@@ -2127,7 +2116,7 @@ local function RegisterSettings()
         registerForRefresh = true,
     })
     menu:RegisterOptionControls(panelName, CreateSettingsOptions())
-    GeurtsESOBeastMinimapSettings = {GetControls = CreateSettingsOptions}
+    minimap.settings = {GetControls = CreateSettingsOptions}
     SLASH_COMMANDS["/beastmapsettings"] = function() menu:OpenToPanel(panel) end
 end
 
@@ -2173,7 +2162,8 @@ end
 local function OnLoad(_, name)
     if name ~= addonName then return end
     EVENT_MANAGER:UnregisterForEvent(addonName, EVENT_ADD_ON_LOADED)
-    GeurtsESOBeastLog.Attach("Minimap", "GeurtsESOBeastMinimapVerboseLog")
+    GeurtsESOBeast.log.Attach("Minimap", GeurtsESOBeastMinimapVerboseLog)
+    SLASH_COMMANDS["/esobeastlog"] = GeurtsESOBeast.log.ShowRecent
     trace.Event("initialize", GetAPIVersion())
     settings = ZO_SavedVars:NewAccountWide("GeurtsESOBeastMinimapSavedVariables", 1, nil, {
         zoomStep = defaultZoomStep,
@@ -2182,7 +2172,7 @@ local function OnLoad(_, name)
         padding = defaultPadding,
         position = defaultPosition,
         pinFilters = {},
-    })
+    }, "Default") -- Keep appearance and layout shared across megaservers.
     for key, default in pairs(defaults) do
         if type(settings[key]) ~= type(default) then settings[key] = default end
     end
@@ -2217,12 +2207,23 @@ local function OnLoad(_, name)
     settings.zoomStep = SliderStep(tonumber(settings.zoomStep) or defaultZoomStep, 0)
     SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultPinSizeStep)
     minimap.questMarkers.Initialize()
-    walkingRoutes.Initialize(settings)
+    local routeSettings = ZO_SavedVars:NewAccountWide(
+        "GeurtsESOBeastMinimapSavedVariables", 1, "Routes", {}, GetWorldName())
+    -- Copy legacy routes once per world so each server can learn independently.
+    if routeSettings.walkableRoutes == nil and type(settings.walkableRoutes) == "table" then
+        routeSettings.walkableRoutes = ZO_DeepTableCopy(settings.walkableRoutes)
+    end
+    walkingRoutes.Initialize(routeSettings)
     questOffers.InitializeWorldMap(settings.pinFilters.questAvailable)
     CreateUI()
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_GLOBAL_MOUSE_UP, function(_, button)
+        if button ~= MOUSE_BUTTON_INDEX_LEFT then return end
+        FinishLayoutDrag(true)
+        pan.Finish(true)
+    end)
     RegisterSettings()
     playerActive, inCombat = IsPlayerActivated(), IsUnitInCombat("player")
-    local hudLayout = GeurtsWoodlandPanelLayout
+    local hudLayout = GeurtsESOBeast.hud and GeurtsESOBeast.hud.panelLayout or GeurtsWoodlandPanelLayout
     if hudLayout then mode.Apply(hudLayout.geurtsyMode, hudLayout.geurtsyProgress, hudLayout.geurtsyScale) end
     CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastModeChanged", mode.Apply)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_COMBAT_STATE, function(_, active)
@@ -2262,9 +2263,7 @@ local function OnLoad(_, name)
         local completionChanged, siblingChanged = select(13, ...)
         if completionChanged or siblingChanged then InvalidateQuestObjectives(questIndex) end
     end)
-    if WORLD_MAP_QUEST_BREADCRUMBS then
-        WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)
-    end
+    WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
         questOffers.Invalidate()

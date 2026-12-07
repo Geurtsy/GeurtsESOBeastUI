@@ -1,9 +1,7 @@
-local minimap = GeurtsESOBeastMinimap
+local minimap = GeurtsESOBeast.minimap
 minimap.questMarkers = {}
--- Earlier HUD versions use this flag to select the correct native quest-pin styling.
-GeurtsESOBeastQuestMarkers = minimap.questMarkers
 local markers = minimap.questMarkers
-local trace = GeurtsESOBeastLog.For("Minimap", "QuestMarkers")
+local trace = GeurtsESOBeast.log.For("Minimap", "QuestMarkers")
 local assetRoot = "/GeurtsESOBeastMinimap/"
 local compassMarkerSize = 32
 local questFamilies = {
@@ -203,10 +201,8 @@ local function ApplyCompassStyles()
         SetCompassPinStyle(compass, pinType, pinStyles[pinType].icon, zoneSuggestion and DL_TEXT or DL_OVERLAY,
             zoneSuggestion and 8 or 4)
     end
-    if MAP_PIN_TYPE_PLAYER_WAYPOINT then
-        SetCompassPinStyle(compass, MAP_PIN_TYPE_PLAYER_WAYPOINT,
-            "/esoui/art/compass/Target_Blue_Square.dds", DL_OVERLAY, 129)
-    end
+    SetCompassPinStyle(compass, MAP_PIN_TYPE_PLAYER_WAYPOINT,
+        "/esoui/art/compass/Target_Blue_Square.dds", DL_OVERLAY, 129)
     compassStyled = true
 end
 
@@ -294,7 +290,7 @@ local function InitializeWorldMapQuestOverlays()
         local destination
         local pin = questIndex and target and ZO_MapPin.GetMapPinForControl(target)
         local breadcrumbs = WORLD_MAP_QUEST_BREADCRUMBS
-        if pin and breadcrumbs then
+        if pin then
             local _, stepIndex, conditionIndex = pin:GetQuestData()
             local position = breadcrumbs:GetQuestConditionPosition(questIndex, stepIndex, conditionIndex)
             if position and (position.isBreadcrumb or position.symbolicState == QUEST_PIN_STATE_IS_SYMBOLIC_POSITION) then

@@ -1,6 +1,7 @@
-GeurtsWoodlandHUD = {}
-local hud = GeurtsWoodlandHUD
-hud.settingsMenu = GeurtsSettingsMenu
+local beast = GeurtsESOBeast
+local hud = {}
+beast.hud = hud
+hud.settingsMenu = beast.settingsMenu
 
 function hud.RegisterInventoryEvent(namespace, bag, callback, newItemsOnly)
     local registration = namespace .. "Inventory" .. bag

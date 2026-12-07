@@ -1,5 +1,5 @@
-local minimap = GeurtsESOBeastMinimap
-local trace = GeurtsESOBeastLog.For("Minimap", "QuestOffers")
+local minimap = GeurtsESOBeast.minimap
+local trace = GeurtsESOBeast.log.For("Minimap", "QuestOffers")
 minimap.questOffers = {}
 local questOffers = minimap.questOffers
 local worldMapPinName = "MAP_PIN_TYPE_GEURTS_ESOBEAST_QUEST_STARTER"
@@ -71,9 +71,9 @@ function questOffers.Read(mapId, localCoordinatesOnly)
         trace.Sample("read-offers", mapId)
         -- LibQuestData indexes starters by the first tile's path relative to /maps/.
         local texture = tile:lower():gsub("^.*/maps/", ""):gsub("%.dds$", "")
-        local success, rows = pcall(library.get_quest_list, library, texture)
-        trace.Sample("read-offers-result", "success", success and type(rows) == "table")
-        if not success or type(rows) ~= "table" then return {} end
+        -- The map-specific accessor also projects subzone entries onto their parent map.
+        local rows = library:get_quest_list(texture)
+        if type(rows) ~= "table" then return {} end
         cachedTile, cachedRows, cachedRepeatTypes = tile, rows, {}
     end
 

@@ -1,8 +1,10 @@
 -- Each package carries this file so the add-ons can run independently.
-if GeurtsESOBeastLog then return end
+GeurtsESOBeast = GeurtsESOBeast or {}
+local beast = GeurtsESOBeast
+if beast.log then return end
 
 local log = {}
-GeurtsESOBeastLog = log
+beast.log = log
 
 local capacity = 500
 local displayLimit = 12
@@ -57,12 +59,10 @@ function log.For(addon, feature)
 end
 
 local diagnosticsStarted = false
-local ShowRecent
 
-local function StartDiagnostics(addon, savedVariable)
+local function StartDiagnostics(addon)
     local trace = log.For(addon, "Diagnostics")
     local namespace = "GeurtsESOBeastDiagnostics"
-    local packageName = savedVariable:gsub("VerboseLog$", "")
     local lastSample = GetFrameTimeMilliseconds()
     local lastActive, lastLoading, lastZone
 
@@ -134,15 +134,12 @@ local function StartDiagnostics(addon, savedVariable)
             Capture("heartbeat")
         end
     end)
-    Capture("diagnostics-start", "package", packageName, "client", GetESOVersionString(), "api", GetAPIVersion())
+    Capture("diagnostics-start", "package", addon, "client", GetESOVersionString(), "api", GetAPIVersion())
 end
 
-function log.Attach(addon, savedVariable)
-    local history = _G[savedVariable]
-    if type(history) ~= "table" or history.capacity ~= capacity or type(history.entries) ~= "table"
-        or not IsRingIndex(history.next) then
-        history = {capacity = capacity, next = 1, entries = {}}
-        _G[savedVariable] = history
+function log.Attach(addon, history)
+    if history.capacity ~= capacity or type(history.entries) ~= "table" or not IsRingIndex(history.next) then
+        history.capacity, history.next, history.entries = capacity, 1, {}
     end
     for index in pairs(history.entries) do
         if not IsRingIndex(index) then history.entries[index] = nil end
@@ -156,8 +153,7 @@ function log.Attach(addon, savedVariable)
     end
     if not diagnosticsStarted then
         diagnosticsStarted = true
-        SLASH_COMMANDS["/esobeastlog"] = ShowRecent
-        StartDiagnostics(addon, savedVariable)
+        StartDiagnostics(addon)
     end
 end
 
@@ -184,7 +180,7 @@ local function IsNewer(left, right)
     return left.addon < right.addon
 end
 
-ShowRecent = function(argument)
+function log.ShowRecent(argument)
     local limit = math.max(1, math.min(50, math.floor(tonumber(argument) or displayLimit)))
     local cursors, recent = {}, {}
     for addon, history in pairs(histories) do

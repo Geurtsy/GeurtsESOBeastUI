@@ -1,4 +1,4 @@
-local hud = GeurtsWoodlandHUD
+local hud = GeurtsESOBeast.hud
 hud.lootLog = {}
 local log = hud.lootLog
 

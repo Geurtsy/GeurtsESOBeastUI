@@ -1,4 +1,4 @@
-local hud = GeurtsWoodlandHUD
+local hud = GeurtsESOBeast.hud
 local ADDON = "GeurtsWoodlandHUD"
 local DISPLAY_NAME = "Geurts ESO Beast UI"
 local HUD_CLICK_SOUND = SOUNDS.GAMEPAD_MENU_FORWARD or SOUNDS.DEFAULT_CLICK or "Click"
@@ -331,7 +331,7 @@ local themedControls, themedBackdrops = {}, {}
 local nativePanels = { controls = {}, unitFrames = {} }
 local controlLayout = {}
 local playerLayout = {
-    trace = GeurtsESOBeastLog.For("HUD", "HUD"),
+    trace = GeurtsESOBeast.log.For("HUD", "HUD"),
     editor = hud.modeLayout,
     widthRatio = 1, controls = {},
     attributeHeightScale = 0.75,
@@ -5917,22 +5917,20 @@ function nativePanels:Update()
             end
         end
 
-        if ZO_UnitFrames_GetUnitFrame then
-            if settings.hideDefaultTargetFrame and indicatorLayout.target.hasLiveTarget then
-                add(unitFrames, ZO_UnitFrames_GetUnitFrame(indicatorLayout.target.unitTag))
+        if settings.hideDefaultTargetFrame and indicatorLayout.target.hasLiveTarget then
+            add(unitFrames, ZO_UnitFrames_GetUnitFrame(indicatorLayout.target.unitTag))
+        end
+        if (mode or settings.hideDefaultGroup) and settings.showGroup and not groupLayout.noDockRoom then
+            for index = 1, GetGroupSize() do
+                local tag = GetGroupUnitTagByIndex(index)
+                if tag then add(unitFrames, ZO_UnitFrames_GetUnitFrame(tag)) end
             end
-            if (mode or settings.hideDefaultGroup) and settings.showGroup and not groupLayout.noDockRoom then
-                for index = 1, GetGroupSize() do
-                    local tag = GetGroupUnitTagByIndex(index)
-                    if tag then add(unitFrames, ZO_UnitFrames_GetUnitFrame(tag)) end
-                end
-            end
-            if settings.hideDefaultCompanion and groupLayout.companionVisible and not groupLayout.noDockRoom then
-                add(unitFrames, ZO_UnitFrames_GetUnitFrame("companion"))
-                local ownTag = GetLocalPlayerGroupUnitTag()
-                local companionTag = ownTag and ownTag ~= "" and GetCompanionUnitTagByGroupUnitTag(ownTag)
-                if companionTag then add(unitFrames, ZO_UnitFrames_GetUnitFrame(companionTag)) end
-            end
+        end
+        if settings.hideDefaultCompanion and groupLayout.companionVisible and not groupLayout.noDockRoom then
+            add(unitFrames, ZO_UnitFrames_GetUnitFrame("companion"))
+            local ownTag = GetLocalPlayerGroupUnitTag()
+            local companionTag = ownTag and ownTag ~= "" and GetCompanionUnitTagByGroupUnitTag(ownTag)
+            if companionTag then add(unitFrames, ZO_UnitFrames_GetUnitFrame(companionTag)) end
         end
     end
 
@@ -6751,7 +6749,9 @@ function hud.RunHotkey(id, held)
         return
     end
     if id == "MINIMAP" then
-        if GeurtsESOBeastMinimap_ToggleVisibility then GeurtsESOBeastMinimap_ToggleVisibility() end
+        local toggle = GeurtsESOBeast.minimap and GeurtsESOBeast.minimap.ToggleVisibility
+            or GeurtsESOBeastMinimap_ToggleVisibility
+        if toggle then toggle() end
         return
     end
     for _, shortcut in ipairs(playerLayout.hotkeys) do
@@ -6831,7 +6831,10 @@ function playerLayout:ReadCompanionAddons()
                 if id == "GeurtsXPChat" then
                     addon.openStandalone = function() hud.settingsMenu.Open(id) end
                 end
-                provider = type(provider) == "table" and provider or _G[id .. "Settings"]
+                local companion = id == "GeurtsESOBeastMinimap" and GeurtsESOBeast.minimap
+                    or id == "GeurtsBuildSnapshot" and GeurtsESOBeast.snapshot
+                provider = companion and companion.settings
+                    or type(provider) == "table" and provider or _G[id .. "Settings"]
                 if type(provider) == "table" and enabled ~= false then
                     addon.provider = provider
                     if type(provider.name) == "string" then addon.name = provider.name end
@@ -7450,7 +7453,8 @@ local function RegisterSettings()
                     target:SetHandler("OnEffectivelyHidden", ZO_Tooltips_HideTextTooltip, "GeurtsSettingsTooltip")
                 end
                 local function RefreshBinding()
-                    local available = shortcut.id ~= "MINIMAP" or GeurtsESOBeastMinimap_ToggleVisibility ~= nil
+                    local available = shortcut.id ~= "MINIMAP" or GeurtsESOBeast.minimap ~= nil
+                        or GeurtsESOBeastMinimap_ToggleVisibility ~= nil
                     button:SetEnabled(available)
                     local binding = ZO_Keybindings_GetHighestPriorityBindingStringFromAction(actionName)
                     local text = binding and binding ~= "" and binding or "Unbound"
@@ -8386,7 +8390,8 @@ end
 local function OnLoaded(_, addonName)
     if addonName ~= ADDON then return end
     EVENT_MANAGER:UnregisterForEvent(ADDON, EVENT_ADD_ON_LOADED)
-    GeurtsESOBeastLog.Attach("HUD", "GeurtsWoodlandHUDVerboseLog")
+    GeurtsESOBeast.log.Attach("HUD", GeurtsWoodlandHUDVerboseLog)
+    SLASH_COMMANDS["/esobeastlog"] = GeurtsESOBeast.log.ShowRecent
     playerLayout.trace.Event("initialize", GetAPIVersion())
     local defaults = playerLayout.CopyDefault(DEFAULTS)
     defaults.interactionPlacement = nil -- Let existing profiles migrate their legacy toggle first.
@@ -8401,7 +8406,7 @@ local function OnLoaded(_, addonName)
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
     -- Layout and display preferences are shared deliberately across megaservers.
     -- Loot history is account-wide by design and uses character IDs for character filtering.
-    settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults, "Default")
     -- The editor owns the whole table so existing layouts keep their own sizes and profiles.
     settings.geurtsyLayout = settings.geurtsyLayout or playerLayout.CopyDefault(DEFAULTS.geurtsyLayout)
     if settings.groupMemberSort == "leader" then settings.groupMemberSort = "eso" end

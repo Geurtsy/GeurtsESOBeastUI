@@ -78,7 +78,7 @@ internal sealed record CrashSummary(
         try
         {
             const string prefix = "## Version:";
-            var manifest = Path.Combine(addOns, name, name + ".addon");
+            var manifest = AddonInstaller.GetManifestPath(Path.Combine(addOns, name), name);
             var value = File.ReadLines(manifest).FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal));
             return value?[prefix.Length..].Trim();
         }

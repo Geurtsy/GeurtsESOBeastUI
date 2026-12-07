@@ -2,8 +2,8 @@
 ## Description: Detailed video-setting tooltips with performance impact and explanations of available values.
 ## Author: Geurtsy
 ## APIVersion: 101051
-## Version: 1.0.1
-## AddOnVersion: 101
+## Version: 1.0.2
+## AddOnVersion: 102
 
 VideoSettings.lua
 GeurtsESOBeastPerformance.lua

@@ -1,6 +1,5 @@
 local ADDON_NAME = "GeurtsESOBeastPerformance"
-local descriptions = GeurtsESOBeastPerformanceDescriptions
-GeurtsESOBeastPerformanceDescriptions = nil
+local descriptions = GeurtsESOBeast.performance.descriptions
 
 local function FormatValues(data, values, isGamepad)
     if type(values) == "string" then

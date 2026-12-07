@@ -49,8 +49,19 @@ try {
 
     $archive = [IO.Compression.ZipFile]::Open($uploadPath, [IO.Compression.ZipArchiveMode]::Update)
     try {
-        $manifest = $archive.GetEntry("$AddonFolder/$AddonFolder.addon")
-        if (-not $manifest) { throw "$($asset.name) does not contain the expected add-on manifest." }
+        $manifest = $archive.GetEntry("$AddonFolder/$AddonFolder.txt")
+        if (-not $manifest) {
+            # Reuse the uploader for a historical release without carrying its console manifest suffix to ESOUI.
+            $legacy = $archive.GetEntry("$AddonFolder/$AddonFolder.addon")
+            if (-not $legacy) { throw "$($asset.name) does not contain the expected add-on manifest." }
+            $manifest = $archive.CreateEntry("$AddonFolder/$AddonFolder.txt")
+            $legacyStream = $legacy.Open()
+            try {
+                $manifestStream = $manifest.Open()
+                try { $legacyStream.CopyTo($manifestStream) } finally { $manifestStream.Dispose() }
+            } finally { $legacyStream.Dispose() }
+            $legacy.Delete()
+        }
         $reader = [IO.StreamReader]::new($manifest.Open())
         try { $manifestText = $reader.ReadToEnd() } finally { $reader.Dispose() }
 

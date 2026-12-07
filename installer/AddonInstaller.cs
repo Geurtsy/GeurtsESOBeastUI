@@ -8,7 +8,6 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     internal const string Minimap = "GeurtsESOBeastMinimap";
     internal const string BuildSnapshot = "GeurtsBuildSnapshot";
     internal const string SettingsLibrary = "LibAddonMenu-2.0";
-    private const string Manifest = Folder + ".addon";
     private const string DiagnosticsFile = "GeurtsESOBeastLog.lua";
     private const string MatrixFont = "IBMPlexMono-Medium.slug";
     private const string MatrixTexture = "MatrixPanel.dds";
@@ -20,7 +19,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     private static readonly Version MatrixTextureVersion = new(1, 0, 67);
     private static readonly string[] HudFiles =
     [
-        Manifest, "GeurtsWoodlandHUD.lua", "GeurtsSettingsMenu.lua", "Bindings.xml",
+        "GeurtsWoodlandHUD.lua", "GeurtsSettingsMenu.lua", "Bindings.xml",
         "AttributeBars.dds", "ButtonBevel.dds",
     ];
     private static readonly string[] HudFilesWithFont = [.. HudFiles, MatrixFont];
@@ -35,7 +34,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     ];
     private static readonly string[] MinimapFiles =
     [
-        Minimap + ".addon", Minimap + ".lua", "MinimapFrame.lua", "QuestMarkers.lua", "QuestOffers.lua",
+        Minimap + ".lua", "MinimapFrame.lua", "QuestMarkers.lua", "QuestOffers.lua",
         "QuestWorldGuide.lua", "IBMPlexMono-Medium.slug", "IBMPlexMono-OFL.txt", "MapCornerCutouts.dds",
         "MatrixPanel.dds", "POIFrame.dds", "PlayerChevron.dds", "QuestAvailable.dds", "QuestAvailableBlue.dds",
         "QuestDiamond.dds", "QuestDoorGreen.dds", "QuestDoorRed.dds", "QuestDoorYellow.dds", "QuestReticleGreen.dds",
@@ -44,7 +43,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     ];
     private static readonly string[] SnapshotFiles =
     [
-        BuildSnapshot + ".addon", BuildSnapshot + ".lua", "GeurtsSettingsMenu.lua",
+        BuildSnapshot + ".lua", "GeurtsSettingsMenu.lua",
     ];
     private static readonly string[] CompanionAdditionalFiles = [DiagnosticsFile, "README.txt"];
     private static readonly string[] MinimapAdditionalFiles = [.. CompanionAdditionalFiles, "WalkableRoutes.lua"];
@@ -58,7 +57,18 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     ];
 
     internal static Version? GetInstalledVersion(string addOnsPath) =>
-        ReadVersion(Path.Combine(addOnsPath, Folder, Manifest));
+        ReadVersion(GetManifestPath(Path.Combine(addOnsPath, Folder), Folder));
+
+    internal static string GetManifestPath(string directory, string folder)
+    {
+        var desktopManifest = Path.Combine(directory, folder + ".txt");
+        var legacyManifest = Path.Combine(directory, folder + ".addon");
+        var desktopVersion = ReadVersion(desktopManifest);
+        var legacyVersion = ReadVersion(legacyManifest);
+        return legacyVersion is not null && (desktopVersion is null || legacyVersion > desktopVersion)
+            ? legacyManifest
+            : desktopManifest;
+    }
 
     internal static bool NeedsSettingsLibrary(string addOnsPath) =>
         ReadLibraryVersion(Path.Combine(addOnsPath, SettingsLibrary)) < LibraryVersion;
@@ -69,7 +79,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     private static bool NeedsAddonUpdate(string addOnsPath, AddonPackage package)
     {
         var directory = Path.Combine(addOnsPath, package.Folder);
-        var manifest = Path.Combine(directory, package.Folder + ".addon");
+        var manifest = GetManifestPath(directory, package.Folder);
         var installed = ReadVersion(manifest);
         if (installed is null || installed < package.Version) return true;
         return installed == package.Version &&
@@ -206,8 +216,10 @@ internal sealed class AddonInstaller(GitHubReleases releases)
             Minimap => MinimapAdditionalFiles,
             _ => CompanionAdditionalFiles,
         };
-        ExtractFiles(data, stage, folder, GetRequiredFiles(folder, version), optional);
-        var manifest = Path.Combine(stage, folder + ".addon");
+        ExtractFiles(data, stage, folder, GetRequiredFiles(folder, version), [.. optional, folder + ".txt", folder + ".addon"]);
+        if (File.Exists(Path.Combine(stage, folder + ".txt")) && File.Exists(Path.Combine(stage, folder + ".addon")))
+            throw new InvalidDataException($"The {folder} package contains two manifests.");
+        var manifest = GetManifestPath(stage, folder);
         if (ReadVersion(manifest) != version)
             throw new InvalidDataException($"The {folder} manifest does not match v{version}.");
         if (!HasManifestFiles(stage, manifest))
@@ -279,7 +291,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     private static bool IsCompleteBackup(string directory, string folder)
     {
         if (folder == SettingsLibrary) return ReadLibraryVersion(directory) > 0;
-        var manifest = Path.Combine(directory, folder + ".addon");
+        var manifest = GetManifestPath(directory, folder);
         var version = ReadVersion(manifest);
         return version is not null
             && HasFileContent(Path.Combine(directory, folder + ".lua"))

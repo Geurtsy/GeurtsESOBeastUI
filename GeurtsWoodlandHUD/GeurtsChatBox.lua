@@ -1,4 +1,4 @@
-local hud = GeurtsWoodlandHUD
+local hud = GeurtsESOBeast.hud
 hud.chatBox = {}
 
 local chat = hud.chatBox
@@ -1338,18 +1338,17 @@ function chat:MountComposer()
     end
     self.mounted = state
 
-    -- Move the native input group to keep ESO’s send handler. If ESO rejects the reparent or anchors, roll back.
-    local ok = pcall(function()
-        control:SetParent(self.composer)
-        if control:GetParent() ~= self.composer then return end
-        control:ClearAnchors()
-        control:SetAnchor(TOPLEFT, self.composer, TOPLEFT, COMPOSER_INSET, COMPOSER_INSET)
-        control:SetAnchor(TOPRIGHT, self.composer, TOPRIGHT, -COMPOSER_INSET, COMPOSER_INSET)
-        control:SetHidden(false)
-    end)
-    if ok and control:GetParent() == self.composer then return true end
-    self:RestoreComposer()
-    return false
+    -- Move the native input group to keep ESO's own send handler.
+    control:SetParent(self.composer)
+    if control:GetParent() ~= self.composer then
+        self:RestoreComposer()
+        return false
+    end
+    control:ClearAnchors()
+    control:SetAnchor(TOPLEFT, self.composer, TOPLEFT, COMPOSER_INSET, COMPOSER_INSET)
+    control:SetAnchor(TOPRIGHT, self.composer, TOPRIGHT, -COMPOSER_INSET, COMPOSER_INSET)
+    control:SetHidden(false)
+    return true
 end
 
 function chat:RestoreComposer()

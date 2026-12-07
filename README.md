@@ -50,7 +50,7 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 ### Companion add-on discovery
 
-The themed menu discovers installed add-ons whose manifest ID starts with `GeurtsESOBeast` or whose title starts with **Geurts ESO Beast**. Expose a table named `<AddOnId>Settings` with a no-argument `GetControls` function that returns fresh LibAddonMenu option tables, including tooltips. An **Advanced** submenu becomes a themed Advanced page. The optional `OpenStandalone` function or `settingsLocation` text directs players to settings hosted elsewhere.
+The themed menu discovers installed add-ons whose manifest ID starts with `GeurtsESOBeast` or whose title starts with **Geurts ESO Beast**. For separately developed companions, expose a table named `<AddOnId>Settings` with a no-argument `GetControls` function that returns fresh LibAddonMenu option tables, including tooltips. An **Advanced** submenu becomes a themed Advanced page. The optional `OpenStandalone` function or `settingsLocation` text directs players to settings hosted elsewhere.
 
 Add-ons with other IDs can register a descriptor under `GeurtsESOBeastSettingsProviders[addonId]` before the menu opens. A descriptor with a `title` can also list a separate add-on that is available to install. Optional `name` and `description` fields customize its menu entry.
 
@@ -94,7 +94,7 @@ Open **QuickSlots & Potions** for the assignment lock, low-stock warning, starti
 
 Follow the ESOUI coding and release rules in [AGENTS.md](AGENTS.md). The HUD loads without optional libraries. Install LibAddonMenu-2.0 for settings, LibFoodDrinkBuff by Baertram for food and drink data, CQuestTracker by Calamath for quest tooltips, or LibDebugLogger for diagnostics. The HUD and Minimap include IBM Plex Mono under the SIL Open Font License.
 
-Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow verifies all three add-on ZIPs with the Windows installer before publishing them with the installer and its version metadata.
+Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.txt**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow verifies all three add-on ZIPs with the Windows installer before publishing them with the installer and its version metadata.
 
 To build locally on Windows with the .NET 10 SDK, run **./scripts/Build-Release.ps1**. The release files appear in **artifacts**.
 

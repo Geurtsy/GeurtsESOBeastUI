@@ -80,6 +80,11 @@ async Task CheckCurrentPackagesAsync()
     fixture.Install(archives[0], archives[0].Version);
     fixture.Install(archives[1], Fixture.OldVersion);
     fixture.Install(archives[2], archives[2].Version);
+    foreach (var archive in archives[1..])
+    {
+        var manifest = fixture.Manifest(archive);
+        File.Move(manifest, Path.ChangeExtension(manifest, ".addon"));
+    }
 
     var transport = new FixtureTransport(archives, fixture, null);
     using var releases = new GitHubReleases(transport);
@@ -90,8 +95,12 @@ async Task CheckCurrentPackagesAsync()
     Require(transport.Downloads.SequenceEqual([archives[1].FileName]), "A current package was downloaded.");
     foreach (var archive in archives)
         fixture.CheckInstalled(archive, archive.Version, expectOriginalDirectory: archive != archives[1]);
+    Require(Path.GetExtension(fixture.Manifest(archives[1])) == ".txt",
+        "The updated Minimap should use the PC manifest.");
+    Require(Path.GetExtension(fixture.Manifest(archives[2])) == ".addon",
+        "The current legacy Build Snapshot manifest should remain supported.");
     fixture.CheckNoStagingDirectories();
-    Console.WriteLine("Passed: download only the outdated package");
+    Console.WriteLine("Passed: update an outdated legacy manifest and keep a current legacy installation");
 }
 
 async Task CheckDamagedHudAsync(string file, bool missing)
@@ -248,7 +257,8 @@ file sealed class Fixture : IDisposable
         File.WriteAllText(Path.Combine(library.FullName, "Lib.lua"), "-- Installed library fixture");
     }
 
-    internal string Manifest(Archive archive) => Path.Combine(AddOns, archive.Folder, archive.Folder + ".addon");
+    internal string Manifest(Archive archive) =>
+        AddonInstaller.GetManifestPath(Path.Combine(AddOns, archive.Folder), archive.Folder);
 
     internal void Install(Archive archive, Version version)
     {

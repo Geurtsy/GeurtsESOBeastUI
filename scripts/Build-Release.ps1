@@ -9,7 +9,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $addonNotice = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ESO-Addon-Notice.txt') -Raw).TrimEnd()
 
 function Get-AddonVersion([string]$Folder) {
-    $manifest = Join-Path $root "$Folder/$Folder.addon"
+    $manifest = Join-Path $root "$Folder/$Folder.txt"
     $match = Select-String -LiteralPath $manifest -Pattern '^## Version: (\d+\.\d+\.\d+)$'
     if (!$match) { throw "$Folder must have a three-part version in its manifest." }
     return $match.Matches[0].Groups[1].Value
@@ -48,7 +48,7 @@ $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" 
     'GeurtsDeathRecap.lua', 'GeurtsEquipmentRepair.lua', 'GeurtsESOBeastLog.lua',
     'GeurtsHeavyAttack.lua', 'GeurtsInteractionPanel.lua', 'GeurtsLootLog.lua', 'GeurtsPanelLayout.lua',
     'GeurtsQuestTracker.lua', 'GeurtsQuestTravel.lua', 'GeurtsQuickslots.lua', 'GeurtsSettingsMenu.lua',
-    'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'GeurtsWoodlandHUDNamespace.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
+    'GeurtsWoodlandHUD.txt', 'GeurtsWoodlandHUD.lua', 'GeurtsWoodlandHUDNamespace.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
     'HeavyAttackRing.dds', 'MatrixPanel.dds'
 ) @(
     "Geurts ESO Beast UI $version"
@@ -61,7 +61,7 @@ $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" 
 
 $minimapVersion = Get-AddonVersion 'GeurtsESOBeastMinimap'
 $minimapArchive = New-AddonArchive 'GeurtsESOBeastMinimap' "GeurtsESOBeastMinimap-$minimapVersion.zip" @(
-    'GeurtsESOBeastLog.lua', 'GeurtsESOBeastMinimap.addon', 'GeurtsESOBeastMinimap.lua', 'MinimapFrame.lua', 'QuestMarkers.lua',
+    'GeurtsESOBeastLog.lua', 'GeurtsESOBeastMinimap.txt', 'GeurtsESOBeastMinimap.lua', 'MinimapFrame.lua', 'QuestMarkers.lua',
     'QuestOffers.lua', 'QuestWorldGuide.lua', 'WalkableRoutes.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
     'MapCornerCutouts.dds', 'MatrixPanel.dds', 'POIFrame.dds', 'PlayerChevron.dds', 'QuestAvailable.dds',
     'QuestAvailableBlue.dds', 'QuestDiamond.dds', 'QuestDoorGreen.dds', 'QuestDoorRed.dds', 'QuestDoorYellow.dds',
@@ -71,13 +71,23 @@ $minimapArchive = New-AddonArchive 'GeurtsESOBeastMinimap' "GeurtsESOBeastMinima
 
 $snapshotVersion = Get-AddonVersion 'GeurtsBuildSnapshot'
 $snapshotArchive = New-AddonArchive 'GeurtsBuildSnapshot' "GeurtsBuildSnapshot-$snapshotVersion.zip" @(
-    'GeurtsBuildSnapshot.addon', 'GeurtsBuildSnapshot.lua', 'GeurtsESOBeastLog.lua', 'GeurtsSettingsMenu.lua'
+    'GeurtsBuildSnapshot.txt', 'GeurtsBuildSnapshot.lua', 'GeurtsESOBeastLog.lua', 'GeurtsSettingsMenu.lua'
 )
 
 $performanceVersion = Get-AddonVersion 'GeurtsESOBeastPerformance'
 $performanceArchive = New-AddonArchive 'GeurtsESOBeastPerformance' "GeurtsESOBeastPerformance-$performanceVersion.zip" @(
-    'GeurtsESOBeastPerformance.addon', 'GeurtsESOBeastPerformance.lua', 'VideoSettings.lua'
+    'GeurtsESOBeastPerformance.txt', 'GeurtsESOBeastPerformance.lua', 'VideoSettings.lua'
 )
+
+$loggerCopies = @('GeurtsWoodlandHUD', 'GeurtsESOBeastMinimap', 'GeurtsBuildSnapshot') | ForEach-Object {
+    (Get-FileHash -LiteralPath (Join-Path $root "$_/GeurtsESOBeastLog.lua")).Hash
+}
+if (@($loggerCopies | Select-Object -Unique).Count -ne 1) { throw 'The shared ESO Beast logger copies differ.' }
+$settingsCopies = @('GeurtsWoodlandHUD', 'GeurtsBuildSnapshot') | ForEach-Object {
+    (Get-FileHash -LiteralPath (Join-Path $root "$_/GeurtsSettingsMenu.lua")).Hash
+}
+if (@($settingsCopies | Select-Object -Unique).Count -ne 1) { throw 'The shared ESO Beast settings menu copies differ.' }
+& (Join-Path $PSScriptRoot 'Test-ESOUIArchives.ps1') -ArchivePath @($archive, $minimapArchive, $snapshotArchive, $performanceArchive) -Notice $addonNotice
 
 $packages = @(
     @{ Path = $archive; Version = $version; Folder = 'GeurtsWoodlandHUD' },

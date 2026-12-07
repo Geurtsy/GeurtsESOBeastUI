@@ -1,4 +1,4 @@
-local minimap = GeurtsESOBeastMinimap
+local minimap = GeurtsESOBeast.minimap
 local sampleDistance = 1000 -- World coordinates are in centimeters.
 local guideHeight = 200
 local allowedPlayerOffset = 800

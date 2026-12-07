@@ -1,4 +1,8 @@
-local trace = GeurtsESOBeastLog.For("BuildSnapshot", "Snapshot")
+local beast = GeurtsESOBeast
+local snapshot = {}
+beast.snapshot = snapshot
+local log = beast.log
+local trace = log.For("BuildSnapshot", "Snapshot")
 local ADDON_NAME = "GeurtsBuildSnapshot"
 local PLAYER = "player"
 local FIRST_SKILL_SLOT = ACTION_BAR_FIRST_NORMAL_SLOT_INDEX + 1
@@ -687,7 +691,7 @@ local function RegisterSettings()
                 "Write the guild roster to SavedVariables immediately after a successful export."),
         } },
     }
-    GeurtsSettingsMenu.Register(ADDON_NAME, controls)
+    beast.settingsMenu.Register(ADDON_NAME, controls)
     local function CopyForThemedSettings(source)
         local themed = {}
         for index, option in ipairs(source) do
@@ -700,7 +704,7 @@ local function RegisterSettings()
         end
         return themed
     end
-    GeurtsBuildSnapshotSettings = {
+    snapshot.settings = {
         GetControls = function() return CopyForThemedSettings(controls) end,
     }
     if LibAddonMenu2 then
@@ -716,7 +720,8 @@ local function OnLoaded(_, addonName)
         return
     end
     EVENT_MANAGER:UnregisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED)
-    GeurtsESOBeastLog.Attach("BuildSnapshot", "GeurtsBuildSnapshotVerboseLog")
+    log.Attach("BuildSnapshot", GeurtsBuildSnapshotVerboseLog)
+    SLASH_COMMANDS["/esobeastlog"] = log.ShowRecent
     trace.Event("initialize", GetAPIVersion())
     saved = ZO_SavedVars:NewAccountWide("GeurtsBuildSnapshotSavedVariables", 1, nil,
         {characters = {}, options = defaults}, GetWorldName())
@@ -785,10 +790,8 @@ local function OnLoaded(_, addonName)
     for _, event in ipairs(skillEvents) do
         EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnSkillsChanged)
     end
-    if SKILLS_DATA_MANAGER then
-        SKILLS_DATA_MANAGER:RegisterCallback("FullSystemUpdated", OnSkillsChanged)
-        SKILLS_DATA_MANAGER:RegisterCallback("CraftedAbilityUpdated", OnSkillsChanged)
-    end
+    SKILLS_DATA_MANAGER:RegisterCallback("FullSystemUpdated", OnSkillsChanged)
+    SKILLS_DATA_MANAGER:RegisterCallback("CraftedAbilityUpdated", OnSkillsChanged)
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_ATTRIBUTE_UPGRADE_UPDATED, function()
         QueueCapture("captureSkillChanges")
     end)
@@ -807,11 +810,11 @@ local function OnLoaded(_, addonName)
         EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnKeybindingsChanged)
     end
 
-    local function OnPlayerProgress(_, unitTag)
-        if unitTag == PLAYER then QueueCapture("captureSkillChanges") end
+    local function OnPlayerProgress() QueueCapture("captureSkillChanges") end
+    for _, event in ipairs({EVENT_LEVEL_UPDATE, EVENT_CHAMPION_POINT_UPDATE}) do
+        EVENT_MANAGER:RegisterForEvent(ADDON_NAME, event, OnPlayerProgress)
+        EVENT_MANAGER:AddFilterForEvent(ADDON_NAME, event, REGISTER_FILTER_UNIT_TAG, PLAYER)
     end
-    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_LEVEL_UPDATE, OnPlayerProgress)
-    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_CHAMPION_POINT_UPDATE, OnPlayerProgress)
 
     SLASH_COMMANDS["/geurtsguild"] = ExportGuildRoster
 

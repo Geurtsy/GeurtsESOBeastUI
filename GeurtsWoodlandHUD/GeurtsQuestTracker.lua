@@ -1,5 +1,5 @@
-local hud = GeurtsWoodlandHUD
-local trace = GeurtsESOBeastLog.For("HUD", "QuestTracker")
+local hud = GeurtsESOBeast.hud
+local trace = GeurtsESOBeast.log.For("HUD", "QuestTracker")
 hud.questTracker = {}
 local tracker = hud.questTracker
 local NAME = "GeurtsWoodlandHUDQuestTracker"
@@ -146,7 +146,7 @@ function tracker:SyncAcceptedPins(quests, enabled, global, rebuildVisible)
     end
     self.hiddenQuests = applied
     self.rebuiltAll, self.rebuiltQuest = false, {}
-    if restored and COMPASS and COMPASS.PerformFullAreaQuestUpdate then
+    if restored then
         local refreshing = COMPASS.refreshingJournalIndex
         COMPASS.refreshingJournalIndex = true
         COMPASS:PerformFullAreaQuestUpdate()
@@ -186,7 +186,8 @@ function tracker:SyncCompassOffers(hide)
 end
 
 function tracker.UsesFixedQuestReticles()
-    return GeurtsESOBeastQuestMarkers and GeurtsESOBeastQuestMarkers.usesFixedReticles
+    local markers = GeurtsESOBeast.minimap and GeurtsESOBeast.minimap.questMarkers or GeurtsESOBeastQuestMarkers
+    return markers and markers.usesFixedReticles
 end
 
 function tracker:GetQuestMarkerColor(quest, pinType)
@@ -366,7 +367,6 @@ function tracker:FinishResize(save)
     if save then self:UpdateResize() end
     self.resizeDrag = nil
     EVENT_MANAGER:UnregisterForUpdate(RESIZE_UPDATE)
-    EVENT_MANAGER:UnregisterForEvent(RESIZE_UPDATE, EVENT_GLOBAL_MOUSE_UP)
     if save and (drag.width ~= drag.startWidth or drag.height ~= drag.startHeight) then
         self.settings.questTrackerDimensions = {width = drag.width, height = drag.height}
         self.settings.questTrackerPosition = drag.position
@@ -411,9 +411,6 @@ function tracker:StartResize(horizontal, vertical)
     }
     self:HideQuestTooltip()
     EVENT_MANAGER:RegisterForUpdate(RESIZE_UPDATE, 16, function() self:UpdateResize() end)
-    EVENT_MANAGER:RegisterForEvent(RESIZE_UPDATE, EVENT_GLOBAL_MOUSE_UP, function(_, button)
-        if button == MOUSE_BUTTON_INDEX_LEFT then self:FinishResize(true) end
-    end)
 end
 
 function tracker:CreateResizeGrip(point, horizontal, vertical)
@@ -917,6 +914,9 @@ function tracker:QueueRefresh()
 end
 
 function tracker:RegisterEvents()
+    EVENT_MANAGER:RegisterForEvent(RESIZE_UPDATE, EVENT_GLOBAL_MOUSE_UP, function(_, button)
+        if button == MOUSE_BUTTON_INDEX_LEFT then self:FinishResize(true) end
+    end)
     for _, event in ipairs({EVENT_PLAYER_ACTIVATED, EVENT_QUEST_ADDED, EVENT_QUEST_ADVANCED, EVENT_QUEST_LIST_UPDATED,
             EVENT_QUEST_CONDITION_COUNTER_CHANGED, EVENT_QUEST_CONDITION_OVERRIDE_TEXT_CHANGED,
             EVENT_QUEST_OPTIONAL_STEP_ADVANCED, EVENT_TRACKING_UPDATE}) do

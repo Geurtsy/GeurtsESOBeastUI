@@ -1,4 +1,4 @@
-local hud = GeurtsWoodlandHUD
+local hud = GeurtsESOBeast.hud
 local NAME = "GeurtsWoodlandConsumables"
 local ROWS_PER_PAGE = 7
 local LIST_TOP, ROW_STEP, INSET = 48, 38, 14

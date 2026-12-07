@@ -1,5 +1,5 @@
-local hud = GeurtsWoodlandHUD
-local trace = GeurtsESOBeastLog.For("HUD", "Interaction")
+local hud = GeurtsESOBeast.hud
+local trace = GeurtsESOBeast.log.For("HUD", "Interaction")
 hud.interactionPanel = {}
 local panel = hud.interactionPanel
 
@@ -417,8 +417,9 @@ local function CollectPlayerActions(manager)
             end
         end,
     }
-    -- ESO owns this method and can change what it expects from the radial menu. On failure, use the native interaction.
-    if pcall(manager.ShowPlayerInteractMenu, collector, PLAYER_UNIT_TAG) and #actions > 0 then return actions end
+    -- Use the keyboard menu builder so the dialog keeps ESO's permission checks and callbacks.
+    manager.ShowPlayerInteractMenu(collector, PLAYER_UNIT_TAG)
+    if #actions > 0 then return actions end
 end
 
 function panel:CreatePlayerDialog()
@@ -495,7 +496,7 @@ end
 function panel:HookPlayerInteraction()
     trace.Event("hook-player-dialog")
     local manager = PLAYER_TO_PLAYER
-    if self.playerHooked or not manager or not manager.StartInteraction or not manager.ShowPlayerInteractMenu then return end
+    if self.playerHooked or ZO_IsConsoleOrGameCoreUI() then return end
     ZO_PreHook(manager, "StartInteraction", function(owner)
         if not self.settings.useHudPlayerActions or not IsPlayerActivated() or owner.targetUnitTag ~= PLAYER_UNIT_TAG
             or SCENE_MANAGER:IsInUIMode() or SCENE_MANAGER.isLoadingScreenShown then return end
