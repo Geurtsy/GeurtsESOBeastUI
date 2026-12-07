@@ -269,7 +269,7 @@ local playerLayout = {
     hotkeys = {
         {id = "SETTINGS", name = "Open ESO Beast settings"},
         {id = "TOGGLE_MODE", name = "Toggle Geurtsy Mode", key = "geurtsyMode"},
-        {id = "FREELOOK_FOV", name = "Minimum FreeLook FOV (hold)"},
+        {id = "FREELOOK_FOV", name = "FreeLook and zoom (Alt)", action = "GAME_CAMERA_MOUSE_FREE_LOOK"},
         {id = "LOCK_LAYOUT", name = "Toggle HUD layout lock", key = "lockHudLayout"},
         {id = "LOOT_LOG", name = "Toggle Loot Log", key = "showLootLog"},
         {id = "QUEST_TRACKER", name = "Toggle Quest Tracker", key = "showQuestTracker"},
@@ -5442,6 +5442,50 @@ function playerLayout:SyncMode(animate, inCombat)
     end)
 end
 
+function playerLayout:RefreshFreeLookBinding(migrate)
+    local layer, category, action = GetActionIndicesFromName("GAME_CAMERA_MOUSE_FREE_LOOK")
+    self.freeLookBoundToAlt = false
+    if not layer then return end
+
+    local boundCategory, boundAction, boundSlot = GetBindingIndicesFromKeys(layer, KEY_ALT,
+        KEY_INVALID, KEY_INVALID, KEY_INVALID, KEY_INVALID)
+    self.freeLookBoundToAlt = boundCategory == category and boundAction == action
+    if self.freeLookBoundToAlt or not migrate or not boundSlot or not self:IsMode() then return end
+
+    -- Move the existing Alt shortcut to the native camera action without replacing another FreeLook key.
+    local oldLayer, oldCategory, oldAction = GetActionIndicesFromName("GEURTS_WOODLAND_FREELOOK_FOV")
+    if layer ~= oldLayer or boundCategory ~= oldCategory or boundAction ~= oldAction then return end
+    for slot = 1, GetMaxBindingsPerAction() do
+        if GetActionBindingInfo(layer, category, action, slot) == KEY_INVALID then
+            local moved = CallSecureProtected("UnbindKeyFromAction", oldLayer, oldCategory, oldAction, boundSlot)
+            if not moved or GetActionBindingInfo(oldLayer, oldCategory, oldAction, boundSlot) == KEY_ALT then return end
+            CallSecureProtected("BindKeyToAction", layer, category, action, slot, KEY_ALT,
+                KEY_INVALID, KEY_INVALID, KEY_INVALID, KEY_INVALID)
+            self.freeLookBoundToAlt = GetActionBindingInfo(layer, category, action, slot) == KEY_ALT
+            if not self.freeLookBoundToAlt then
+                CallSecureProtected("BindKeyToAction", oldLayer, oldCategory, oldAction, boundSlot, KEY_ALT,
+                    KEY_INVALID, KEY_INVALID, KEY_INVALID, KEY_INVALID)
+            end
+            return
+        end
+    end
+end
+
+function playerLayout:UpdateFreeLookAlt()
+    local held = self.freeLookBoundToAlt and ticking and self:IsMode() and DoesGameHaveFocus()
+        and IsAltKeyDown() and IsGameCameraActive() and not IsGameCameraUIModeActive()
+        and not (KEYBOARD_CHAT_SYSTEM and KEYBOARD_CHAT_SYSTEM:IsTextEntryOpen())
+    held = not not held
+    if held == self.freeLookAltHeld then return end
+    self.freeLookAltHeld = held
+    self:SetFreeLookFov(held or self.freeLookShortcutHeld)
+end
+
+function playerLayout:ReleaseFreeLookFov()
+    self.freeLookAltHeld, self.freeLookShortcutHeld = false, false
+    self:SetFreeLookFov(false)
+end
+
 function playerLayout:SetFreeLookFov(held)
     local camera, fieldOfView = SETTING_TYPE_CAMERA, CAMERA_SETTING_THIRD_PERSON_FIELD_OF_VIEW
     local minimum = 35 -- ESO displays this camera slider value as 70.
@@ -5465,7 +5509,7 @@ end
 
 local function UpdateRunning()
     local shouldTick = settings.enabled and activeCharacter and sceneShowing
-    if not shouldTick or not playerLayout:IsMode() then playerLayout:SetFreeLookFov(false) end
+    if not shouldTick or not playerLayout:IsMode() then playerLayout:ReleaseFreeLookFov() end
     playerLayout.interaction:ConfigureTravel(settings.enabled and activeCharacter and (settings.showSkills or playerLayout:IsMode())
         and settings.showWayshrineQuestPicker and settings.interactionPlacement ~= "off")
     questTracker:SetHUDState(activeCharacter, shouldTick and (playerLayout:IsMode() or playerLayout:ShowsForCombat(settings.questCombatVisibility)))
@@ -5526,6 +5570,7 @@ function playerLayout.ResumeAfterTransition()
         if now < resumeAt then return end
         EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
         activeCharacter = true
+        playerLayout:RefreshFreeLookBinding(true)
         playerLayout.inCombat = IsUnitInCombat(PLAYER)
         playerLayout.trace.Event("transition-resumed")
         UpdateRunning()
@@ -5689,6 +5734,7 @@ local function CreateUI()
     end)
     for _, callback in ipairs({"OnKeybindingSet", "OnKeybindingCleared", "OnKeybindingsLoaded", "OnInputLanguageChanged"}) do
         KEYBINDINGS_MANAGER:RegisterCallback(callback, function()
+            playerLayout:RefreshFreeLookBinding(false)
             RefreshQuickslotBindings()
             GeurtsWoodlandQuickslotPicker:UpdateBinding()
             for _, refresh in pairs(playerLayout.refreshHotkeyLabels or {}) do refresh() end
@@ -5739,7 +5785,10 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     })
     playerLayout:BindPanelPositions()
-    root:SetHandler("OnUpdate", function() matrix.UpdateCompass() end)
+    root:SetHandler("OnUpdate", function()
+        matrix.UpdateCompass()
+        playerLayout:UpdateFreeLookAlt()
+    end)
     skillMotion.CreateFloatLane()
     local fragment = ZO_HUDFadeSceneFragment:New(root)
     fragment:RegisterCallback("StateChange", function(_, newState)
@@ -5753,6 +5802,7 @@ end
 local function SetOption(key, value)
     playerLayout.trace.Event("setting", key, value)
     settings[key] = value
+    if key == "geurtsyMode" or key == "enabled" then playerLayout:RefreshFreeLookBinding(true) end
     if key == "skillExpiryAlertScope" or key == "skillExpiryCombatVisibility"
         or key == "showSkillAlertHotkey" or key == "showSkillAlertElapsed" then
         skillMotion.StopFloats()
@@ -5771,7 +5821,8 @@ end
 
 function GeurtsWoodlandHUD_RunHotkey(id, held)
     if id == "FREELOOK_FOV" then
-        playerLayout:SetFreeLookFov(held)
+        playerLayout.freeLookShortcutHeld = held and ticking and playerLayout:IsMode()
+        playerLayout:SetFreeLookFov(playerLayout.freeLookShortcutHeld or playerLayout.freeLookAltHeld)
         return
     end
     if not settings or not activeCharacter then return end
@@ -6238,7 +6289,7 @@ local function RegisterSettings()
         {type = "description", text = "Select a key button to assign a shortcut. Existing QuickSlot bindings are in ESO's Controls menu."},
     }}
     for _, shortcut in ipairs(playerLayout.hotkeys) do
-        local actionName = "GEURTS_WOODLAND_" .. shortcut.id
+        local actionName = shortcut.action or ("GEURTS_WOODLAND_" .. shortcut.id)
         hotkeys.controls[#hotkeys.controls + 1] = {
             type = "custom", minHeight = 30, maxHeight = 30,
             createFunc = function(control)
@@ -6250,7 +6301,7 @@ local function RegisterSettings()
                     if not layer then return end
                     ZO_Dialogs_ShowDialog("BINDINGS", {
                         layerIndex = layer, categoryIndex = category, actionIndex = action, bindingIndex = 1,
-                        localizedActionName = GetString(_G["SI_BINDING_NAME_" .. actionName]),
+                        localizedActionName = shortcut.name,
                     })
                 end, {rounded = true})
                 local function RefreshBinding()
@@ -6915,10 +6966,10 @@ local function OnLoaded(_, addonName)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAMEPAD_PREFERRED_MODE_CHANGED, UpdateRunning)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAME_FOCUS_CHANGED, function(_, hasFocus)
-        if not hasFocus then playerLayout:SetFreeLookFov(false) end
+        if not hasFocus then playerLayout:ReleaseFreeLookFov() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAME_CAMERA_UI_MODE_CHANGED, function()
-        if IsGameCameraUIModeActive() then playerLayout:SetFreeLookFov(false) end
+        if IsGameCameraUIModeActive() then playerLayout:ReleaseFreeLookFov() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
         playerLayout.inCombat = inCombat
@@ -6956,7 +7007,8 @@ for index = 1, QUICK_SLOTS do
 end
 function playerLayout:RegisterShortcutNames()
     for _, shortcut in ipairs(self.hotkeys) do
-        ZO_CreateStringId("SI_BINDING_NAME_GEURTS_WOODLAND_" .. shortcut.id, shortcut.name)
+        local name = shortcut.action and "Minimum FOV only (hold)" or shortcut.name
+        ZO_CreateStringId("SI_BINDING_NAME_GEURTS_WOODLAND_" .. shortcut.id, name)
     end
 end
 playerLayout:RegisterShortcutNames()
