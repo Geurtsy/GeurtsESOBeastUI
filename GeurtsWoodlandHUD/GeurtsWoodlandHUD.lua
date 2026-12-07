@@ -4643,54 +4643,38 @@ function groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     end
 end
 
-function groupLayout.FindPublicDungeon()
-    local zoneIndex = GetUnitZoneIndex(PLAYER)
-    if not zoneIndex or zoneIndex <= 0 then return end
-    local zoneId = GetZoneId(zoneIndex)
-    local storyZoneId = GetZoneStoryZoneIdForZoneId(zoneId)
-    if storyZoneId > 0 and GetMapIdByZoneId(storyZoneId) > 0 then zoneId = storyZoneId end
-    local mapId = GetMapIdByZoneId(zoneId)
-    if mapId <= 0 or not WORLD_MAP_MANAGER:IsMapChangingAllowed() then
-        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "The zone map is unavailable here.")
+function groupLayout.QueueRandomNormalDungeon()
+    local status = GetActivityFinderStatus()
+    if IsCurrentlySearchingForGroup() or status == ACTIVITY_FINDER_STATUS_QUEUED
+        or status == ACTIVITY_FINDER_STATUS_READY_CHECK or status == ACTIVITY_FINDER_STATUS_FORMING_GROUP then
+        ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "You already have an Activity Finder request in progress.")
+        return
+    end
+    if not IsUnitSoloOrGroupLeader(PLAYER) then
+        ZO_AlertEvent(EVENT_ACTIVITY_QUEUE_RESULT, ACTIVITY_QUEUE_RESULT_NOT_GROUP_LEADER)
         return
     end
 
-    ZO_WorldMap_ShowWorldMap()
-    WORLD_MAP_MANAGER:SetMapById(mapId)
-    if GetCurrentMapId() ~= mapId then
-        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "The zone map is unavailable here.")
-        return
-    end
-
-    zoneIndex = GetZoneIndex(zoneId)
-    local playerX, playerY, _, playerShown = GetMapPlayerPosition(PLAYER)
-    local width, height = GetMapNumTiles()
-    width, height = math.max(1, width), math.max(1, height)
-    local nearest, distance, targetX, targetY
-    for poi = 1, GetNumPOIs(zoneIndex) do
-        if GetPOIType(zoneIndex, poi) == POI_TYPE_PUBLIC_DUNGEON then
-            local x, y, _, _, _, locked = GetPOIMapInfo(zoneIndex, poi)
-            if not locked and ZO_WorldMap_IsNormalizedPointInsideMapBounds(x, y) then
-                local squared = 0
-                if playerShown then
-                    local dx, dy = (x - playerX) * width, (y - playerY) * height
-                    squared = dx * dx + dy * dy
-                end
-                if not distance or squared < distance then
-                    nearest, distance, targetX, targetY = poi, squared, x, y
-                end
+    local randomSet
+    for index = 1, GetNumActivitySetsByType(LFG_ACTIVITY_DUNGEON) do
+        local setId = GetActivitySetIdByTypeAndIndex(LFG_ACTIVITY_DUNGEON, index)
+        if setId > 0 and GetNumActivitySetActivities(setId) > 0 then
+            randomSet = randomSet or setId
+            if DoesActivitySetHaveRewardData(setId) then
+                randomSet = setId
+                break
             end
         end
     end
-    if not nearest then
-        ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "No public dungeon entrance found on this zone map.")
+    if not randomSet then
+        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "Random Normal Dungeon is unavailable.")
         return
     end
 
-    PingMap(MAP_PIN_TYPE_PLAYER_WAYPOINT, MAP_TYPE_LOCATION_CENTERED, targetX, targetY)
-    ZO_WorldMap_PanToNormalizedPosition(targetX, targetY)
-    local name = GetPOIInfo(zoneIndex, nearest)
-    ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "Public dungeon marked: " .. zo_strformat(SI_UNIT_NAME, name))
+    ClearActivityFinderSearch()
+    AddActivityFinderSetSearchEntry(randomSet)
+    local result = StartActivityFinderSearch()
+    if result ~= ACTIVITY_QUEUE_RESULT_SUCCESS then ZO_AlertEvent(EVENT_ACTIVITY_QUEUE_RESULT, result) end
 end
 
 function groupLayout:CreateCommands()
@@ -4704,9 +4688,9 @@ function groupLayout:CreateCommands()
     content:SetAnchorFill(panel)
     local title = Label(content, 200, titleHeight, self.commandInset, paddingY, 12, COLORS.gold, nil, true, true)
     matrix.Caption(title, "Group Commands")
-    local button, label = CreateHudButton(content, 160, buttonHeight, self.commandInset, paddingY + titleHeight + spacing,
-        self.FindPublicDungeon, {stretch = true})
-    label:SetText("Find Public Dungeon")
+    local button, label = CreateHudButton(content, 208, buttonHeight, self.commandInset, paddingY + titleHeight + spacing,
+        self.QueueRandomNormalDungeon, {stretch = true})
+    label:SetText("Queue Random Normal Dungeon")
     self.commands, self.commandContent, self.commandTitle, self.commandButton, self.commandLabel = panel, content, title, button, label
     self.groupBounds = WM:CreateControl(nil, groupWindow, CT_CONTROL)
     self.groupBounds:SetHidden(true)
