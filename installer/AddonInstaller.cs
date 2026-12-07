@@ -27,7 +27,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     private static readonly string[] HudFilesWithMatrix = [.. HudFilesWithFont, MatrixTexture];
     private static readonly string[] AdditionalFiles =
     [
-        "GeurtsChatBox.lua", "GeurtsCombatChat.lua", "GeurtsConsumables.lua", "GeurtsDeathRecap.lua",
+        "GeurtsChatBox.lua", "GeurtsCombatChat.lua", "GeurtsConsumables.lua", "GeurtsDeathRecap.lua", "GeurtsEquipmentRepair.lua",
         "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua",
         "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua", "GeurtsQuickslots.lua",
         MatrixFont, "IBMPlexMono-OFL.txt", MatrixTexture, "README.txt", DiagnosticsFile,
@@ -46,6 +46,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         BuildSnapshot + ".addon", BuildSnapshot + ".lua", "GeurtsSettingsMenu.lua",
     ];
     private static readonly string[] CompanionAdditionalFiles = [DiagnosticsFile];
+    private static readonly string[] MinimapAdditionalFiles = [.. CompanionAdditionalFiles, "WalkableRoutes.lua"];
     private static readonly string[] LibraryFiles =
     [
         SettingsLibrary + ".addon", "LibAddonMenu-2.0.lua", "LICENSE", "exampleoptions.lua",
@@ -198,7 +199,13 @@ internal sealed class AddonInstaller(GitHubReleases releases)
 
     private static void ExtractAddon(byte[] data, string stage, string folder, Version version)
     {
-        ExtractFiles(data, stage, folder, GetRequiredFiles(folder, version), folder == Folder ? AdditionalFiles : CompanionAdditionalFiles);
+        var optional = folder switch
+        {
+            Folder => AdditionalFiles,
+            Minimap => MinimapAdditionalFiles,
+            _ => CompanionAdditionalFiles,
+        };
+        ExtractFiles(data, stage, folder, GetRequiredFiles(folder, version), optional);
         var manifest = Path.Combine(stage, folder + ".addon");
         if (ReadVersion(manifest) != version)
             throw new InvalidDataException($"The {folder} manifest does not match v{version}.");

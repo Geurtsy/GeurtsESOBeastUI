@@ -5,7 +5,8 @@ local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 100, 10, 500, 10
 local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 346, 12, 34, 22, 7
 local MIN_DOCK_WIDTH = 275
-local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 2, 1
+local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 5, 1
+local DIVIDER_SPACE = 2 * DIVIDER_PADDING + DIVIDER_HEIGHT
 local FOOTER_HEIGHT, FOOTER_GAP, EXPAND_WIDTH = 29, 6, 74
 local LIST_HEIGHT = ROW_HEIGHT * DEFAULT_ROWS
 local HEIGHT = LIST_TOP + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
@@ -95,8 +96,22 @@ local function ShowEntryTooltip(control, entry, settings)
     end
 end
 
+local function CombatDividerSpace(entries, index)
+    local entry, previous = entries[index], entries[index - 1]
+    if entry and previous and (entry.combatSession or 0) ~= (previous.combatSession or 0) then
+        return DIVIDER_SPACE
+    end
+    return 0
+end
+
 function log:MaximumOffset()
-    return math.max(0, #self.viewEntries - self.visibleRows)
+    local height = 0
+    -- Find the first reward that fits on the final page, including the gaps between rewards.
+    for index = #self.viewEntries, 1, -1 do
+        height = height + ROW_HEIGHT + CombatDividerSpace(self.viewEntries, index + 1)
+        if height > self.listHeight + 1e-6 then return index end
+    end
+    return 0
 end
 
 function log:RebuildView()
@@ -170,10 +185,6 @@ function log:UpdateEffects(now)
     end
 end
 
-local function HasCombatDivider(entry, adjacent)
-    return entry and adjacent and (entry.combatSession or 0) ~= (adjacent.combatSession or 0)
-end
-
 function log:Render()
     if not self.visible then return end
     local colors = self.style.colors
@@ -190,11 +201,14 @@ function log:Render()
     self.empty:SetText(#self.entries == 0 and "No loot recorded yet" or "No matching rewards")
     self.empty:SetHidden(#self.viewEntries > 0)
     self.filterLabel:SetText(self.activeFilter.label .. (self.activeCharacterOnly and " *" or ""))
+    local rowBottom = 0
     for index, row in ipairs(self.rows) do
         local viewIndex = self.offset + index
-        local entry = index <= self.visibleRows and self.viewEntries[viewIndex] or nil
-        local divider = HasCombatDivider(entry, self.viewEntries[viewIndex - 1])
-        row.separator:SetHidden(not divider)
+        local dividerSpace = index > 1 and CombatDividerSpace(self.viewEntries, viewIndex) or 0
+        local rowTop = rowBottom + dividerSpace
+        rowBottom = rowTop + ROW_HEIGHT
+        local entry = rowBottom <= self.listHeight + 1e-6 and self.viewEntries[viewIndex] or nil
+        row.separator:SetHidden(not entry or dividerSpace == 0)
         if row.entry ~= entry then
             local hovered = ItemTooltip:GetOwner() == row.control or InformationTooltip:GetOwner() == row.control
             HideTooltip(row.control)
@@ -211,15 +225,10 @@ function log:Render()
             end
         end
         if entry then
-            local topPadding = divider and DIVIDER_HEIGHT + DIVIDER_PADDING or 0
-            local bottomPadding = HasCombatDivider(entry, self.viewEntries[viewIndex + 1]) and DIVIDER_PADDING or 1
-            if row.topPadding ~= topPadding or row.bottomPadding ~= bottomPadding then
-                local height = ROW_HEIGHT - topPadding - bottomPadding
-                self.style.Anchor(row.background, TOPLEFT, row.control, 0, topPadding)
-                self.style.Anchor(row.highlight, TOPLEFT, row.control, 0, topPadding)
-                row.background:SetHeight(height)
-                row.highlight:SetHeight(height)
-                row.topPadding, row.bottomPadding = topPadding, bottomPadding
+            local y = LIST_TOP + rowTop
+            if row.y ~= y then
+                self.style.Anchor(row.control, TOPLEFT, self.face, INSET, y)
+                row.y = y
             end
             local showIcons = self.settings.showLootIcons
             row.icon:SetHidden(not showIcons or not entry.icon or entry.icon == "")
@@ -369,12 +378,15 @@ function log:CreateRow(index)
     local style = self.style
     local colors = style.colors
     local width = self.width - 2 * INSET - 17
-    local control = style.Control(self.face, CT_CONTROL, width, ROW_HEIGHT, INSET, LIST_TOP + (index - 1) * ROW_HEIGHT)
+    local y = LIST_TOP + (index - 1) * ROW_HEIGHT
+    local control = style.Control(self.face, CT_CONTROL, width, ROW_HEIGHT, INSET, y)
     local background = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.counterBackground, colors.counterBackground)
     local highlight = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.green, colors.green)
     highlight:SetDrawLevel(1)
     highlight:SetAlpha(0)
-    local separator = style.Control(control, CT_TEXTURE, width - 2 * DIVIDER_INSET, DIVIDER_HEIGHT, DIVIDER_INSET, 0)
+    local separator = style.Control(self.face, CT_TEXTURE, width - 2 * DIVIDER_INSET, DIVIDER_HEIGHT, 0, 0)
+    separator:ClearAnchors()
+    separator:SetAnchor(TOPLEFT, control, TOPLEFT, DIVIDER_INSET, -DIVIDER_PADDING - DIVIDER_HEIGHT)
     separator:SetTexture("/GeurtsWoodlandHUD/MatrixPanel.dds")
     separator:SetTextureCoords(0.20, 0.30, 0.40, 0.60)
     style.Color(separator, colors.green)
@@ -391,7 +403,7 @@ function log:CreateRow(index)
     control:SetMouseEnabled(true)
     control:SetHandler("OnMouseWheel", self.onWheel)
     local row = {control = control, icon = icon, name = name, amount = amount,
-        highlight = highlight, background = background, separator = separator}
+        highlight = highlight, background = background, separator = separator, y = y}
     BindTooltip(control, function(owner)
         if row.entry and self.settings.showLootTooltips then ShowEntryTooltip(owner, row.entry, self.settings) end
     end)
@@ -447,13 +459,14 @@ function log:LayoutHeight()
     if height == self.height then return end
     self.height = height
     local listHeight = height - LIST_TOP - FOOTER_GAP - FOOTER_HEIGHT
-    self.visibleRows = math.floor(listHeight / ROW_HEIGHT + 1e-6)
+    self.listHeight = listHeight
+    local rowCount = math.floor((listHeight + 1e-6) / ROW_HEIGHT)
 
     self.face:SetHeight(height)
     self.empty:SetHeight(listHeight)
     self.scrollTrack:SetHeight(listHeight - 4)
     self.scroll:SetHeight(listHeight - 4)
-    for index = #self.rows + 1, self.visibleRows do
+    for index = #self.rows + 1, rowCount do
         self.rows[index] = self:CreateRow(index)
     end
     self.offset = math.min(self.offset, self:MaximumOffset())
@@ -511,7 +524,7 @@ end
 
 function log:Initialize(parent, settings, style, expand)
     self.settings, self.style, self.rows, self.offset = settings, style, {}, 0
-    self.width, self.visibleRows, self.height, self.viewEntries = WIDTH, DEFAULT_ROWS, nil, {}
+    self.width, self.listHeight, self.height, self.viewEntries = WIDTH, LIST_HEIGHT, nil, {}
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
     if type(settings.lootLogEntries) ~= "table" then settings.lootLogEntries = {} end
     self.entries = settings.lootLogEntries

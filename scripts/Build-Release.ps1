@@ -43,7 +43,7 @@ $version = Get-AddonVersion 'GeurtsWoodlandHUD'
 if ($Tag -and $Tag -cne "v$version") { throw "Tag $Tag must match the HUD manifest version v$version." }
 $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" @(
     'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsChatBox.lua', 'GeurtsCombatChat.lua', 'GeurtsConsumables.lua',
-    'GeurtsDeathRecap.lua', 'GeurtsESOBeastLog.lua',
+    'GeurtsDeathRecap.lua', 'GeurtsEquipmentRepair.lua', 'GeurtsESOBeastLog.lua',
     'GeurtsInteractionPanel.lua', 'GeurtsLootLog.lua', 'GeurtsPanelLayout.lua',
     'GeurtsQuestTracker.lua', 'GeurtsQuestTravel.lua', 'GeurtsQuickslots.lua', 'GeurtsSettingsMenu.lua',
     'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
@@ -60,7 +60,7 @@ $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" 
 $minimapVersion = Get-AddonVersion 'GeurtsESOBeastMinimap'
 $minimapArchive = New-AddonArchive 'GeurtsESOBeastMinimap' "GeurtsESOBeastMinimap-$minimapVersion.zip" @(
     'GeurtsESOBeastLog.lua', 'GeurtsESOBeastMinimap.addon', 'GeurtsESOBeastMinimap.lua', 'MinimapFrame.lua', 'QuestMarkers.lua',
-    'QuestOffers.lua', 'QuestWorldGuide.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
+    'QuestOffers.lua', 'QuestWorldGuide.lua', 'WalkableRoutes.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
     'MapCornerCutouts.dds', 'MatrixPanel.dds', 'POIFrame.dds', 'PlayerChevron.dds', 'QuestAvailable.dds',
     'QuestAvailableBlue.dds', 'QuestDiamond.dds', 'QuestDoorGreen.dds', 'QuestDoorRed.dds', 'QuestDoorYellow.dds',
     'QuestReticleGreen.dds', 'QuestReticleRed.dds', 'QuestReticleYellow.dds', 'QuestWorldGreen.dds',
