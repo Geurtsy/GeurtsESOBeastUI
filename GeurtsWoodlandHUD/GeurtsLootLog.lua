@@ -186,7 +186,11 @@ function log:Render()
     self.empty:SetHidden(#self.viewEntries > 0)
     self.filterLabel:SetText(self.activeFilter.label .. (self.activeCharacterOnly and " *" or ""))
     for index, row in ipairs(self.rows) do
-        local entry = index <= self.visibleRows and self.viewEntries[self.offset + index] or nil
+        local viewIndex = self.offset + index
+        local entry = index <= self.visibleRows and self.viewEntries[viewIndex] or nil
+        local previous = self.viewEntries[viewIndex - 1]
+        row.separator:SetHidden(not (entry and previous
+            and (entry.combatSession or 0) ~= (previous.combatSession or 0)))
         if row.entry ~= entry then
             local hovered = ItemTooltip:GetOwner() == row.control or InformationTooltip:GetOwner() == row.control
             HideTooltip(row.control)
@@ -265,7 +269,7 @@ function log:Record(kind, name, amount, icon, detail, link)
     local entry = {
         kind = kind, name = name, amount = amount, icon = icon, detail = detail, link = link,
         character = GetUnitName("player"), characterId = GetCurrentCharacterId(), zone = GetUnitZone("player"),
-        timestamp = GetTimeStamp(), time = GetTimeString(),
+        timestamp = GetTimeStamp(), time = GetTimeString(), combatSession = self.combatSession,
     }
     table.insert(self.entries, 1, entry)
     self:Trim()
@@ -284,6 +288,17 @@ function log:Record(kind, name, amount, icon, detail, link)
 end
 
 function log:RegisterEvents()
+    local function UpdateCombatState(_, inCombat)
+        -- Start a group on entry so rewards picked up after the fight stay with it.
+        if inCombat and not self.inCombat then self.combatSession = self.combatSession + 1 end
+        self.inCombat = inCombat
+    end
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_COMBAT_STATE, UpdateCombatState)
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ACTIVATED, function()
+        UpdateCombatState(nil, IsUnitInCombat("player"))
+    end)
+    UpdateCombatState(nil, IsUnitInCombat("player"))
+
     -- Use ESO's loot-history acquisition event once for items, including stacked harvests in the craft bag.
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, function(_, bag, slot, isNew, _, _, change)
         if not isNew or change <= 0 or (bag ~= BAG_BACKPACK and bag ~= BAG_VIRTUAL) then return end
@@ -345,6 +360,10 @@ function log:CreateRow(index)
     local highlight = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.green, colors.green)
     highlight:SetDrawLevel(1)
     highlight:SetAlpha(0)
+    local separator = style.Backdrop(control, width - 8, 2, 4, 0, colors.green, colors.green)
+    separator:SetDrawLayer(DL_CONTROLS)
+    separator:SetAlpha(0.7)
+    separator:SetHidden(true)
     local icon = style.Control(control, CT_TEXTURE, 17, 17, 4, 2)
     icon:SetDrawLayer(DL_CONTROLS)
     local name = style.Label(control, width - 100, ROW_HEIGHT, 28, 0, 12, colors.text, nil, false, true)
@@ -354,7 +373,8 @@ function log:CreateRow(index)
     control:SetHidden(true)
     control:SetMouseEnabled(true)
     control:SetHandler("OnMouseWheel", self.onWheel)
-    local row = {control = control, icon = icon, name = name, amount = amount, highlight = highlight, background = background}
+    local row = {control = control, icon = icon, name = name, amount = amount,
+        highlight = highlight, background = background, separator = separator}
     BindTooltip(control, function(owner)
         if row.entry and self.settings.showLootTooltips then ShowEntryTooltip(owner, row.entry, self.settings) end
     end)
@@ -381,6 +401,7 @@ function log:LayoutWidth(width)
         row.control:SetWidth(rowWidth)
         row.background:SetWidth(rowWidth)
         row.highlight:SetWidth(rowWidth)
+        row.separator:SetWidth(rowWidth - 8)
         row.name:SetWidth(rowWidth - 72 - (self.settings.showLootIcons and 28 or 5))
         anchor(row.amount, TOPLEFT, row.control, rowWidth - 72, 0)
     end
@@ -471,6 +492,8 @@ function log:Initialize(parent, settings, style)
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
     if type(settings.lootLogEntries) ~= "table" then settings.lootLogEntries = {} end
     self.entries = settings.lootLogEntries
+    self.combatSession = self.entries[1] and self.entries[1].combatSession or 0
+    self.inCombat = false
     self:Trim()
     self:RebuildView()
 
