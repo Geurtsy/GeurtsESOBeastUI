@@ -1430,15 +1430,13 @@ function indicatorLayout.UpdateGear(condition, repair)
     SetThemedColor(label, repair and COLORS.cooldownText or COLORS.text)
 end
 
-local function UpdateIndicators()
+local function UpdateIndicators(foodName, foodTime)
     local visible = playerLayout:UpkeepVisible()
     indicators.control:SetHidden(not visible or playerLayout:IsMode() and playerLayout.mode.progress == 1)
     if not visible then return end
 
-    local foodTime, condition, repair
+    local condition, repair
     if settings.showUpkeepFood then
-        local foodName
-        foodName, foodTime = ReadFoodStatus()
         indicatorLayout.UpdateFood(foodName, foodTime)
     end
     if settings.showUpkeepGear then
@@ -4054,19 +4052,26 @@ function playerLayout.resourceWarning:Create()
     local panel = Backdrop(root, 1, 1, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(panel, 8, false)
     self.panel = panel
+    self.foodLabel = Label(panel, 1, self.rowHeight, 0, 0, 16, COLORS.cooldownText, nil, true, true)
     self.rows = {
         Label(panel, 1, self.rowHeight, 0, 0, 16, COLORS.text, nil, true, true),
         Label(panel, 1, self.rowHeight, 0, 0, 16, COLORS.magicka, nil, true, true),
         Label(panel, 1, self.rowHeight, 0, 0, 16, COLORS.stamina, nil, true, true),
+        self.foodLabel,
     }
     panel:SetHandler("OnUpdate", function(_, now)
         if self.healthSince and settings.playerHealthAlertFlashSpeed > 0 then self:Paint(now) end
+        if self.foodSince then
+            local pulse = (1 + math.cos(2 * math.pi * (now - self.foodSince))) / 2
+            self.foodLabel:SetAlpha(0.45 + 0.55 * pulse)
+        end
     end)
     self:Hide()
 end
 
 function playerLayout.resourceWarning:Hide()
     self.healthSince = nil
+    self.foodSince = nil
     self.panel:SetHidden(true)
 end
 
@@ -4085,8 +4090,8 @@ function playerLayout.resourceWarning:Paint(now)
         {color.r, color.g, color.b, 0.25 + 0.75 * pulse})
 end
 
-function playerLayout.resourceWarning:Update(now, health, magicka, stamina, mounted)
-    if not (health or magicka or stamina) or IsUnitDead(PLAYER) then
+function playerLayout.resourceWarning:Update(now, health, magicka, stamina, mounted, foodMissing)
+    if not (health or magicka or stamina or foodMissing) or IsUnitDead(PLAYER) then
         self:Hide()
         return
     end
@@ -4104,14 +4109,17 @@ function playerLayout.resourceWarning:Update(now, health, magicka, stamina, moun
         AnchorControl(self.panel, TOPLEFT, root, screenWidth * 0.254, screenHeight * 0.305)
     end
 
-    local ratios = { health, magicka, stamina }
-    local captions = { "Low Health", "Low Magicka", mounted and "Low Mount Stamina" or "Low Stamina" }
+    local messages = {
+        health and "Low Health  " .. PercentText(health),
+        magicka and "Low Magicka  " .. PercentText(magicka),
+        stamina and (mounted and "Low Mount Stamina  " or "Low Stamina  ") .. PercentText(stamina),
+        foodMissing and "Eat or Drink",
+    }
     local visibleRows = 0
     for index, label in ipairs(self.rows) do
-        local ratio = ratios[index]
-        label:SetHidden(not ratio)
-        if ratio then
-            local text = captions[index] .. "  " .. PercentText(ratio)
+        local text = messages[index]
+        label:SetHidden(not text)
+        if text then
             local textWidth = width - 2 * self.padding
             if label:GetText() ~= text or label:GetWidth() ~= textWidth then
                 label:SetWidth(textWidth)
@@ -4131,6 +4139,8 @@ function playerLayout.resourceWarning:Update(now, health, magicka, stamina, moun
     end
 
     self.healthSince = health and (self.healthSince or now) or nil
+    if foodMissing and not self.foodSince then self.foodLabel:SetAlpha(1) end
+    self.foodSince = foodMissing and (self.foodSince or now) or nil
     self.panel:SetHeight(2 * self.padding + visibleRows * self.rowHeight)
     self:Paint(now)
     self.panel:SetHidden(false)
@@ -5026,7 +5036,7 @@ local function UpdatePlayer(now, refreshDetails)
     local alertPower
     if mode then
         playerLayout.resourceWarning:Update(now, lowHealth and healthRatio, lowMagicka and magickaRatio,
-            lowStamina and staminaRatio, resources.showingMount)
+            lowStamina and staminaRatio, resources.showingMount, settings.warnMissingFood and indicatorLayout.foodMissing)
     else
         playerLayout.resourceWarning:Hide()
         alertPower = SelectPlayerAlert(lowHealth, lowMagicka, lowStamina)
@@ -5232,9 +5242,15 @@ local function Refresh()
     if not activeCharacter or not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return end
     local now = GetFrameTimeSeconds()
     local refreshDetails = now >= nextDetailRefresh
+    local foodName, foodTime
     if refreshDetails then
         nextDetailRefresh = now + 0.30
         matrix.UpdateChatFrame()
+        local warnMissingFood = playerLayout:IsMode() and settings.warnMissingFood
+        if warnMissingFood or settings.showUpkeepFood and playerLayout:UpkeepVisible() then
+            foodName, foodTime = ReadFoodStatus()
+        end
+        indicatorLayout.foodMissing = warnMissingFood and not foodName
     end
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
@@ -5244,7 +5260,7 @@ local function Refresh()
     if refreshDetails then
         playerLayout.trace.Sample("panels-update", "player", not playerWindow:IsHidden(), "group", not groupWindow:IsHidden(),
             "skills", settings.showSkills, "quickslots", settings.showQuickslots, "indicators", settings.showIndicators)
-        UpdateIndicators()
+        UpdateIndicators(foodName, foodTime)
         if playerLayout:IsMode() then
             matrix.AnchorCompass()
             AnchorIndicators()
@@ -6654,7 +6670,10 @@ local function RegisterSettings()
                 return not settings.showIndicators or activePalette ~= THEMES.matrix
             end),
             { type = "header", name = "Warnings" },
-            Checkbox("Highlight missing food or drink", "warnMissingFood", nil, nil, UpkeepReadoutDisabled("showUpkeepFood")),
+            Checkbox("Highlight missing food or drink", "warnMissingFood",
+                "Highlight the food status and pulse Eat or Drink in the Warning Panel in Geurtsy Mode.", nil, function()
+                    return not settings.geurtsyMode and (not settings.showIndicators or not settings.showUpkeepFood)
+                end),
             Slider("Low bank space warning (free slots)", "lowBankSpaceWarning", 0, 50,
                 "Highlight bank capacity when free slots reach this number. Zero disables the warning.",
                 nil, nil, UpkeepReadoutDisabled("showUpkeepBank")),
