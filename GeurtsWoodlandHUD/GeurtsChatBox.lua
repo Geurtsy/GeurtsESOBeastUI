@@ -15,6 +15,10 @@ local function Matches(tab, category)
     return tab and (not tab.filters or tab.filters[category] == true)
 end
 
+local function IsGuildCategory(category)
+    return category >= CHAT_CATEGORY_GUILD_1 and category <= CHAT_CATEGORY_OFFICER_5
+end
+
 function chat:Initialize(root, settings, style)
     self.root, self.settings, self.style = root, settings, style
     self.messages, self.buttons, self.hiddenContainers = {}, {}, {}
@@ -42,6 +46,9 @@ function chat:Initialize(root, settings, style)
         self:OpenOverflow()
     end)
     self.moreLabel:SetText("…")
+    self.filterButton, self.filterLabel = style.Button(self.tabBar, 104, TAB_HEIGHT, 0, 0, function()
+        if self.filterTab then self:CloseFilters() else self:OpenFilters(self.saved.tabs[self.selected]) end
+    end, {stretch = true})
 
     self.buffer = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "Messages", window, "ZO_KeyboardChatBuffer")
     self.buffer:SetLinkEnabled(true)
@@ -167,7 +174,14 @@ end
 
 function chat:LayoutTabs()
     local tabs = self.saved.tabs
-    local available = self.width - 2 * self.sides
+    local rowWidth = self.width - 2 * self.sides
+    local fullLabel = rowWidth >= 285
+    local filterWidth = fullLabel and 104 or 62
+    local available = rowWidth - filterWidth - GAP
+    self.filterButton:SetWidth(filterWidth)
+    self.filterButton:ClearAnchors()
+    self.filterButton:SetAnchor(RIGHT, self.tabBar, RIGHT, 0, 0)
+    self.filterLabel:SetText(fullLabel and "Filter Channels" or "Filters")
     local width = math.min(103, math.max(50, math.floor((available - SMALL_BUTTON - GAP) / #tabs) - GAP))
     local overflow = #tabs * (width + GAP) + SMALL_BUTTON > available
     local slots = overflow and math.max(1, math.floor((available - 2 * (SMALL_BUTTON + GAP)) / (width + GAP))) or #tabs
@@ -206,6 +220,7 @@ function chat:SelectTab(index)
     self.selected, self.saved.selected = index, index
     self:LayoutTabs()
     self:RenderMessages()
+    if self.filterTab then self:OpenFilters(self.saved.tabs[index]) end
 end
 
 function chat:OpenOverflow()
@@ -221,7 +236,7 @@ function chat:OpenTabMenu(button, index)
     local tab = tabs[index]
     ClearMenu()
     AddMenuItem("Rename tab", function() self:BeginRename(index) end)
-    AddMenuItem("Filter channels", function() self:OpenFilters(button, tab) end)
+    AddMenuItem("Filter Channels", function() self:OpenFilters(tab) end)
     if #tabs > 1 then
         AddMenuItem("Remove tab", function()
             table.remove(tabs, index)
@@ -232,50 +247,134 @@ function chat:OpenTabMenu(button, index)
     ShowMenu(button)
 end
 
-function chat:OpenFilters(button, tab)
-    ClearMenu()
-    AddMenuItem("All channels", function() tab.filters = nil; self:RenderMessages() end)
-    AddMenuItem("Clear channels", function() tab.filters = {}; self:RenderMessages() end)
-    local groups = {
-        {"Say and yell", CHAT_CHANNEL_SAY, CHAT_CHANNEL_YELL},
-        {"Zone", CHAT_CHANNEL_ZONE, CHAT_CHANNEL_ZONE_LANGUAGE_1, CHAT_CHANNEL_ZONE_LANGUAGE_2,
-            CHAT_CHANNEL_ZONE_LANGUAGE_3, CHAT_CHANNEL_ZONE_LANGUAGE_4, CHAT_CHANNEL_ZONE_LANGUAGE_5,
-            CHAT_CHANNEL_ZONE_LANGUAGE_6, CHAT_CHANNEL_ZONE_LANGUAGE_7},
-        {"Group", CHAT_CHANNEL_PARTY},
-        {"Whispers", CHAT_CHANNEL_WHISPER, CHAT_CHANNEL_WHISPER_SENT},
-        {"Guilds", CHAT_CHANNEL_GUILD_1, CHAT_CHANNEL_GUILD_2, CHAT_CHANNEL_GUILD_3, CHAT_CHANNEL_GUILD_4,
-            CHAT_CHANNEL_GUILD_5, CHAT_CHANNEL_OFFICER_1, CHAT_CHANNEL_OFFICER_2, CHAT_CHANNEL_OFFICER_3,
-            CHAT_CHANNEL_OFFICER_4, CHAT_CHANNEL_OFFICER_5},
-        {"Emotes", CHAT_CHANNEL_EMOTE},
-        {"System", CHAT_CHANNEL_SYSTEM},
-    }
-    for _, group in ipairs(groups) do
-        local categories, showing = {}, false
-        for index = 2, 16 do
-            local channel = group[index]
-            if channel then
-                local category = GetChannelCategoryFromChannel(channel)
-                if category and category > 0 then
-                    categories[#categories + 1] = category
-                    showing = showing or Matches(tab, category)
-                end
+function chat:CreateFilterPanel()
+    local style, colors = self.style, self.style.colors
+    local width, height, inset = 328, 344, 12
+    local panel = style.Control(self.control, CT_CONTROL, width, height, 0, 0)
+    panel:SetDrawTier(DT_HIGH)
+    panel:SetClampedToScreen(true)
+    panel:SetMouseEnabled(true)
+    panel:SetHidden(true)
+    self.filterPanel = panel
+    local frame = style.Backdrop(panel, width, height, 0, 0, colors.panel, colors.border)
+    style.RoundPanel(frame)
+
+    local title = style.Label(panel, width - 2 * inset, 21, inset, 8, 15, colors.gold, nil, true, true)
+    title:SetText("Filter Channels")
+    self.filterTabName = style.Label(panel, width - 2 * inset, 18, inset, 29, 12, colors.text, nil, false, true)
+
+    local scroll = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "FilterScroll", panel, "ZO_ScrollContainer")
+    scroll:ClearAnchors()
+    scroll:SetAnchor(TOPLEFT, panel, TOPLEFT, inset, 53)
+    scroll:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -inset, -42)
+    ZO_Scroll_SetUseFadeGradient(scroll, false)
+    self.filterScroll = scroll
+    local body = scroll:GetNamedChild("ScrollChild")
+    body:SetResizeToFitPadding(0, 4)
+    self.filterRows = {}
+
+    local rowWidth, y = width - 2 * inset - 20, 0
+    local function AddSection(name, first, last, belongs)
+        local heading = style.Label(body, rowWidth, 20, 0, y, 11, colors.gold, nil, true, true)
+        heading:SetText(name)
+        y = y + 22
+        for category = first, last do
+            local label = GetString("SI_CHATCHANNELCATEGORIES", category)
+            if label ~= "" and (not belongs or belongs(category)) and not IsChannelCategoryCommunicationRestricted(category) then
+                local button, check = style.Button(body, 22, 19, 0, y, function() self:ToggleCategory(category) end)
+                local text = style.Label(body, rowWidth - 29, 19, 29, y, 12, colors.text, nil, false, true)
+                text:SetText(label)
+                text:SetMouseEnabled(true)
+                text:SetHandler("OnMouseUp", function(_, mouseButton, inside)
+                    if inside and mouseButton == MOUSE_BUTTON_INDEX_LEFT then self:ToggleCategory(category) end
+                end)
+                self.filterRows[#self.filterRows + 1] = {category = category, check = check, label = text, name = label}
+                y = y + 23
             end
         end
-        if #categories > 0 then
-            AddMenuItem((showing and "✓ " or "    ") .. group[1], function()
-                if not tab.filters then
-                    tab.filters = {}
-                    for category = 1, GetNumChatCategories() do tab.filters[category] = true end
-                end
-                for _, category in ipairs(categories) do tab.filters[category] = not showing end
-                self:RenderMessages()
-            end)
+        y = y + 6
+    end
+
+    AddSection("Channels", CHAT_CATEGORY_HEADER_CHANNELS, CHAT_CATEGORY_HEADER_COMBAT - 1,
+        function(category) return not IsGuildCategory(category) end)
+    AddSection("Guilds", CHAT_CATEGORY_GUILD_1, CHAT_CATEGORY_OFFICER_5)
+    AddSection("Combat and rewards", CHAT_CATEGORY_HEADER_COMBAT, GetNumChatCategories())
+
+    local _, all = style.Button(panel, 62, 22, inset, height - 33, function()
+        self:SetChannelFilters(nil)
+    end)
+    all:SetText("All")
+    local _, none = style.Button(panel, 62, 22, inset + 68, height - 33, function()
+        self:SetChannelFilters({})
+    end)
+    none:SetText("None")
+    local _, done = style.Button(panel, 68, 22, width - inset - 68, height - 33, function()
+        self:CloseFilters()
+    end)
+    done:SetText("Done")
+end
+
+function chat:OpenFilters(tab)
+    if not self.filterPanel then self:CreateFilterPanel() end
+    self.filterTab = tab
+    self.filterTabName:SetText(tab.name)
+    local scale = self.control:GetScale()
+    local above = self.control:GetTop() - self.root:GetTop()
+    local point, relative, offset = BOTTOMLEFT, TOPLEFT, -GAP
+    if above < self.filterPanel:GetHeight() * scale
+        and above < self.root:GetBottom() - self.control:GetBottom() then
+        point, relative, offset = TOPLEFT, BOTTOMLEFT, GAP
+    end
+    self.filterPanel:ClearAnchors()
+    self.filterPanel:SetAnchor(point, self.control, relative, 0, offset)
+    self.filterPanel:SetHidden(false)
+    self.filterScroll:GetNamedChild("ScrollBar"):SetValue(0)
+    self:RefreshFilterRows()
+end
+
+function chat:CloseFilters()
+    self.filterTab = nil
+    if self.filterPanel then self.filterPanel:SetHidden(true) end
+end
+
+function chat:RefreshFilterRows()
+    local tab = self.filterTab
+    for _, row in ipairs(self.filterRows) do
+        local category = row.category
+        row.check:SetText(Matches(tab, category) and "✓" or "")
+        if IsGuildCategory(category) then
+            local officer = category >= CHAT_CATEGORY_OFFICER_1
+            local index = category - (officer and CHAT_CATEGORY_OFFICER_1 or CHAT_CATEGORY_GUILD_1) + 1
+            local guildId = index <= GetNumGuilds() and GetGuildId(index)
+            local name = guildId and guildId > 0 and GetGuildName(guildId)
+            row.label:SetText(name and (officer and name .. " (Officer)" or name) or row.name)
         end
     end
-    ShowMenu(button)
+end
+
+function chat:SetChannelFilters(filters)
+    local tab = self.filterTab
+    if not tab then return end
+    tab.filters = filters
+    if tab == self.saved.tabs[self.selected] then self:RenderMessages() end
+    self:RefreshFilterRows()
+end
+
+function chat:ToggleCategory(category)
+    local tab = self.filterTab
+    if not tab then return end
+    local enabled = Matches(tab, category)
+    local filters = tab.filters
+    if not filters then
+        filters = {}
+        for id = 1, GetNumChatCategories() do filters[id] = true end
+    end
+    if enabled then filters[category] = nil else filters[category] = true end
+    self:SetChannelFilters(filters)
 end
 
 function chat:BeginRename(index)
+    self:CloseFilters()
     if self.native:IsTextEntryOpen() then self.native:CloseTextEntry(true) end
     self.renaming = index or 0
     self.mounted.control:SetHidden(true)
@@ -413,6 +512,7 @@ function chat:SetEnabled(enabled, native, locked)
             self:RenderMessages()
         else
             self:FinishRename(false)
+            self:CloseFilters()
             self:RestoreNative()
             self:RestoreComposer()
             for control, hidden in pairs(self.hiddenContainers) do control:SetHidden(hidden) end
@@ -437,6 +537,7 @@ end
 
 function chat:SetCombat(active, onMessage, onOpen)
     self.combat, self.onCombatMessage, self.onCombatOpen = active, onMessage, onOpen
+    if active and self.filterTab and not self:IsEditing() then self:CloseFilters() end
     self:RefreshVisibility()
 end
 

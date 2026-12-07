@@ -5824,7 +5824,7 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     }, function() playerLayout:ExpandRightPanel("loot") end)
     GeurtsWoodlandChatBox:Initialize(root, settings, {
-        Control = Control, Backdrop = Backdrop, Button = CreateHudButton, Color = SetThemedColor,
+        Control = Control, Backdrop = Backdrop, Button = CreateHudButton, Label = Label, Color = SetThemedColor,
         Anchor = AnchorControl, RoundPanel = matrix.RoundPanel, colors = COLORS, font = matrix.font,
         panels = playerLayout.panels, Inset = playerLayout.HudEdgeInset,
         DockWidth = function() return playerLayout:SideColumnWidth() end,
