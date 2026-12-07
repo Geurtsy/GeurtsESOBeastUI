@@ -312,7 +312,7 @@ local playerLayout = {
 }
 local groupLayout = {
     widthRatio = 1, controls = {}, size = 0, members = {},
-    explorationHeight = 178, combatHeight = 110, buffSize = 23,
+    explorationHeight = 178, combatHeight = 68, buffSize = 23,
     roleOrder = { [LFG_ROLE_TANK] = 1, [LFG_ROLE_HEAL] = 2, [LFG_ROLE_DPS] = 3 },
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
 }
@@ -3478,18 +3478,12 @@ function groupLayout.SetHealth(meter, ratio)
 end
 
 function groupLayout.CreateCombatMeters(card)
-    local control = Control(card, CT_CONTROL, 200, 47, 8, 58)
-    local healthTitle = Label(control, 70, 13, 0, 0, 12, COLORS.green, nil, true)
-    healthTitle:SetText("Health")
-    local shieldTitle = Label(control, 70, 13, 0, 24, 12, COLORS.shield, nil, true)
-    shieldTitle:SetText("Shield")
-    local healthValue = Label(control, 126, 13, 74, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true)
-    local shieldValue = Label(control, 126, 13, 74, 24, 12, COLORS.text, TEXT_ALIGN_RIGHT, true)
+    local control = Control(card, CT_CONTROL, 200, 32, 8, 29)
     control:SetHidden(true)
     return {
-        control = control, healthValue = healthValue,
-        health = groupLayout.CreateMeter(control, 11, 0, 13),
-        shield = {value = shieldValue, meter = groupLayout.CreateMeter(control, 10, 0, 37, true)},
+        control = control,
+        health = groupLayout.CreateMeter(control, 14, 0, 0),
+        shield = groupLayout.CreateMeter(control, 12, 0, 20, true),
     }
 end
 
@@ -3519,24 +3513,22 @@ end
 function groupLayout.FadeModeContent(row)
     if not row or not row.combatMeters then return end
     local progress = playerLayout.mode.progress
+    local detailAlpha = 1 - alertResize.Ease(Clamp(progress / 0.45, 0, 1))
     local combatStart = row.playerDetails and 0.45 or 0.6
     local combatAlpha = alertResize.Ease(Clamp((progress - combatStart) / (1 - combatStart), 0, 1))
     local meters = row.combatMeters.control
     meters:SetHidden(combatAlpha == 0)
     meters:SetAlpha(combatAlpha)
-    if not row.playerDetails and combatAlpha > 0 then
-        local metersY = math.min(58, row.contentHeight - 52)
-        if controlLayout[meters].y ~= metersY then AnchorControl(meters, TOPLEFT, row.control, 8, metersY) end
+    if row.label then
+        row.label:SetHidden(detailAlpha == 0)
+        row.label:SetAlpha(detailAlpha)
+        local nameTop = playerLayout.mode.Mix(activePalette == THEMES.matrix and 17 or 4, 6, progress)
+        if controlLayout[row.name].y ~= nameTop then AnchorControl(row.name, TOPLEFT, row.control, 8, nameTop) end
     end
     if row.playerDetails then
-        local detailAlpha = 1 - alertResize.Ease(Clamp(progress / 0.45, 0, 1))
         local details = row.playerDetails.control
         details:SetHidden(detailAlpha == 0)
         details:SetAlpha(detailAlpha)
-        row.className:SetHidden(combatAlpha == 0)
-        row.className:SetAlpha(combatAlpha)
-        row.roleName:SetHidden(combatAlpha == 0)
-        row.roleName:SetAlpha(combatAlpha)
 
         local action = row.action
         local actionY = row.contentHeight - (row.detailsAt or 25) - 24
@@ -3553,14 +3545,10 @@ function groupLayout.FadeModeContent(row)
     end
 end
 
-function groupLayout.UpdateCombatMeters(row, unit, current, maximum, status)
+function groupLayout.UpdateCombatMeters(row, unit, current, maximum)
     local meters = row.combatMeters
-    local ratio = Ratio(current, maximum)
-    local percent = NumberText(math.floor(ratio * 100 + 0.5)) .. " percent"
-    meters.healthValue:SetText(unit and (NumberText(current) .. "  " .. percent) or status)
-    groupLayout.SetHealth(meters.health, ratio)
-    SetShield(meters.shield, unit and ReadShield(unit) or nil, maximum)
-    if not unit then meters.shield.value:SetText("Unavailable") end
+    groupLayout.SetHealth(meters.health, Ratio(current, maximum))
+    SetMeter(meters.shield, Ratio(unit and ReadShield(unit), maximum), unpack(COLORS.shield))
     groupLayout.FadeModeContent(row)
 end
 
@@ -3571,6 +3559,7 @@ function groupLayout.SetRowMode(row, mode)
     row.health.track.control:SetHidden(mode)
     row.shield.control:SetHidden(mode or not settings.showGroupShield)
     row.maximum:SetHidden(mode)
+    row.className:SetHidden(mode)
     SetLayoutWidth(row.name, mode and 200 or 147)
     SetLayoutWidth(row.className, mode and 200 or 114)
     AnchorControl(row.name, TOPLEFT, row.card, 8, mode and 6 or 4)
@@ -3588,9 +3577,6 @@ function groupLayout.SetRowMode(row, mode)
     elseif not mode and row.combatMeters then
         row.combatMeters.control:SetHidden(true)
         row.playerDetails.control:SetHidden(true)
-        row.className:SetHidden(false)
-        row.className:SetAlpha(1)
-        row.roleName:SetAlpha(1)
     end
     if not mode and action then
         action.button:SetAlpha(1)
@@ -3932,7 +3918,7 @@ local function SetGroupMemberName(row, name, role, levelText, mode)
         end
     end
     row.roleName:SetText(roleText)
-    row.roleName:SetHidden(not mode and not settings.showGroupRoles)
+    row.roleName:SetHidden(mode or not settings.showGroupRoles)
     row.name:SetText(name)
 end
 
@@ -4438,7 +4424,15 @@ function groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     if not self.companion then self.companion = self.CreateCompanionRow() end
     local row = self.companion
     local mode = playerLayout:IsMode()
-    local inCombat = mode and playerLayout.mode.target == 1
+    if row.modeLayout ~= mode then
+        row.modeLayout = mode
+        SetLayoutWidth(row.name, mode and 200 or 147)
+        if not mode then
+            matrix.PositionCompanion(row)
+            row.label:SetAlpha(1)
+            row.label:SetHidden(false)
+        end
+    end
     local buffUnit = settings.showCompanionBuffs and maximum > 0 and unit or nil
     if refreshBuffs or row.buffUnit ~= buffUnit then
         UpdateBuffs(row.buffs, buffUnit, now, buffUnit ~= nil)
@@ -4459,11 +4453,10 @@ function groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     row.maximum:SetText(settings.showCompanionMaxHealth and maximum > 0 and "Max " .. NumberText(maximum) or "")
     row.maximum:SetHidden(mode)
     row.percent:SetHidden(mode)
-    row.label:SetHidden(inCombat)
     row.health.track.control:SetHidden(mode)
     if mode then
         if not row.combatMeters then row.combatMeters = self.CreateCombatMeters(row.control) end
-        self.UpdateCombatMeters(row, maximum > 0 and unit, current, maximum, "Away")
+        self.UpdateCombatMeters(row, maximum > 0 and unit, current, maximum)
     else
         if row.combatMeters then row.combatMeters.control:SetHidden(true) end
         self.SetHealth(row.health, ratio)
@@ -4505,6 +4498,9 @@ end
 function groupLayout:PositionFrames()
     local mode = playerLayout:IsMode()
     local firstY = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
+    if mode then firstY = firstY * (1 - playerLayout.mode.progress) end
+    groupHeading:SetHidden(firstY == 0)
+    groupHeading:SetAlpha(firstY / GROUP_HEADING_HEIGHT)
     local rowCount = self.size + (self.companionVisible and 1 or 0)
     local companionFirst = self.companionVisible and settings.companionPlacement ~= "last"
     local companionIndex = self.companionVisible and (companionFirst and 1 or rowCount)
@@ -4691,7 +4687,6 @@ local function UpdateGroup(now, refreshBuffs)
     local visible = size > 0 or groupLayout.companionVisible
     groupWindow:SetHidden(not visible)
     if not visible then return end
-    groupHeading:SetHidden(size == 0 or not settings.showGroupHeading)
     local countFormat = mode and "GROUP   %d OF %d" or "GROUP   %d / %d"
     groupHeading:SetText(size < rosterSize and string.format(countFormat, size, rosterSize) or string.format("GROUP   %d", size))
     local removalMode = size > 0 and ownTag and groupActions.RemovalMode()
@@ -4724,7 +4719,10 @@ local function UpdateGroup(now, refreshBuffs)
         local lowHealth = (not mode or inCombat) and settings.groupHealthAlerts and hasHealth and ratio < alertThreshold
             and (current > 0 or settings.alertDefeatedGroupMembers)
         local name = settings.groupNameFormat == "account" and account ~= "" and account or UnitName(unit)
-        if mode then
+        if inCombat then
+            local characterName = GetUnitName(unit)
+            name = zo_strformat(SI_UNIT_NAME, characterName and characterName ~= "" and characterName or character)
+        elseif mode then
             name = groupLayout.PlainAccountName(name)
         elseif settings.showGroupLeaderMark and member.leader then
             name = "◆ " .. name
@@ -4744,8 +4742,9 @@ local function UpdateGroup(now, refreshBuffs)
             if (not inCombat or playerLayout.mode.progress < 0.45) and updateDetails then
                 groupLayout.UpdatePlayerDetails(row, member, account, online, nearby, className)
             end
-            if not inCombat then row.name.tooltip = row.detailsTooltip end
-            groupLayout.UpdateCombatMeters(row, hasHealth and unit, current, maximum, online and "Away" or "Offline")
+            row.name.tooltip = not inCombat and row.detailsTooltip or nil
+            if inCombat and hoveredSlot and hoveredSlot.frame == row.name then CloseHoveredTooltip() end
+            groupLayout.UpdateCombatMeters(row, hasHealth and unit, current, maximum)
         else
             row.percent:SetHidden(false)
             row.percent:SetText(hasHealth and (settings.groupPercent and PercentText(ratio) or "") or (online and "Away" or "Offline"))
