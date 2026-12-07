@@ -1666,12 +1666,35 @@ function matrix.SetCompassChromeHidden(hidden)
     end
 end
 
+function matrix.UpdateCompassBossBar()
+    local compass, frame = matrix.compass, COMPASS_FRAME
+    if not frame or not frame.SetBossBarHiddenForReason then return false end
+
+    if compass.bossBarFrame ~= frame then
+        compass.bossBarFrame = frame
+        compass.bossBarSuppressed = false
+        -- Native HUD styles reapply their offsets when boss state or input mode changes.
+        SecurePostHook(frame, "ApplyStyle", function()
+            if playerLayout:IsMode() and compass.available then matrix.AnchorCompass() end
+        end)
+    end
+
+    local suppressed = playerLayout:IsMode()
+    if compass.bossBarSuppressed ~= suppressed then
+        compass.bossBarSuppressed = suppressed
+        frame:SetBossBarHiddenForReason(ADDON, suppressed)
+    end
+    return suppressed
+end
+
 function matrix.UpdateCompass(refreshLayout)
     local compass = matrix.compass
     local native = ZO_Compass
+    local bossBarSuppressed = matrix.UpdateCompassBossBar()
+    local bossBarShowing = not bossBarSuppressed and COMPASS_FRAME and COMPASS_FRAME:GetBossBarActive()
     local available = not not (ticking and native and ZO_CompassFrame
         and not native:IsControlHidden() and not ZO_CompassFrame:IsControlHidden()
-        and not (COMPASS_FRAME and COMPASS_FRAME:GetBossBarActive()))
+        and not bossBarShowing)
     local availabilityChanged = compass.available ~= available
     compass.available = available
     local active = available and settings.replaceDefaultCompass and activePalette == THEMES.matrix
@@ -5355,8 +5378,6 @@ function playerLayout:FadeModeCompass()
     local mode, frame = self.mode, ZO_CompassFrame
     if not frame then return end
     local progress = ticking and self:IsMode() and mode.progress or 0
-    -- ESO swaps the compass for its boss health bar during boss encounters.
-    if COMPASS_FRAME and COMPASS_FRAME:GetBossBarActive() then progress = 0 end
     if progress > 0 then
         mode.compassAlpha = mode.compassAlpha or frame:GetAlpha()
         frame:SetAlpha(mode.compassAlpha * (1 - progress))
