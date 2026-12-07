@@ -12,6 +12,7 @@ local FILTER_WIDTH, COMPACT_FILTER_WIDTH = 136, 74
 local BUTTON_STYLE = {stretch = true, fontSize = 14}
 local ICON_STYLE = {stretch = true, fontSize = 17}
 local COMPOSER_INSET = 2
+local CHANNEL_BUTTON_WIDTH, CHANNEL_COLUMNS, CHANNEL_INSET = 96, 3, 8
 local DETAIL_FIELDS = {"role", "class", "level", "rank"}
 local PLAYER_CATEGORIES = {}
 
@@ -417,6 +418,7 @@ function chat:LayoutTabs()
 end
 
 function chat:SelectTab(index)
+    self:CloseChannelPicker()
     self.selected, self.saved.selected = index, index
     self:LayoutTabs()
     self:RenderMessages()
@@ -551,6 +553,7 @@ function chat:CreateFilterPanel()
 end
 
 function chat:OpenFilters(tab)
+    self:CloseChannelPicker()
     if not self.filterPanel then self:CreateFilterPanel() end
     self.filterTab = tab
     self.filterTabName:SetText(tab.name)
@@ -690,6 +693,7 @@ end
 
 function chat:OpenNewTabDialog()
     if not self.active or #self.saved.tabs >= TAB_LIMIT or ZO_Dialogs_IsShowingDialog() then return end
+    self:CloseChannelPicker()
     ClearMenu()
     self:CloseFilters()
     self:FinishRename(false)
@@ -909,6 +913,113 @@ function chat:RenderMessages()
     self:SyncMessageExtent()
 end
 
+local function IsChannelAvailable(channel)
+    return channel and (not channel.requires or channel.requires(channel.id))
+        and not IsChannelCategoryCommunicationRestricted(GetChannelCategoryFromChannel(channel.id))
+end
+
+function chat:CloseChannelPicker()
+    if self.channelPicker and not self.channelPicker:IsHidden() then
+        self.channelPicker:SetHidden(true)
+        EVENT_MANAGER:UnregisterForEvent(NAME .. "ChannelPicker", EVENT_GLOBAL_MOUSE_DOWN)
+    end
+end
+
+function chat:ChooseChannel(switch)
+    self:CloseChannelPicker()
+    if not self.active or not self.mounted then return end
+    local native = self.native
+    local channel = native.switchLookup[switch]
+    if not IsChannelAvailable(channel) then return end
+
+    if channel.target then
+        native:StartTextEntry(switch .. " ", nil, nil, true)
+    else
+        native:StartTextEntry(native.textEntry:GetText(), channel.id, nil, true)
+    end
+end
+
+function chat:ToggleChannelPicker()
+    if self.channelPicker and not self.channelPicker:IsHidden() then
+        self:CloseChannelPicker()
+        return
+    end
+    if ZO_Dialogs_IsShowingDialog() then return end
+
+    ClearMenu()
+    self:CloseFilters()
+    self:HideMessageTooltip()
+    local native = self.native
+    local switches = {}
+    for id in pairs(native.channelData) do
+        local switch = native.switchLookup[id]
+        if switch and IsChannelAvailable(native.switchLookup[switch]) then
+            switches[#switches + 1] = switch
+        end
+    end
+    if #switches == 0 then return end
+
+    table.sort(switches)
+    local picker, style = self.channelPicker, self.style
+    local colors = style.colors
+    if not picker then
+        picker = style.Control(self.control, CT_CONTROL, 1, 1, 0, 0)
+        picker:SetDrawTier(DT_HIGH)
+        picker:SetInheritAlpha(false)
+        picker:SetClampedToScreen(true)
+        picker:SetMouseEnabled(true)
+        picker:SetHidden(true)
+        local backing = style.Backdrop(picker, 1, 1, 0, 0, colors.panel, colors.border)
+        backing:ClearAnchors()
+        backing:SetAnchorFill(picker)
+        style.RoundPanel(backing)
+        self.channelPicker, self.channelButtons = picker, {}
+    end
+
+    local columns = math.min(CHANNEL_COLUMNS, #switches)
+    local rows = math.ceil(#switches / columns)
+    picker:SetDimensions(2 * CHANNEL_INSET + columns * CHANNEL_BUTTON_WIDTH + (columns - 1) * GAP,
+        2 * CHANNEL_INSET + rows * BUTTON_HEIGHT + (rows - 1) * GAP)
+    picker:ClearAnchors()
+    picker:SetAnchor(BOTTOMLEFT, self.composer, TOPLEFT, 0, -GAP)
+
+    local current = native:GetCurrentChannelData()
+    for index, switch in ipairs(switches) do
+        local entry = self.channelButtons[index]
+        if not entry then
+            entry = {}
+            local button, label = style.Button(picker, CHANNEL_BUTTON_WIDTH, BUTTON_HEIGHT, 0, 0,
+                function() self:ChooseChannel(entry.switch) end, BUTTON_STYLE)
+            local selected = style.Backdrop(button, CHANNEL_BUTTON_WIDTH, BUTTON_HEIGHT, 0, 0,
+                colors.counterBackground, colors.green)
+            selected:ClearAnchors()
+            selected:SetAnchorFill(button)
+            selected:SetDrawLayer(DL_CONTROLS)
+            selected:SetMouseEnabled(false)
+            entry.button, entry.label, entry.selected = button, label, selected
+            self.channelButtons[index] = entry
+        end
+        entry.switch = switch
+        local channel = native.switchLookup[switch]
+        local r, g, b = ZO_ChatSystem_GetCategoryColorFromChannel(channel.id)
+        entry.label:SetText(switch)
+        entry.label:SetColor(r, g, b, 1)
+        entry.selected:SetHidden(not current or current.id ~= channel.id)
+        local column, row = (index - 1) % columns, math.floor((index - 1) / columns)
+        style.Anchor(entry.button, TOPLEFT, picker, CHANNEL_INSET + column * (CHANNEL_BUTTON_WIDTH + GAP),
+            CHANNEL_INSET + row * (BUTTON_HEIGHT + GAP))
+        entry.button:SetHidden(false)
+    end
+    for index = #switches + 1, #self.channelButtons do self.channelButtons[index].button:SetHidden(true) end
+
+    picker:SetHidden(false)
+    EVENT_MANAGER:RegisterForEvent(NAME .. "ChannelPicker", EVENT_GLOBAL_MOUSE_DOWN, function()
+        if not MouseIsOver(picker) and not MouseIsOver(native.textEntry.channelLabel) then
+            self:CloseChannelPicker()
+        end
+    end)
+end
+
 function chat:IsEditing()
     return self.active and (self.renaming ~= nil or self.native:IsTextEntryOpen())
 end
@@ -956,6 +1067,19 @@ function chat:RestoreComposer()
 end
 
 function chat:HookNative(native)
+    ZO_PreHook(native, "ShowTextEntryMenu", function()
+        if self.active and self.mounted then
+            self:ToggleChannelPicker()
+            return true
+        end
+    end)
+    ZO_PreHookHandler(native.textEntry:GetEditControl(), "OnEscape", function()
+        if self.channelPicker and not self.channelPicker:IsHidden() then
+            self:CloseChannelPicker()
+            return true
+        end
+    end)
+
     -- ChatTabSelector can send formatted player messages straight to the native container.
     SecurePostHook(native.primaryContainer, "AddEventMessageToContainer", function(_, message, category, _, color)
         if CHAT_ROUTER:GetFireCallbackDepth() == 0 then
@@ -996,6 +1120,7 @@ function chat:SetEnabled(enabled, native, locked)
         if not enabled then
             self:FinishRename(false)
             self:CloseFilters()
+            self:CloseChannelPicker()
             if self.newTabDialog then ZO_Dialogs_ReleaseDialog(NEW_TAB_DIALOG) end
             self:RestoreNative()
             self:RestoreComposer()
@@ -1035,6 +1160,10 @@ function chat:RefreshVisibility()
     end
     local editing = nativeEditing or self.renaming ~= nil
     self.control:SetHidden(self.combat and not editing)
+    if self.channelPicker and not self.channelPicker:IsHidden()
+        and (self.control:IsHidden() or not (nativeEditing or IsGameCameraUIModeActive())) then
+        self:CloseChannelPicker()
+    end
     if editing and not self.wasEditing and self.onCombatOpen then self.onCombatOpen() end
     self.wasEditing = editing
     local mouse = not self.control:IsHidden() and MouseIsOver(self.control)
