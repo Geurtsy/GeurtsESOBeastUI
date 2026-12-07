@@ -4501,7 +4501,7 @@ end
 
 function groupLayout:AnchorWindow()
     groupWindow:ClearAnchors()
-    local left = playerLayout:IsMode() and 0 or settings.groupLeft
+    local left = playerLayout:IsMode() and playerLayout.panels:PanelGap() or settings.groupLeft
     groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, left, settings.groupTop)
 end
 
@@ -4522,6 +4522,7 @@ function groupLayout:FitAboveChat(scale, left, right, bottom)
 end
 
 function groupLayout:PositionFrames()
+    local mode = playerLayout:IsMode()
     local firstY = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
     local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
     local rowCount = self.size + (self.companionVisible and 1 or 0)
@@ -4548,7 +4549,7 @@ function groupLayout:PositionFrames()
         end
         local rowX, cardY = columnX + paddingX * rowScale, rowY + paddingY * rowScale
         if row == self.companion then
-            rowX = rowX + settings.companionOffsetX
+            if not mode then rowX = rowX + settings.companionOffsetX end
             cardY = cardY + settings.companionOffsetY
         end
         if row.x ~= rowX or row.y ~= cardY then
