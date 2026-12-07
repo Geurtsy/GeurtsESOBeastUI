@@ -1499,43 +1499,9 @@ function matrix.UpdateCompass(refreshLayout)
     end
 end
 
-function indicatorLayout.SelectInventoryFilter(filter)
-    local backpack = PLAYER_INVENTORY.inventories[INVENTORY_BACKPACK]
-    INVENTORY_MENU_BAR.modeBar:SelectFragment(SI_INVENTORY_MODE_ITEMS)
-    if backpack.currentContext == "playerInventoryTextSearch" and backpack.searchBox:GetText() ~= "" then
-        backpack.searchBox:SetText("")
-    end
-    ZO_MenuBar_SelectDescriptor(backpack.filterBar, ITEM_TYPE_DISPLAY_CATEGORY_CONSUMABLE, true)
-    ZO_MenuBar_SelectDescriptor(backpack.subFilterBar, filter, true)
-end
-
-function indicatorLayout.OnInventoryState(_, state)
-    if state == SCENE_SHOWN then
-        local request = indicatorLayout.inventoryRequest
-        indicatorLayout.inventoryRequest = nil
-        if request and GetFrameTimeSeconds() <= request.expires then
-            indicatorLayout.SelectInventoryFilter(request.filter)
-        end
-    elseif state == SCENE_HIDDEN then
-        indicatorLayout.inventoryRequest = nil
-    end
-end
-
-function indicatorLayout.OpenInventory(filter)
-    playerLayout.trace.Event("inventory-shortcut", filter)
-    local scene = SCENE_MANAGER:GetScene("inventory")
-    if not scene or not MAIN_MENU_KEYBOARD or not PLAYER_INVENTORY or not INVENTORY_MENU_BAR then return end
-    local state = scene:GetState()
-    if state == SCENE_SHOWN then
-        indicatorLayout.SelectInventoryFilter(filter)
-        return
-    end
-    if not indicatorLayout.watchingInventory then
-        scene:RegisterCallback("StateChange", indicatorLayout.OnInventoryState)
-        indicatorLayout.watchingInventory = true
-    end
-    indicatorLayout.inventoryRequest = { filter = filter, expires = GetFrameTimeSeconds() + 5 }
-    if state ~= SCENE_SHOWING then MAIN_MENU_KEYBOARD:ShowScene("inventory") end
+function indicatorLayout.CloseShortcuts()
+    GeurtsWoodlandConsumables:Close()
+    GeurtsWoodlandEquipmentRepair:Close()
 end
 
 function playerLayout:CreatePerformanceMonitor()
@@ -1828,7 +1794,7 @@ local function CreateIndicators()
     local background = Backdrop(panel, width, 1, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(background)
     panel:SetClampedToScreen(true)
-    panel:SetHandler("OnEffectivelyHidden", function() GeurtsWoodlandConsumables:Close() end)
+    panel:SetHandler("OnEffectivelyHidden", indicatorLayout.CloseShortcuts)
     local function CreateReadout(key, title, shortTitle)
         local caption = Label(panel, 1, 17, 0, 0, 12, COLORS.gold, nil, true, true)
         local value = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, key ~= "showUpkeepFood")
@@ -1863,13 +1829,15 @@ local function CreateIndicators()
     for index, shortcut in ipairs({
         { text = "Eat", consumable = "food", key = "showEatShortcut" },
         { text = "Drink", consumable = "drink", key = "showDrinkShortcut" },
-        { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM, key = "showRepairShortcut" },
+        { text = "Repair", key = "showRepairShortcut" },
     }) do
         local button, label = CreateHudButton(panel, buttonWidth, buttonHeight, 0, 65, function()
             if shortcut.consumable then
+                GeurtsWoodlandEquipmentRepair:Close()
                 GeurtsWoodlandConsumables:Open(shortcut.consumable)
             else
-                indicatorLayout.OpenInventory(shortcut.filter)
+                GeurtsWoodlandConsumables:Close()
+                GeurtsWoodlandEquipmentRepair:Toggle()
             end
         end, buttonStyle)
         matrix.Caption(label, shortcut.text)
@@ -5602,7 +5570,6 @@ function playerLayout.SuspendForTransition(event)
     indicatorLayout.target:Forget()
     GeurtsWoodlandQuestTravel.Suspend()
     UpdateRunning()
-    indicatorLayout.inventoryRequest = nil
     StopGroupPreview()
     StopSkillPreview()
     StopPlayerAlertPreview()
@@ -5789,10 +5756,11 @@ local function CreateUI()
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, colors = COLORS,
     }, settings)
     GeurtsWoodlandConsumables:Initialize(root, panelStyle)
+    GeurtsWoodlandEquipmentRepair:Initialize(root, panelStyle, ReadEquipmentCondition)
     HUD_UI_SCENE:RegisterCallback("StateChange", function(_, newState)
         if newState == SCENE_HIDING then
             GeurtsWoodlandQuickslotPicker:Close()
-            GeurtsWoodlandConsumables:Close()
+            indicatorLayout.CloseShortcuts()
         end
     end)
     for _, callback in ipairs({"OnKeybindingSet", "OnKeybindingCleared", "OnKeybindingsLoaded", "OnInputLanguageChanged"}) do
