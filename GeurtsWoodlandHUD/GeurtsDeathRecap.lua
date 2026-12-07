@@ -7,6 +7,7 @@ local MAX_EVENTS = 8192
 local EVENT_ROWS = 6
 local FADE_IN_MS = 2000
 local PANEL_WIDTH, PANEL_HEIGHT = 912, 724
+local VIEWPORT_FRACTION, MAX_WIDTH_RATIO = 0.88, 2
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PLAYER = "player"
 
@@ -115,11 +116,23 @@ end
 function recap:CreateView()
     local style = self.style
     local colors = style.colors
+    self.horizontalLayout = {}
+    self.widthRatio = 1
+    self.viewportWidth, self.viewportHeight = nil, nil
+    local function TrackWidth(control, parent, width, x, y)
+        self.horizontalLayout[#self.horizontalLayout + 1] = {
+            control = control, parent = parent, width = width, x = x, y = y,
+        }
+        return control
+    end
+    local function Backdrop(parent, width, height, x, y, fill, edgeColor)
+        return TrackWidth(style.Backdrop(parent, width, height, x, y, fill, edgeColor), parent, width, x, y)
+    end
     local function Label(parent, text, x, y, width, height, size, color, align, bold)
         local label = style.Label(parent, width, height, x, y, size, color or colors.text, align, bold, true)
         label:SetDrawLayer(DL_TEXT)
         label:SetText(text)
-        return label
+        return TrackWidth(label, parent, width, x, y)
     end
 
     local root = WINDOW_MANAGER:CreateTopLevelWindow(NAME .. "Window")
@@ -141,19 +154,22 @@ function recap:CreateView()
 
     local title = Label(panel, "You died", 28, 18, 410, 50, 34, colors.gold, nil, true)
     style.Caption(title, "You died")
-    local _, toggleLabel = style.Button(panel, 270, 35, 614, 28, function() self:SetOpen(false) end,
-        {rounded = true, text = colors.gold})
+    local toggle, toggleLabel = style.Button(panel, 270, 35, 614, 28, function() self:SetOpen(false) end,
+        {rounded = true, stretch = true, text = colors.gold})
+    TrackWidth(toggle, panel, 270, 614, 28)
     style.SetLabelSize(toggleLabel, 16)
     self.toggleLabel = toggleLabel
     self.shade:SetMouseEnabled(true)
 
     local stats = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 505, 0, 70)
-    style.Backdrop(stats, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
+    self.statsPanel = stats
+    Backdrop(stats, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
     self.lookbackLabel = Label(stats, "", 28, 8, 290, 24, 17, colors.gold, nil, true)
     Label(stats, MIN_LOOKBACK .. "s", 328, 8, 30, 24, 14, colors.muted, TEXT_ALIGN_RIGHT)
     Label(stats, MAX_LOOKBACK .. "s", 848, 8, 36, 24, 14, colors.muted)
-    style.Backdrop(stats, 470, 2, 368, 19, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
+    Backdrop(stats, 470, 2, 368, 19, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
     local slider = style.Control(stats, CT_SLIDER, 470, 26, 368, 7)
+    TrackWidth(slider, stats, 470, 368, 7)
     slider:SetOrientation(ORIENTATION_HORIZONTAL)
     slider:SetThumbFlushWithExtents(true)
     slider:SetThumbTexture(SLIDER_THUMB, SLIDER_THUMB, SLIDER_THUMB, 12, 18, 0, 0, 1, 1)
@@ -176,7 +192,7 @@ function recap:CreateView()
     self.statLabels = {}
     for index, title in ipairs(statTitles) do
         local x = 28 + (index - 1) * 290
-        local card = style.Backdrop(stats, 276, 68, x, 42, colors.counterBackground, colors.border)
+        local card = Backdrop(stats, 276, 68, x, 42, colors.counterBackground, colors.border)
         style.RoundPanel(card, 5, false)
         Label(card, title, 12, 5, 252, 23, 16, colors.muted)
         self.statLabels[index] = Label(card, "", 12, 27, 252, 36, 28, colors[eventColors[statKeys[index]]], nil, true)
@@ -190,7 +206,7 @@ function recap:CreateView()
     self.rows = {}
     for index = 1, EVENT_ROWS do
         local fill = index % 2 == 0 and colors.panel or colors.counterBackground
-        local row = style.Backdrop(stats, 856, 41, 28, 182 + (index - 1) * 43, fill, fill)
+        local row = Backdrop(stats, 856, 41, 28, 182 + (index - 1) * 43, fill, fill)
         row:SetDrawLayer(DL_CONTROLS)
         local icon = WINDOW_MANAGER:CreateControl(nil, row, CT_TEXTURE)
         icon:SetAnchor(LEFT, row, LEFT, 7, 0)
@@ -210,10 +226,10 @@ function recap:CreateView()
         local button, label = style.Button(stats, 104, 28, x, 442, function()
             self.eventOffset = self.eventOffset + direction * EVENT_ROWS
             self:Render()
-        end, {rounded = true, text = colors.gold})
+        end, {rounded = true, stretch = true, text = colors.gold})
         style.SetLabelSize(label, 15)
         label:SetText(text)
-        return button
+        return TrackWidth(button, stats, 104, x, 442)
     end
     self.newer = CreatePageButton("Newer", 668, -1)
     self.older = CreatePageButton("Older", 780, 1)
@@ -221,7 +237,7 @@ function recap:CreateView()
 
     local footer = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 128, 0, 0)
     style.Anchor(footer, BOTTOM, panel, 0, -14)
-    style.Backdrop(footer, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
+    Backdrop(footer, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
     self.respawnTitle = Label(footer, "", 28, 6, 856, 28, 18, colors.gold, nil, true)
     self.respawnDetail = Label(footer, "", 28, 34, 856, 32, 15, colors.muted)
     self.respawnButtons = {}
@@ -234,6 +250,28 @@ function recap:CreateView()
     end
     self.respawnFooter = footer
     self.control, self.panel = root, panel
+end
+
+function recap:ResizeToViewport()
+    local width, height = GuiRoot:GetWidth(), GuiRoot:GetHeight()
+    if width <= 0 or height <= 0 or (width == self.viewportWidth and height == self.viewportHeight) then return end
+    self.viewportWidth, self.viewportHeight = width, height
+
+    -- Scale text and height together, then lay out the columns across the available width.
+    local scale = VIEWPORT_FRACTION * math.min(width / PANEL_WIDTH, height / PANEL_HEIGHT)
+    self.panel:SetScale(scale)
+    local widthRatio = math.max(1, math.min(MAX_WIDTH_RATIO, VIEWPORT_FRACTION * width / (PANEL_WIDTH * scale)))
+    if widthRatio == self.widthRatio then return end
+    self.widthRatio, self.respawnButtonCount = widthRatio, nil
+
+    local panelWidth = PANEL_WIDTH * widthRatio
+    self.panel:SetWidth(panelWidth)
+    self.statsPanel:SetWidth(panelWidth)
+    self.respawnFooter:SetWidth(panelWidth)
+    for _, item in ipairs(self.horizontalLayout) do
+        item.control:SetWidth(item.width * widthRatio)
+        self.style.Anchor(item.control, TOPLEFT, item.parent, item.x * widthRatio, item.y)
+    end
 end
 
 function recap:Render()
@@ -357,9 +395,10 @@ function recap:UpdateRespawn()
             if cost and detail == "" then detail = cost end
             if option.key ~= "" then label = option.key .. "   " .. label end
             if self.respawnButtonCount ~= count then
-                local width = math.floor((856 - (count - 1) * 14) / count)
+                local gap = 14 * self.widthRatio
+                local width = math.floor((856 * self.widthRatio - (count - 1) * gap) / count)
                 view.control:SetWidth(width)
-                style.Anchor(view.control, TOPLEFT, self.respawnFooter, 28 + (index - 1) * (width + 14), 70)
+                style.Anchor(view.control, TOPLEFT, self.respawnFooter, 28 * self.widthRatio + (index - 1) * (width + gap), 70)
             end
             if view.label:GetText() ~= label then view.label:SetText(label) end
             if view.enabled ~= option.enabled then
@@ -400,11 +439,7 @@ function recap:Update()
         return
     end
 
-    local scale = math.min(1, (GuiRoot:GetWidth() - 32) / PANEL_WIDTH, (GuiRoot:GetHeight() - 32) / PANEL_HEIGHT)
-    if self.scale ~= scale then
-        self.scale = scale
-        self.panel:SetScale(scale)
-    end
+    self:ResizeToViewport()
     local key = ZO_Keybindings_GetHighestPriorityBindingStringFromAction("DEATH_RECAP_TOGGLE")
     local toggleText = key and key ~= "" and (key .. "   Hide death screen") or "Hide death screen"
     if self.toggleLabel:GetText() ~= toggleText then self.toggleLabel:SetText(toggleText) end
