@@ -105,9 +105,14 @@ try {
         SkipHttpErrorCheck = $true
     }
     $response = Invoke-WebRequest @request
-    $body = $response.Content | ConvertFrom-Json -ErrorAction SilentlyContinue
-    if ($response.StatusCode -ne 202 -or $body.ERROR) {
-        $reason = ([string]$body.ERROR).Replace($env:ESOUI_API_TOKEN, '[redacted]')
+    if ($response.StatusCode -ne 202) {
+        $reason = ''
+        try {
+            $body = ConvertFrom-Json -InputObject $response.Content
+            $reason = ([string]$body.ERROR).Replace($env:ESOUI_API_TOKEN, '[redacted]')
+        } catch {
+            # The test endpoint can append a request dump instead of returning a single JSON object.
+        }
         throw "ESOUI $endpoint rejected listing $ListingId version $version (HTTP $($response.StatusCode)). $reason"
     }
     if ($TestOnly) {
