@@ -31,9 +31,12 @@ local function IsClockText(text)
 end
 
 local function HasTimestamp(message)
-    -- pChat wraps player timestamps in a link. System timestamps can be plain or colored.
+    -- pChat links its timestamps, while ChatTabSelector can put a copy link before a colored clock.
     local prefix = message:gsub("|[cC]%x%x%x%x%x%x", ""):gsub("^%s*|[tT][^|]+|[tT]", "")
-    local label = prefix:match("^%s*%[([^%]]+)%]") or prefix:match("^%s*|H%d+:p:[^|]+|h([^|]+)|h")
+    prefix = prefix:gsub("^%s*|Hignore:c_button:%d+|h[^|]*|h|r%s*", "")
+    local label = prefix:match("^%s*%[([^%]]+)%]")
+        or prefix:match("^%s*|H%d+:p:[^|]+|h([^|]+)|h")
+        or prefix:match("^%s*([%d:.]+)|r%s")
     return label and IsClockText(label:match("^%[(.+)%]$") or label)
 end
 
@@ -546,6 +549,13 @@ function chat:RestoreComposer()
 end
 
 function chat:HookNative(native)
+    -- ChatTabSelector can send formatted player messages straight to the native container.
+    SecurePostHook(native.primaryContainer, "AddEventMessageToContainer", function(_, message, category, _, color)
+        if CHAT_ROUTER:GetFireCallbackDepth() == 0 then
+            self:AddMessage(message, category, color)
+        end
+    end)
+
     -- In combat the Beast window may be hidden until the native input is about to take focus.
     ZO_PreHook(native.textEntry, "Open", function()
         if not self.active then return end
