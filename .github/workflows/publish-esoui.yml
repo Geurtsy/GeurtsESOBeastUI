@@ -9,6 +9,8 @@ on:
     secrets:
       ESOUI_API_TOKEN:
         required: true
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -24,6 +26,7 @@ permissions:
 
 jobs:
   upload:
+    if: github.event_name != 'release' || !github.event.release.prerelease
     name: ${{ matrix.addon }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -58,7 +61,7 @@ jobs:
           ESOUI_LISTING: ${{ matrix.id }}
           ESOUI_FOLDER: ${{ matrix.folder }}
           ESOUI_ASSET: ${{ matrix.asset }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
           TEST_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.test_only }}
         run: >
           ./scripts/Publish-ESOUI.ps1 -ListingId $env:ESOUI_LISTING -AddonFolder $env:ESOUI_FOLDER
