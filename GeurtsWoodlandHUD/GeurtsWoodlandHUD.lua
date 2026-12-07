@@ -313,6 +313,7 @@ local playerLayout = {
 local groupLayout = {
     widthRatio = 1, controls = {}, size = 0, members = {},
     explorationHeight = 178, combatHeight = 68, buffSize = 23,
+    combatMetersTop = 29, combatMetersHeight = 32, companionMeterFadeStart = 0.6,
     roleOrder = { [LFG_ROLE_TANK] = 1, [LFG_ROLE_HEAL] = 2, [LFG_ROLE_DPS] = 3 },
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
 }
@@ -3447,9 +3448,9 @@ function groupLayout.CardHeight(mode)
     return math.max(partyHeight, settings.showCompanion and settings.showCompanionShield and 74 or 52)
 end
 
-function groupLayout.PositionBuffStrip(strip, card, contentHeight, showBuffs)
-    if controlLayout[strip.control].y ~= contentHeight then
-        AnchorControl(strip.control, TOPLEFT, card, 8, contentHeight)
+function groupLayout.PositionBuffStrip(strip, card, top, showBuffs)
+    if controlLayout[strip.control].y ~= top then
+        AnchorControl(strip.control, TOPLEFT, card, 8, top)
     end
     return showBuffs and groupLayout.buffSize + 6 or 0
 end
@@ -3482,7 +3483,7 @@ function groupLayout.SetHealth(meter, ratio)
 end
 
 function groupLayout.CreateCombatMeters(card)
-    local control = Control(card, CT_CONTROL, 200, 32, 8, 29)
+    local control = Control(card, CT_CONTROL, 200, groupLayout.combatMetersHeight, 8, groupLayout.combatMetersTop)
     control:SetHidden(true)
     return {
         control = control,
@@ -3518,7 +3519,7 @@ function groupLayout.FadeModeContent(row)
     if not row or not row.combatMeters then return end
     local progress = playerLayout.mode.progress
     local detailAlpha = 1 - alertResize.Ease(Clamp(progress / 0.45, 0, 1))
-    local combatStart = row.playerDetails and 0.45 or 0.6
+    local combatStart = row.playerDetails and 0.45 or groupLayout.companionMeterFadeStart
     local combatAlpha = alertResize.Ease(Clamp((progress - combatStart) / (1 - combatStart), 0, 1))
     local meters = row.combatMeters.control
     meters:SetHidden(combatAlpha == 0)
@@ -4394,7 +4395,23 @@ function groupLayout:SizeCompanion(row)
     local contentHeight = inParty and self.CardHeight(mode)
         or playerLayout.mode.Mix(regularHeight, self.combatHeight, progress)
     local showBuffs = inParty and self.ShowPartyBuffRow() or (not inParty and settings.showCompanionBuffs)
-    local height = contentHeight + self.PositionBuffStrip(row.buffs, row.control, contentHeight, showBuffs)
+    local buffTop = contentHeight
+    if showBuffs then
+        local labelBottom = controlLayout[row.label].y + row.label:GetHeight()
+        if mode then
+            local nameTop = activePalette == THEMES.matrix and 17 or 4
+            local textBottom = math.max(labelBottom, nameTop + row.name:GetHeight())
+            local metersBottom = self.combatMetersTop + self.combatMetersHeight
+            -- Clear the bars before they fade in, and keep the row below them until they fade out.
+            local metersProgress = Clamp(progress / self.companionMeterFadeStart, 0, 1)
+            buffTop = playerLayout.mode.Mix(textBottom, metersBottom, metersProgress) + 2
+        else
+            local meter = settings.showCompanionShield and row.shield.control or row.health.track.control
+            buffTop = math.max(labelBottom, controlLayout[meter].y + meter:GetHeight()) + 2
+        end
+    end
+    local frameContentHeight = inParty and contentHeight or buffTop
+    local height = frameContentHeight + self.PositionBuffStrip(row.buffs, row.control, buffTop, showBuffs)
     row.contentHeight = contentHeight
     if height == row.cardHeight then return end
     row.cardHeight = height
