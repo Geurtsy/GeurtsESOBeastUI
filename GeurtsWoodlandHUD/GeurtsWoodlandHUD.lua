@@ -314,6 +314,7 @@ local playerLayout = {
 local groupLayout = {
     widthRatio = 1, controls = {}, size = 0, members = {},
     explorationHeight = 178, combatHeight = 68, buffSize = 23,
+    commandsHeight = 48,
     combatMetersTop = 29, combatMetersHeight = 32, companionMeterFadeStart = 0.6,
     roleOrder = { [LFG_ROLE_TANK] = 1, [LFG_ROLE_HEAL] = 2, [LFG_ROLE_DPS] = 3 },
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
@@ -4479,6 +4480,66 @@ function groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     end
 end
 
+function groupLayout.FindPublicDungeon()
+    local zoneIndex = GetUnitZoneIndex(PLAYER)
+    if not zoneIndex or zoneIndex <= 0 then return end
+    local zoneId = GetZoneId(zoneIndex)
+    local storyZoneId = GetZoneStoryZoneIdForZoneId(zoneId)
+    if storyZoneId > 0 and GetMapIdByZoneId(storyZoneId) > 0 then zoneId = storyZoneId end
+    local mapId = GetMapIdByZoneId(zoneId)
+    if mapId <= 0 or not WORLD_MAP_MANAGER:IsMapChangingAllowed() then
+        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "The zone map is unavailable here.")
+        return
+    end
+
+    ZO_WorldMap_ShowWorldMap()
+    WORLD_MAP_MANAGER:SetMapById(mapId)
+    if GetCurrentMapId() ~= mapId then
+        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "The zone map is unavailable here.")
+        return
+    end
+
+    zoneIndex = GetZoneIndex(zoneId)
+    local playerX, playerY, _, playerShown = GetMapPlayerPosition(PLAYER)
+    local width, height = GetMapNumTiles()
+    width, height = math.max(1, width), math.max(1, height)
+    local nearest, distance, targetX, targetY
+    for poi = 1, GetNumPOIs(zoneIndex) do
+        if GetPOIType(zoneIndex, poi) == POI_TYPE_PUBLIC_DUNGEON then
+            local x, y, _, _, _, locked = GetPOIMapInfo(zoneIndex, poi)
+            if not locked and ZO_WorldMap_IsNormalizedPointInsideMapBounds(x, y) then
+                local squared = 0
+                if playerShown then
+                    local dx, dy = (x - playerX) * width, (y - playerY) * height
+                    squared = dx * dx + dy * dy
+                end
+                if not distance or squared < distance then
+                    nearest, distance, targetX, targetY = poi, squared, x, y
+                end
+            end
+        end
+    end
+    if not nearest then
+        ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "No public dungeon entrance found on this zone map.")
+        return
+    end
+
+    PingMap(MAP_PIN_TYPE_PLAYER_WAYPOINT, MAP_TYPE_LOCATION_CENTERED, targetX, targetY)
+    ZO_WorldMap_PanToNormalizedPosition(targetX, targetY)
+    local name = GetPOIInfo(zoneIndex, nearest)
+    ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "Public dungeon marked: " .. zo_strformat(SI_UNIT_NAME, name))
+end
+
+function groupLayout:CreateCommands()
+    local panel = Backdrop(groupWindow, GROUP_CARD_WIDTH, self.commandsHeight, 0, 0, COLORS.panel, COLORS.border)
+    matrix.RoundPanel(panel)
+    local title = Label(panel, 200, 15, 8, 4, 12, COLORS.gold, nil, true, true)
+    matrix.Caption(title, "Group Commands")
+    local _, command = CreateHudButton(panel, 160, 21, 8, 21, self.FindPublicDungeon)
+    command:SetText("Find Public Dungeon")
+    self.commands = panel
+end
+
 function groupLayout:TopOffset()
     return playerLayout:IsMode() and math.min(settings.groupTop, root:GetHeight() * 0.5) or settings.groupTop
 end
@@ -4487,7 +4548,8 @@ function groupLayout:ChatHeightLimit()
     local _, insetY = playerLayout.HudEdgeInset()
     local _, paddingY = self.FramePadding()
     local gap = playerLayout.panels:PanelGap()
-    local groupSpace = GROUP_HEADING_HEIGHT + GROUP_CARD_HEIGHT + 2 * paddingY + (GROUP_ROWS_PER_COLUMN - 1) * gap
+    local groupSpace = self.commandsHeight + GROUP_HEADING_HEIGHT + GROUP_CARD_HEIGHT
+        + 2 * paddingY + GROUP_ROWS_PER_COLUMN * gap
     return math.max(1, root:GetHeight() - self:TopOffset() - groupSpace - gap - insetY)
 end
 
@@ -4510,10 +4572,10 @@ end
 
 function groupLayout:PositionFrames()
     local mode = playerLayout:IsMode()
-    local firstY = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
-    if mode then firstY = firstY * (1 - playerLayout.mode.progress) end
-    groupHeading:SetHidden(firstY == 0)
-    groupHeading:SetAlpha(firstY / GROUP_HEADING_HEIGHT)
+    local headingHeight = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
+    if mode then headingHeight = headingHeight * (1 - playerLayout.mode.progress) end
+    groupHeading:SetHidden(headingHeight == 0)
+    groupHeading:SetAlpha(headingHeight / GROUP_HEADING_HEIGHT)
     local rowCount = self.size + (self.companionVisible and 1 or 0)
     local companionFirst = self.companionVisible and settings.companionPlacement ~= "last"
     local companionIndex = self.companionVisible and (companionFirst and 1 or rowCount)
@@ -4523,7 +4585,9 @@ function groupLayout:PositionFrames()
     local scale = self:ConfiguredScale()
     local gap = playerLayout.panels:PanelGap()
     local soloScale = self.size == 0 and self.companionVisible and playerLayout.panels:Scale("companion") or 1
+    local soloOffsetY = self.size == 0 and math.max(0, settings.companionOffsetY) or 0
     local columns = math.max(1, math.ceil(rowCount / rowsPerColumn))
+    local contentTop = self.commandsHeight + headingHeight
 
     local function RowAt(index)
         if index == companionIndex then return self.companion, soloScale end
@@ -4533,14 +4597,13 @@ function groupLayout:PositionFrames()
     local chat = mode and matrix.VisibleChatFrame()
     local available = chat and (chat:GetTop() - groupWindow:GetTop() - gap)
     if available and available > 0 then
-        local columnHeight = firstY
+        local columnHeight = contentTop
         for index = 1, rowCount do
             local columnRow = (index - 1) % rowsPerColumn
-            if columnRow == 0 then columnHeight = firstY end
+            if columnRow == 0 then columnHeight = contentTop end
             local row, rowScale = RowAt(index)
             columnHeight = columnHeight + (row.cardHeight + 2 * paddingY) * rowScale
-            local offset = row == self.companion and self.size == 0 and settings.companionOffsetY or 0
-            scale = math.min(scale, math.max(1, available - columnRow * gap) / math.max(1, columnHeight + offset))
+            scale = math.min(scale, math.max(1, available - (columnRow + 1) * gap) / (columnHeight + soloOffsetY))
         end
     end
 
@@ -4553,7 +4616,10 @@ function groupLayout:PositionFrames()
     if groupWindow:GetScale() ~= scale then groupWindow:SetScale(scale) end
 
     local rowGap = gap / scale
+    local firstY = contentTop + rowGap
     local columnGap = rowGap / widthRatio
+    local headingY = self.commandsHeight + rowGap
+    if controlLayout[groupHeading].y ~= headingY then AnchorControl(groupHeading, TOPLEFT, groupWindow, 0, headingY) end
     local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
     for index = 1, rowCount do
         if (index - 1) % rowsPerColumn == 0 then
@@ -4565,7 +4631,7 @@ function groupLayout:PositionFrames()
         local rowX, cardY = columnX + paddingX * rowScale, rowY + paddingY * rowScale
         if row == self.companion and self.size == 0 then
             if not mode then rowX = rowX + settings.companionOffsetX end
-            cardY = cardY + settings.companionOffsetY
+            cardY = cardY + soloOffsetY
         end
         if row.x ~= rowX or row.y ~= cardY then
             AnchorControl(row.control, TOPLEFT, groupWindow, rowX, cardY)
@@ -4573,9 +4639,11 @@ function groupLayout:PositionFrames()
         end
         rowY = rowY + (row.cardHeight + 2 * paddingY) * rowScale + rowGap
         columnWidth = math.max(columnWidth, baseWidth * rowScale + columnGap)
-        totalHeight = math.max(totalHeight, rowY)
+        totalHeight = math.max(totalHeight, rowY + soloOffsetY)
     end
-    groupWindow:SetWidth(math.max(1, columnX + columnWidth - columnGap) * widthRatio)
+    local width = math.max(1, columnX + columnWidth - columnGap)
+    if controlLayout[self.commands].width ~= width then SetLayoutWidth(self.commands, width) end
+    groupWindow:SetWidth(width * widthRatio)
     groupWindow:SetHeight(totalHeight)
 end
 
@@ -5684,7 +5752,7 @@ function playerLayout:BindPanelPositions()
         function() groupLayout:AnchorWindow() end)
     panels:EnableResize(group, "group", function() groupLayout:PositionFrames() end)
     group.measure = function()
-        local rows = {}
+        local rows = {groupLayout.commands}
         for index = 1, groupLayout.size do rows[#rows + 1] = groupRows[index].background end
         if groupLayout.size > 0 and groupLayout.companionVisible then
             rows[#rows + 1] = groupLayout.companion.background
@@ -5693,6 +5761,7 @@ function playerLayout:BindPanelPositions()
     end
     groupLayout.dragTarget = group
     panels:Bind(groupWindow, group)
+    panels:Bind(groupLayout.commands, group)
     panels:AddCorners(groupWindow)
 
     local upkeep = panels:PositionTarget(indicators.control, "indicatorPosition", AnchorIndicators)
@@ -5822,6 +5891,7 @@ local function CreateUI()
     groupWindow = Control(root, CT_CONTROL, GROUP_WIDTH, groupLayout.minimumHeight, 0, 0)
     groupWindow:SetHidden(true)
     groupHeading = Label(groupWindow, GROUP_CARD_WIDTH, 20, 0, 0, 15, COLORS.gold, nil, true)
+    groupLayout:CreateCommands()
     CreateIndicators()
     indicatorLayout.target:Create()
     playerLayout:CreatePerformanceMonitor()
