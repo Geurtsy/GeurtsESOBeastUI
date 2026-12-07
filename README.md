@@ -41,9 +41,16 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 ## Settings
 
-- **HUD** — Type **/esobeast**. Quick Settings has HUD visibility, scale, opacity and a layout lock. The sidebar includes the HUD, Minimap and Geurts Tools settings. Search at the top to edit matching settings across all three add-ons. **Advanced** groups alert visuals, marker colours, panel offsets and other detailed options. **Combat Display** controls when individual panels appear, and **Hotkeys** lets you bind common visibility toggles and open Settings. Turn on Geurtsy Mode in Quick Settings and tune its transition in **Advanced > Geurtsy Mode**.
+- **HUD** — Type **/esobeast**. **Add-ons** shows the HUD and its companions, including which require installation or enabling. Search at the top to find available settings across the HUD and installed companions. **Advanced** holds detailed options, **Combat Display** controls panel visibility, and **Hotkeys** lets you bind shortcuts.
 - **Minimap** — Open **/esobeast > Minimap** for map size, opacity, zoom, pin filters, world guides, navigation and map readouts. **Advanced > Minimap** holds world labels, route styling and map tile appearance. Install and enable **! Geurts ESOBeast Minimap**, a separate add-on available through the Windows installer or its own ZIP. **/beastmapsettings** also opens its standalone settings.
 - **Geurts Tools** — In **/esobeast > Geurts Tools**, check your last capture, save a build, choose a preferred guild or export its roster. **Advanced > Geurts Tools** holds snapshot fields, automatic capture triggers, timing and detailed guild export options. Install and enable **! Geurts Build Snapshot**, a separate add-on available through the Windows installer or the [GeurtsBuildSnapshot ZIP in the latest release](https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest). Its standalone settings also remain available under **Settings > Addons > Geurts > Build Snapshot**.
+- **Video Performance** — **/esobeast > Add-ons** identifies the separate **Geurts ESOBeast Performance** add-on. Its tooltips appear in **ESO Settings > Video** when it is installed and enabled.
+
+### Companion add-on discovery
+
+The themed menu discovers installed add-ons whose manifest ID starts with `GeurtsESOBeast` or whose title starts with **Geurts ESO Beast**. Expose a table named `<AddOnId>Settings` with a no-argument `GetControls` function that returns fresh LibAddonMenu option tables, including tooltips. An **Advanced** submenu becomes a themed Advanced page. The optional `OpenStandalone` function or `settingsLocation` text directs players to settings hosted elsewhere.
+
+Add-ons with other IDs can register a descriptor under `GeurtsESOBeastSettingsProviders[addonId]` before the menu opens. A descriptor with a `title` can also list a separate add-on that is available to install. Optional `name` and `description` fields customize its menu entry.
 
 **Upkeep Panel** lets you choose which food, gear, backpack and bank readouts appear. Countdowns, common warning thresholds and shortcut visibility are on the main page. Open **Advanced > Upkeep panel** for readout formats, the low-bank warning and individual shortcut buttons.
 

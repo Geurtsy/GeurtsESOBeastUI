@@ -6728,6 +6728,70 @@ function playerLayout:OpenSettings()
     return true
 end
 
+function playerLayout:ReadCompanionAddons()
+    local addons = {
+        {name = "Geurts Tools", title = "Geurts Build Snapshot", id = "GeurtsBuildSnapshot", bundled = true,
+            openStandalone = SLASH_COMMANDS["/geurtsbuild"] and function()
+                GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
+            end},
+        {name = "Minimap", title = "Geurts ESOBeast Minimap", id = "GeurtsESOBeastMinimap", bundled = true,
+            openStandalone = SLASH_COMMANDS["/beastmapsettings"]},
+        {name = "Video Performance", title = "Geurts ESOBeast Performance", id = "GeurtsESOBeastPerformance",
+            settingsLocation = "Open ESO Settings > Video and hover a video option to read its performance details."},
+    }
+    local known = {}
+    for _, addon in ipairs(addons) do known[addon.id] = addon end
+
+    local registered = GeurtsESOBeastSettingsProviders or {}
+    for id, details in pairs(registered) do
+        if type(id) == "string" and id ~= ADDON and not known[id]
+            and type(details) == "table" and type(details.title) == "string" then
+            local addon = {id = id, title = details.title, name = details.name or details.title,
+                description = details.description}
+            known[id] = addon
+            addons[#addons + 1] = addon
+        end
+    end
+
+    local manager = GetAddOnManager()
+    for index = 1, manager:GetNumAddOns() do
+        local id, title, _, description, enabled, state = manager:GetAddOnInfo(index)
+        if type(id) == "string" and id ~= ADDON then
+            title = (title or id):gsub("|[cC]%x%x%x%x%x%x", ""):gsub("|[rR]", ""):gsub("^%s*!?%s*", "")
+            if title == "" then title = id end
+            local provider = registered[id]
+            local addon = known[id]
+            if not addon and (provider or id == "GeurtsXPChat"
+                or id:match("^GeurtsESOBeast") or title:match("^Geurts%s+ESO%s*Beast")) then
+                local shortName = title:gsub("^Geurts%s+ESO%s*Beast%s*", "")
+                if shortName == "" then shortName = title end
+                addon = {id = id, name = shortName, title = title}
+                known[id] = addon
+                addons[#addons + 1] = addon
+            end
+            if addon then
+                addon.installed, addon.enabled, addon.state = true, enabled, state
+                addon.description = description or addon.description
+                if id == "GeurtsXPChat" then
+                    addon.openStandalone = function() GeurtsSettingsMenu.Open(id) end
+                end
+                provider = type(provider) == "table" and provider or _G[id .. "Settings"]
+                if type(provider) == "table" and enabled ~= false then
+                    addon.provider = provider
+                    if type(provider.name) == "string" then addon.name = provider.name end
+                    if type(provider.OpenStandalone) == "function" then addon.openStandalone = provider.OpenStandalone end
+                    if type(provider.settingsLocation) == "string" then addon.settingsLocation = provider.settingsLocation end
+                end
+            end
+        end
+    end
+    table.sort(addons, function(left, right)
+        if left.name == right.name then return left.id < right.id end
+        return left.name < right.name
+    end)
+    return addons
+end
+
 function playerLayout:BuildCompanionSettings(addon)
     local name, title = addon.name, addon.title
     local category = {name = name, controls = {
@@ -6735,18 +6799,34 @@ function playerLayout:BuildCompanionSettings(addon)
             text = name .. " requires the separate " .. title .. " add-on. Install and enable it to use these features." },
     }}
     local controls, provider = category.controls, addon.provider
-    if provider then
-        local advanced
-        for _, option in ipairs(provider.GetControls()) do
-            if option.type == "submenu" then
-                local destination = controls
-                if option.name == "Advanced" then
-                    advanced = {name = name, controls = {}}
-                    destination = advanced.controls
-                else
+    if type(addon.description) == "string" and addon.description:match("%S") then
+        controls[#controls + 1] = {type = "description", text = addon.description}
+    end
+    local ok, options
+    if provider and type(provider.GetControls) == "function" then
+        ok, options = pcall(provider.GetControls)
+        if not ok then self.trace.Event("companion-settings", addon.id, tostring(options)) end
+    end
+    if ok and type(options) == "table" and #options > 0 then
+        local function AppendControls(destination, settings)
+            for _, option in ipairs(settings) do
+                if option.type == "submenu" then
                     destination[#destination + 1] = {type = "header", name = option.name}
+                    AppendControls(destination, option.controls)
+                else
+                    destination[#destination + 1] = option
                 end
-                for _, setting in ipairs(option.controls) do destination[#destination + 1] = setting end
+            end
+        end
+        category.status = "Settings available here."
+        local advanced
+        for _, option in ipairs(options) do
+            if option.type == "submenu" and option.name == "Advanced" then
+                advanced = advanced or {name = name, controls = {}}
+                AppendControls(advanced.controls, option.controls)
+            elseif option.type == "submenu" then
+                controls[#controls + 1] = {type = "header", name = option.name}
+                AppendControls(controls, option.controls)
             else
                 controls[#controls + 1] = option
             end
@@ -6754,28 +6834,38 @@ function playerLayout:BuildCompanionSettings(addon)
         return category, advanced
     end
 
-    local manager = GetAddOnManager()
-    local installed = false
-    for index = 1, manager:GetNumAddOns() do
-        if manager:GetAddOnInfo(index) == addon.id then
-            installed = true
-            break
+    local status, guidance, openStandalone
+    if not addon.installed then
+        status = "Install required."
+        guidance = "Install " .. title .. " separately, enable it in ESO's Add-Ons menu, and reload the UI."
+        if addon.bundled then
+            guidance = "Run the ESO Beast installer or extract the " .. addon.id
+                .. " ZIP into your AddOns folder. Enable ! " .. title .. " in ESO and reload the UI."
         end
-    end
-    if addon.openStandalone then
-        controls[#controls + 1] = {type = "description",
-            text = "An older " .. title .. " is active. Update the add-on and reload the UI to use its settings here."}
-        controls[#controls + 1] = {type = "button", name = "Open standalone settings",
-            tooltip = "Open this add-on's own settings panel for the version already installed.", func = addon.openStandalone}
-    elseif installed then
-        controls[#controls + 1] = {type = "description",
-            text = title .. " is installed. Enable it in ESO's Add-Ons menu and reload the UI."}
+    elseif addon.enabled == false then
+        status = "Installed, disabled."
+        guidance = "Enable " .. title .. " in ESO's Add-Ons menu and reload the UI."
+    elseif addon.state and ADDON_STATE_ENABLED and addon.state ~= ADDON_STATE_ENABLED then
+        status = "Installed, needs attention."
+        guidance = "Check " .. title .. " in ESO's Add-Ons menu for compatibility or dependency messages, then reload the UI."
+    elseif addon.openStandalone then
+        status = "Standalone settings available."
+        guidance = "This version exposes its settings in a standalone panel."
+        openStandalone = addon.openStandalone
+    elseif addon.settingsLocation then
+        status = "Uses ESO settings."
+        guidance = addon.settingsLocation
     else
-        controls[#controls + 1] = {type = "description",
-            text = "Run the ESO Beast installer or extract the separate " .. addon.id
-                .. " ZIP into your AddOns folder. Enable ! " .. title .. " in ESO and reload the UI."}
+        status = "Installed."
+        guidance = "This add-on has no settings available to display in the themed menu."
     end
-    if RequestOpenUnsafeURL then
+    category.status = status
+    controls[#controls + 1] = {type = "description", text = guidance}
+    if openStandalone then
+        controls[#controls + 1] = {type = "button", name = "Open standalone settings",
+            tooltip = "Open this add-on's own settings panel for the version already installed.", func = openStandalone}
+    end
+    if RequestOpenUnsafeURL and addon.bundled then
         controls[#controls + 1] = {type = "button", name = "Open add-on downloads",
             tooltip = "Open the ESO Beast release page to get the installer or a separate add-on ZIP.", func = function()
             RequestOpenUnsafeURL("https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest")
@@ -6857,19 +6947,6 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         end
     end
     local function CreateWindow()
-        local companions = {
-            {name = "Geurts Tools", title = "Geurts Build Snapshot", id = "GeurtsBuildSnapshot",
-                provider = GeurtsBuildSnapshotSettings, openStandalone = SLASH_COMMANDS["/geurtsbuild"] and function()
-                    GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
-                end},
-            {name = "Minimap", title = "Geurts ESOBeast Minimap", id = "GeurtsESOBeastMinimap",
-                provider = GeurtsESOBeastMinimapSettings, openStandalone = SLASH_COMMANDS["/beastmapsettings"]},
-        }
-        for index, addon in ipairs(companions) do
-            local category, advancedSettings = self:BuildCompanionSettings(addon)
-            table.insert(features, index, category)
-            if advancedSettings then advancedGroups[#advancedGroups + 1] = advancedSettings end
-        end
         local width, height = 888, 830
         local inset, sidebarWidth, contentX, contentY = 24, 208, 258, 76
         local window = WM:CreateTopLevelWindow(ADDON .. "SettingsWindow")
@@ -6925,6 +7002,23 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             RefreshControls(panel)
         end
 
+        local addons = {name = "Add-ons", controls = {
+            {type = "button", name = DISPLAY_NAME,
+                tooltip = "Open Quick Settings for the main ESO Beast HUD.",
+                func = function() SelectCategory(quickSettings) end},
+        }}
+        table.insert(features, 1, addons)
+        for index, addon in ipairs(self:ReadCompanionAddons()) do
+            local category, advancedSettings = self:BuildCompanionSettings(addon)
+            table.insert(features, index + 1, category)
+            if advancedSettings then advancedGroups[#advancedGroups + 1] = advancedSettings end
+            addons.controls[#addons.controls + 1] = {
+                type = "button", name = addon.title,
+                tooltip = category.status .. " Open the " .. category.name .. " page.",
+                func = function() SelectCategory(category) end,
+            }
+        end
+
         local search = WM:CreateControlFromVirtual(ADDON .. "SettingsSearch", window, "ZO_DefaultEdit")
         local clearWidth = 92
         local searchWidth = width - contentX - inset - clearWidth - 12
@@ -6932,7 +7026,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         search:SetAnchor(LEFT, searchBackdrop, LEFT, 9, 0)
         search:SetDimensions(searchWidth - 18, 30)
         search:SetFont("ZoFontEdit20NoShadow")
-        search:SetDefaultText("Search HUD settings")
+        search:SetDefaultText("Search ESO Beast settings")
 
         local results = {name = "Search results", controls = {}}
         local previousCategory, emptyLabel
@@ -6942,7 +7036,8 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             for _, option in ipairs(category.controls) do
                 local key = option.settingKey or option
                 if option.getFunc and option.setFunc and type(option.name) == "string" and not indexed[key] then
-                    local text = heading .. " " .. option.name .. " " .. (option.tooltip or "")
+                    local tooltip = menu.util.GetStringFromValue(option.tooltip)
+                    local text = heading .. " " .. option.name .. " " .. (tooltip or "")
                     entries[#entries + 1] = {option = option, heading = heading, text = zo_strlower(text)}
                     indexed[key] = true
                 end
