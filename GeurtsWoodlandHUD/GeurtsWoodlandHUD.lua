@@ -747,30 +747,10 @@ function matrix.Apply()
     if groupLayout.companion then matrix.PositionCompanion(groupLayout.companion) end
 end
 
-function matrix.PlayButtonHoverSound()
-    local now = GetFrameTimeMilliseconds()
-    if matrix.lastButtonHoverSoundMs and now - matrix.lastButtonHoverSoundMs < 140 then return end
-    matrix.lastButtonHoverSoundMs = now
-    PlaySound(SOUNDS.QUICKSLOT_MOUSEOVER or SOUNDS.DEFAULT_CLICK)
-end
-
-function matrix.AddButtonHover(control, canHighlight, soundOnly)
+function matrix.AddButtonHover(control, canHighlight)
     local handler = "GeurtsHudButtonHover"
-    local isButton = control:GetType() == CT_BUTTON
-    local function CanHover()
-        local state = isButton and control:GetState()
-        return state ~= BSTATE_DISABLED and state ~= BSTATE_DISABLED_PRESSED
-            and (not canHighlight or canHighlight())
-    end
-
-    if soundOnly then
-        control:SetHandler("OnMouseEnter", function()
-            if CanHover() then matrix.PlayButtonHoverSound() end
-        end, handler)
-        return
-    end
-
     local hoverAlpha = 0.24
+    local isButton = control:GetType() == CT_BUTTON
     local highlight, animation, lit
 
     local function ClearHighlight()
@@ -781,7 +761,9 @@ function matrix.AddButtonHover(control, canHighlight, soundOnly)
     end
 
     local function RefreshHighlight()
-        local enabled = CanHover()
+        local state = isButton and control:GetState()
+        local enabled = state ~= BSTATE_DISABLED and state ~= BSTATE_DISABLED_PRESSED
+            and (not canHighlight or canHighlight())
         if enabled == lit then return end
         if not enabled then
             ClearHighlight()
@@ -805,7 +787,6 @@ function matrix.AddButtonHover(control, canHighlight, soundOnly)
 
     control:SetHandler("OnMouseEnter", function()
         RefreshHighlight()
-        if lit then matrix.PlayButtonHoverSound() end
         if isButton or canHighlight then
             -- A button can become unavailable while the cursor is still on it.
             control:SetHandler("OnUpdate", RefreshHighlight, handler)
@@ -832,7 +813,7 @@ local function CreateHudButton(parent, width, height, x, y, onClick, style)
     button:SetClickSound(HUD_CLICK_SOUND)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
     matrix.CreateButtonBackdrop(button, width, height, style)
-    matrix.AddButtonHover(button, nil, style and style.customHover)
+    if not (style and style.customHover) then matrix.AddButtonHover(button) end
     local fontSize = style and style.fontSize or 11
     local label = Label(button, width, height, 0, 0, fontSize, style and style.text or COLORS.text, TEXT_ALIGN_CENTER, true, true)
     if style and style.stretch then
@@ -6825,7 +6806,6 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
                     button:SetDimensions(option.icon and buttonWidth + 6 or buttonWidth * 1.2, buttonHeight + 6)
                     control:SetHeight(math.max(control:GetHeight() + 6, buttonHeight + 6))
                     button:SetClickSound(HUD_CLICK_SOUND)
-                    matrix.AddButtonHover(button, nil, true)
                 end
             end
             AnchorSetting(control, previous)
