@@ -100,6 +100,7 @@ local COLORS = {
     text = {0.96, 0.92, 0.80, 1}, gold = {0.81, 0.69, 0.44, 1},
     muted = {0.75, 0.79, 0.65, 1}, border = {0.48, 0.44, 0.29, 1},
     panel = {0.065, 0.105, 0.085, 0.92},
+    partyLeaderPanel = {0.14, 0.18, 0.13, 0.92}, partyLeaderBorder = {0.74, 0.71, 0.48, 1},
     magicka = {0.39, 0.70, 0.74, 1}, stamina = {0.67, 0.54, 0.82, 1},
     green = {0.59, 0.76, 0.38, 1}, yellow = {0.88, 0.74, 0.30, 1}, red = {0.81, 0.34, 0.26, 1},
     shield = {0.86, 0.81, 0.66, 1}, xp = {0.79, 0.61, 0.29, 1}, mount = {0.53, 0.70, 0.48, 1},
@@ -121,6 +122,8 @@ local THEMES = {
     dark = {
         [COLORS.panel] = {0.017, 0.025, 0.022, 0.97},
         [COLORS.border] = {0.24, 0.31, 0.27, 1},
+        [COLORS.partyLeaderPanel] = {0.08, 0.12, 0.10, 0.97},
+        [COLORS.partyLeaderBorder] = {0.46, 0.58, 0.50, 1},
         [COLORS.text] = {0.92, 0.95, 0.90, 1},
         [COLORS.muted] = {0.68, 0.76, 0.70, 1},
         [COLORS.gold] = {0.80, 0.72, 0.54, 1},
@@ -131,6 +134,8 @@ local THEMES = {
     matrix = {
         [COLORS.panel] = {0.013, 0.042, 0.029, 0.95},
         [COLORS.border] = {0.17, 0.46, 0.29, 1},
+        [COLORS.partyLeaderPanel] = {0.06, 0.13, 0.089, 0.95},
+        [COLORS.partyLeaderBorder] = {0.38, 0.78, 0.54, 1},
         [COLORS.text] = {0.89, 1, 0.93, 1},
         [COLORS.muted] = {0.58, 0.76, 0.66, 1},
         [COLORS.gold] = {0.49, 1, 0.65, 1},
@@ -4206,7 +4211,8 @@ function alertResize.UpdatePanel(view, active, now, growth, flashSpeed, color, i
             {color.r, color.g, color.b, 0.45 + 0.55 * pulse})
     elseif view.alertStarted then
         view.alertStarted = nil
-        matrix.PaintPanel(view.background, ThemeColor(COLORS.panel), ThemeColor(COLORS.border))
+        local colors = themedBackdrops[view.background]
+        matrix.PaintPanel(view.background, ThemeColor(colors.center), ThemeColor(colors.edge))
     end
     return scale
 end
@@ -5099,25 +5105,25 @@ function groupLayout:ReadMembers(rosterSize, ownTag)
         local tag = GetGroupUnitTagByIndex(index)
         if tag and tag ~= "" then
             local isLocal = tag == ownTag
+            local leader = IsUnitGroupLeader(tag) == true
             local online = isLocal or IsUnitOnline(tag)
             local visible = visibility == "all" or online
                 and (visibility ~= "area" or isLocal or IsGroupMemberInSameWorldAsPlayer(tag))
-            if visible and (settings.showOwnGroupCard or not isLocal) then
+            if leader or (visible and (settings.showOwnGroupCard or not isLocal)) then
                 local unit = isLocal and PLAYER or tag
                 local account = GetUnitDisplayName(tag) or ""
                 local name = settings.groupNameFormat == "account" and account ~= "" and account or UnitName(unit)
                 members[#members + 1] = {
                     tag = tag, unit = unit, index = index, name = name, account = account,
-                    leader = IsUnitGroupLeader(tag) == true, role = GetGroupMemberSelectedRole(tag),
+                    leader = leader, role = GetGroupMemberSelectedRole(tag),
                     sortName = sort == "name" and zo_strlower(name) or nil,
                 }
             end
         end
     end
-    if sort == "eso" then return end
     local rank = self.roleOrder
     table.sort(members, function(left, right)
-        if sort == "leader" and left.leader ~= right.leader then return left.leader end
+        if left.leader ~= right.leader then return left.leader end
         if sort == "role" then
             local leftRank, rightRank = rank[left.role] or 4, rank[right.role] or 4
             if leftRank ~= rightRank then return leftRank < rightRank end
@@ -5230,6 +5236,8 @@ local function UpdateGroup(now, refreshBuffs)
         local account = GetUnitDisplayName(tag) or ""
         local changedMember = row.unit ~= unit or row.account ~= account or row.character ~= character
         if changedMember and row.unit then UpdateGroupHealthAlert(row, false, now, true) end
+        skillMotion.SetBackdropColors(row.background, member.leader and COLORS.partyLeaderPanel or COLORS.panel,
+            member.leader and COLORS.partyLeaderBorder or COLORS.border)
         row.control:SetHidden(false)
         groupLayout.SetRowMode(row, mode)
         local actionMode = removalMode
@@ -7404,10 +7412,10 @@ local function RegisterSettings()
             Checkbox("Party frames", "showGroup"),
             SettingsChoice("Party members to show", "groupMemberVisibility",
                 {"Everyone", "Online only", "Same area or instance"}, {"all", "online", "area"},
-                "Filter the HUD party cards while keeping your ESO group membership."),
-            Checkbox("Show my own party card", "showOwnGroupCard"),
-            SettingsChoice("Party card order", "groupMemberSort", {"ESO order", "Leader first", "Tank, healer, damage", "Name A–Z"},
-                {"eso", "leader", "role", "name"}, "Name order follows the name format you select."),
+                "Filter party cards. The party leader always appears."),
+            Checkbox("Show my own party card", "showOwnGroupCard", "Your card always appears when you lead the party."),
+            SettingsChoice("Party card order", "groupMemberSort", {"ESO order", "Tank, healer, damage", "Name A–Z"},
+                {"eso", "role", "name"}, "The party leader comes first. This sets the order for the other members."),
             SettingsChoice("Party member names", "groupNameFormat", {"Character names", "Account names"}, {"character", "account"}),
             Checkbox("Group member classes", "showGroupClasses"),
             Checkbox("Group member roles", "showGroupRoles", "Shows the name and icon of the role selected in ESO for each group member."),
@@ -8050,6 +8058,7 @@ local function OnLoaded(_, addonName)
     }
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    if settings.groupMemberSort == "leader" then settings.groupMemberSort = "eso" end
     if not settings.geurtsyQuickslotHeightDefaultMigrated then
         if settings.geurtsyQuickslotHeightPercent == 100 then
             settings.geurtsyQuickslotHeightPercent = DEFAULTS.geurtsyQuickslotHeightPercent
