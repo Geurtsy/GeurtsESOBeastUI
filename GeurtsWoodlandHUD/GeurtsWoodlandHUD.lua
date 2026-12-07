@@ -151,7 +151,7 @@ local THEMES = {
 local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
-    geurtsyTransitionMs = 360, geurtsyScale = 100,
+    geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyExpandedRightPanel = "loot",
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -5324,6 +5324,12 @@ local function ResizeWindow(window, layout, baseWidth, scale, width, height)
     end
 end
 
+function playerLayout:ExpandRightPanel(panel)
+    if not self:IsMode() then return end
+    settings.geurtsyExpandedRightPanel = panel
+    self:LayoutMinimapStack()
+end
+
 function playerLayout:LayoutMinimapStack()
     local minimap = self:IsMode() and _G.GeurtsESOBeastMinimapWindow
     local width = minimap and (minimap:GetRight() - minimap:GetLeft())
@@ -5336,9 +5342,12 @@ function playerLayout:LayoutMinimapStack()
         return
     end
 
-    local lootHeight = available * 0.75
-    lootLog:DockTo(minimap, width, lootHeight)
-    questTracker:DockTo(lootLog.panel, width, available - lootHeight)
+    local first, second = lootLog, questTracker
+    if settings.geurtsyExpandedRightPanel == "journal" then first, second = second, first end
+    local expandedHeight = available * 0.75
+    -- Move the new top panel first so the panels never anchor to each other.
+    first:DockTo(minimap, width, expandedHeight, true)
+    second:DockTo(first.panel, width, available - expandedHeight, false)
 end
 
 local function ApplySettings()
@@ -5807,7 +5816,7 @@ local function CreateUI()
     questTracker:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
-    })
+    }, function() playerLayout:ExpandRightPanel("journal") end)
     playerLayout.panels:Initialize(root, settings, {
         Backdrop = Backdrop, Button = CreateHudButton, RoundPanel = matrix.RoundPanel, colors = COLORS,
     }, DEFAULTS)
@@ -5815,7 +5824,7 @@ local function CreateUI()
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
-    })
+    }, function() playerLayout:ExpandRightPanel("loot") end)
     playerLayout:BindPanelPositions()
     root:SetHandler("OnUpdate", function()
         matrix.UpdateCompass()

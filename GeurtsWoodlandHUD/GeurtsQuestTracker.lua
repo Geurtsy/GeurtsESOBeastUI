@@ -586,10 +586,10 @@ local function ReadLayout(settings)
     return layout
 end
 
-local function FooterHeight(markerToggle, viewToggle, hasPages)
-    local controls = (markerToggle and 1 or 0) + (viewToggle and 1 or 0) + (hasPages and 1 or 0)
-    return (markerToggle and FOOTER_BUTTON_HEIGHT or 0) + (viewToggle and FOOTER_BUTTON_HEIGHT or 0)
-        + (hasPages and NAV_HEIGHT or 0) + math.max(0, controls - 1) * FOOTER_GAP
+local function FooterHeight(markerToggle, viewToggle, hasPages, showExpand)
+    local buttons = (markerToggle and 1 or 0) + (viewToggle and 1 or 0) + (showExpand and 1 or 0)
+    local controls = buttons + (hasPages and 1 or 0)
+    return buttons * FOOTER_BUTTON_HEIGHT + (hasPages and NAV_HEIGHT or 0) + math.max(0, controls - 1) * FOOTER_GAP
 end
 
 function tracker:DockScale(width)
@@ -597,9 +597,13 @@ function tracker:DockScale(width)
     return width and math.min(scale, width / MIN_WIDTH) or scale
 end
 
-function tracker:DockTo(anchor, width, height)
-    if self.dock == anchor and self.dockWidth == width and self.dockHeight == height then return end
-    self.dock, self.dockWidth, self.dockHeight = anchor, width, height
+function tracker:DockTo(anchor, width, height, expanded)
+    if self.dock == anchor and self.dockWidth == width and self.dockHeight == height
+        and self.dockExpanded == expanded then return end
+    self.dock, self.dockWidth, self.dockHeight, self.dockExpanded = anchor, width, height, expanded
+    self.expand:SetHidden(not anchor)
+    self.expand:SetEnabled(not expanded)
+    self.expandLabel:SetText(expanded and "Expanded" or "Expand")
     self.panel:SetClampedToScreen(not anchor)
     self:Anchor()
     if self.hasCharacter and self.quests then self:Render(self.quests, self.renderVisible, self.filterWorldMap) end
@@ -712,8 +716,8 @@ function tracker:Render(quests, visible, global)
 
     local layout = ReadLayout(settings)
     local markerToggle, viewToggle = settings.showQuestMarkerFilterButton, settings.showQuestViewButton
-    local simpleFooter = FooterHeight(markerToggle, viewToggle, false)
-    local pagedFooter = FooterHeight(markerToggle, viewToggle, true)
+    local simpleFooter = FooterHeight(markerToggle, viewToggle, false, self.dock)
+    local pagedFooter = FooterHeight(markerToggle, viewToggle, true, self.dock)
     local minimumContentHeight = showEmpty and EMPTY_HEIGHT or layout.rowHeight
     self.minimumHeight = 2 * INSET + minimumContentHeight + (questCount > 1 and pagedFooter or simpleFooter)
     local dockWidth = self.dockWidth
@@ -955,7 +959,7 @@ function tracker:RegisterEvents()
     end
 end
 
-function tracker:Initialize(parent, settings, style)
+function tracker:Initialize(parent, settings, style, expand)
     self.parent, self.settings, self.style = parent, settings, style
     self.hasCharacter, self.hudVisible = false, false
     self.page, self.overrides, self.hiddenQuests, self.hiddenMapPins = 1, {}, {}, {}
@@ -1016,6 +1020,10 @@ function tracker:Initialize(parent, settings, style)
         settings.questTrackerView = settings.questTrackerView == "all" and (self.previousQuestView or "focused") or "all"
         self:Refresh()
     end, {rounded = true, stretch = true})
+    self.expand, self.expandLabel = style.Button(panel, 74, FOOTER_BUTTON_HEIGHT, 0, 0, expand, {rounded = true})
+    self.expand:ClearAnchors()
+    self.expand:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -INSET, -INSET)
+    self.expand:SetHidden(true)
     self.resizeGrips = {
         self:CreateResizeGrip(TOPLEFT, -1, -1), self:CreateResizeGrip(TOPRIGHT, 1, -1),
         self:CreateResizeGrip(BOTTOMLEFT, -1, 1), self:CreateResizeGrip(BOTTOMRIGHT, 1, 1),

@@ -5,7 +5,7 @@ local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 100, 10, 500, 10
 local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 346, 12, 34, 22, 7
 local MIN_DOCK_WIDTH = 275
-local FOOTER_HEIGHT, FOOTER_GAP = 29, 6
+local FOOTER_HEIGHT, FOOTER_GAP, EXPAND_WIDTH = 29, 6, 74
 local LIST_HEIGHT = ROW_HEIGHT * DEFAULT_ROWS
 local HEIGHT = LIST_TOP + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
 local MIN_HEIGHT = LIST_TOP + 3 * ROW_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
@@ -382,7 +382,12 @@ function log:CreateRow(index)
 end
 
 function log:LayoutWidth(width)
-    self.panel:SetWidth(width * (self.dock and 1 or self.style.pulseScale))
+    local docked = self.dock ~= nil
+    self.panel:SetWidth(width * (docked and 1 or self.style.pulseScale))
+    local expandSpace = docked and EXPAND_WIDTH + FOOTER_GAP or 0
+    local capacityWidth = width - 2 * INSET - 95 - expandSpace
+    self.limitTrack:SetWidth(capacityWidth)
+    self.capacity:SetWidth(capacityWidth)
     if width == self.width then return end
     self.width = width
     local panel = self.face
@@ -393,9 +398,6 @@ function log:LayoutWidth(width)
     anchor(self.clear, TOPLEFT, panel, width - INSET - 61, 8)
     anchor(self.scrollTrack, TOPLEFT, panel, width - INSET - 6, LIST_TOP + 2)
     anchor(self.scroll, TOPLEFT, panel, width - INSET - 11, LIST_TOP + 2)
-    local capacityWidth = width - 2 * INSET - 95
-    self.limitTrack:SetWidth(capacityWidth)
-    self.capacity:SetWidth(capacityWidth)
     local rowWidth = width - 2 * INSET - 17
     for _, row in ipairs(self.rows) do
         row.control:SetWidth(rowWidth)
@@ -476,17 +478,21 @@ function log:Anchor()
     end
 end
 
-function log:DockTo(minimap, width, height)
-    if minimap and self.dock == minimap and self.dockWidth == width and self.dockHeight == height then return end
-    if self.dock ~= minimap then
+function log:DockTo(anchor, width, height, expanded)
+    if anchor and self.dock == anchor and self.dockWidth == width and self.dockHeight == height
+        and self.dockExpanded == expanded then return end
+    if self.dock ~= anchor then
         self.face:SetScale(1)
-        self.panel:SetClampedToScreen(not minimap)
+        self.panel:SetClampedToScreen(not anchor)
     end
-    self.dock, self.dockWidth, self.dockHeight = minimap, width, height
+    self.dock, self.dockWidth, self.dockHeight, self.dockExpanded = anchor, width, height, expanded
+    self.expand:SetHidden(not anchor)
+    self.expand:SetEnabled(not expanded)
+    self.expandLabel:SetText(expanded and "Expanded" or "Expand")
     self:Anchor()
 end
 
-function log:Initialize(parent, settings, style)
+function log:Initialize(parent, settings, style, expand)
     self.settings, self.style, self.rows, self.offset = settings, style, {}, 0
     self.width, self.visibleRows, self.height, self.viewEntries = WIDTH, DEFAULT_ROWS, nil, {}
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
@@ -575,6 +581,10 @@ function log:Initialize(parent, settings, style)
     AnchorFooter(self.limitLabel, INSET + 2, 0)
     self.limitLabel:SetText("Keep " .. settings.lootLogLimit)
     self.limitLabel:SetDrawLayer(DL_TEXT)
+    self.expand, self.expandLabel = style.Button(panel, EXPAND_WIDTH, 19, 0, 0, expand, {rounded = true})
+    self.expand:ClearAnchors()
+    self.expand:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -INSET, 19 - FOOTER_HEIGHT)
+    self.expand:SetHidden(true)
     local sliderX = INSET + 95
     local sliderWidth = WIDTH - sliderX - INSET
     self.limitTrack = style.Backdrop(panel, sliderWidth, 2, 0, 0, colors.border, colors.border)
