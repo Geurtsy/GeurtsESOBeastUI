@@ -730,19 +730,25 @@ end
 local function IsEmoteAvailable(index)
     if not index or index < 1 then return false end
     local collectibleId = GetEmoteCollectibleId(index)
-    return not collectibleId or collectibleId == 0 or IsCollectibleUnlocked(collectibleId)
+    if collectibleId and collectibleId > 0 then return IsCollectibleUnlocked(collectibleId), true end
+    return true, false
 end
 
 local function ReadEmotes()
-    local emotes = {}
+    local emotes, categories = {}, {}
     for index = 1, GetNumEmotes() do
-        local commands, _, id, name = GetEmoteInfo(index)
+        local commands, category, id, name = GetEmoteInfo(index)
         local command = commands and commands:match("%S+")
-        if command and IsEmoteAvailable(index) then
+        local available, collectible = IsEmoteAvailable(index)
+        if command and available then
             name = name ~= "" and zo_strformat(SI_PLAYER_EMOTE_NAME, name) or command
+            if not categories[category] then
+                local categoryName = GetString("SI_EMOTECATEGORY", category)
+                categories[category] = categoryName and categoryName ~= "" and categoryName or "Other"
+            end
             emotes[#emotes + 1] = {
                 id = id, name = name, command = command, sortName = zo_strlower(name),
-                search = zo_strlower(name .. " " .. commands),
+                search = zo_strlower(name .. " " .. commands), category = category, collectible = collectible,
             }
         end
     end
@@ -750,29 +756,42 @@ local function ReadEmotes()
         if left.sortName == right.sortName then return left.command < right.command end
         return left.sortName < right.sortName
     end)
-    return emotes
+    return emotes, categories
 end
 
 function chat:CreateEmoteDialog()
     local style, colors = self.style, self.style.colors
-    local width, inset, visibleRows, rowHeight, rowStep = 500, 18, 9, 34, 38
-    local listY = 99
+    if type(self.saved.emoteFavourites) ~= "table" then self.saved.emoteFavourites = {} end
+    local favourites = self.saved.emoteFavourites
+    local width, inset, visibleRows, rowHeight, rowStep = 936, 24, 12, 34, 40
+    local listY, listX, sidebarWidth = 112, 258, 210
     local listHeight = (visibleRows - 1) * rowStep + rowHeight
-    local footerY = listY + listHeight + 12
-    local rowWidth = width - 2 * inset - 24
-    local window, content, FitToScreen = CreateCenteredDialog(style, "EmotePicker", width, footerY + 52)
-    local title = style.Label(content, width - 2 * inset, 30, inset, 13, 22, colors.gold, nil, true, true)
+    local footerY = listY + listHeight + 14
+    local resultsWidth = width - listX - inset
+    local starWidth, scrollbarWidth = 44, 22
+    local rowWidth = resultsWidth - starWidth - scrollbarWidth - GAP
+    local window, content, FitToScreen = CreateCenteredDialog(style, "EmotePicker", width, footerY + 60)
+    local title = style.Label(content, sidebarWidth, 42, inset, 16, 24, colors.gold, nil, true, true)
     title:SetText("Emotes")
+    local categoryTitle = style.Label(content, sidebarWidth, 36, inset, 65, 15, colors.gold, nil, true, true)
+    categoryTitle:SetText("Categories")
 
-    local searchFrame = style.Backdrop(content, width - 2 * inset, 36, inset, 51, colors.counterBackground,
+    local searchFrame = style.Backdrop(content, resultsWidth, 42, listX, 16, colors.counterBackground,
         colors.border)
     local search = self:CreateEdit(searchFrame, "EmoteSearch")
-    search:SetAnchor(TOPLEFT, searchFrame, TOPLEFT, 8, 2)
-    search:SetAnchor(BOTTOMRIGHT, searchFrame, BOTTOMRIGHT, -8, -2)
-    search:SetFont(string.format(style.font, 15))
+    search:SetAnchor(TOPLEFT, searchFrame, TOPLEFT, 10, 2)
+    search:SetAnchor(BOTTOMRIGHT, searchFrame, BOTTOMRIGHT, -10, -2)
+    search:SetFont(string.format(style.font, 16))
     search:SetDefaultText("Search emote name or command")
 
-    local slider = style.Control(content, CT_SLIDER, 14, listHeight, inset + rowWidth + 6, listY)
+    local categoryScroll = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "EmoteCategories", content,
+        "ZO_ScrollContainer")
+    categoryScroll:SetDimensions(sidebarWidth, listHeight)
+    style.Anchor(categoryScroll, TOPLEFT, content, inset, listY)
+    ZO_Scroll_SetUseFadeGradient(categoryScroll, false)
+    local categoryBody = categoryScroll:GetNamedChild("ScrollChild")
+
+    local slider = style.Control(content, CT_SLIDER, 14, listHeight, width - inset - 14, listY)
     slider:SetOrientation(ORIENTATION_VERTICAL)
     slider:SetValueStep(1)
     slider:SetThumbFlushWithExtents(true)
@@ -780,20 +799,29 @@ function chat:CreateEmoteDialog()
     local thumb = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
     slider:SetThumbTexture(thumb, thumb, thumb, 10, 15, 0, 0, 1, 1)
     style.Color(slider:GetThumbTextureControl(), colors.green)
-    local empty = style.Label(content, rowWidth, rowHeight, inset, listY + (listHeight - rowHeight) / 2,
+    local empty = style.Label(content, resultsWidth, rowHeight, listX, listY + (listHeight - rowHeight) / 2,
         16, colors.text, TEXT_ALIGN_CENTER, false, true)
-    empty:SetText("No matching emotes")
+    local count = style.Label(content, resultsWidth - 110, 36, listX, footerY, 14, colors.muted, nil, false, true)
 
-    local emotes, matches, rows = {}, {}, {}
+    local activeCategory, activeFilter = nil, "all"
+    local emotes, matches, rows, categoryButtons, filterButtons = {}, {}, {}, {}, {}
+    local function HideStarTooltip(button)
+        if InformationTooltip:GetOwner() == button then ZO_Tooltips_HideTextTooltip() end
+    end
     local function Render(offset)
         offset = math.floor(offset)
         for index, row in ipairs(rows) do
             local emote = matches[offset + index]
+            if row.emote ~= emote then HideStarTooltip(row.star) end
             row.emote = emote
             row.button:SetHidden(not emote)
+            row.star:SetHidden(not emote)
             if emote then
+                local favourite = favourites[tostring(emote.id)] == true
                 row.name:SetText(emote.name)
                 row.command:SetText(emote.command)
+                style.Color(row.starIcon, favourite and colors.gold or colors.muted)
+                row.starIcon:SetAlpha(favourite and 1 or 0.55)
             end
         end
         empty:SetHidden(#matches > 0)
@@ -801,66 +829,166 @@ function chat:CreateEmoteDialog()
     local function Scroll(_, delta)
         slider:SetValue(zo_clamp(slider:GetValue() - delta, 0, math.max(0, #matches - visibleRows)))
     end
-    local function Filter()
+    local function Filter(resetScroll)
         local query = zo_strlower(Trim(search:GetText()))
         matches = {}
         for _, emote in ipairs(emotes) do
-            if emote.search:find(query, 1, true) then matches[#matches + 1] = emote end
+            local matchesFilter = activeFilter == "all"
+                or (activeFilter == "favourites" and favourites[tostring(emote.id)] == true)
+                or (activeFilter == "builtIn" and not emote.collectible)
+                or (activeFilter == "collectibles" and emote.collectible)
+            if matchesFilter and (not activeCategory or emote.category == activeCategory)
+                and emote.search:find(query, 1, true) then
+                matches[#matches + 1] = emote
+            end
         end
-        slider:SetMinMax(0, math.max(1, #matches - visibleRows))
-        slider:SetValue(0)
-        slider:SetHidden(#matches <= visibleRows)
-        Render(0)
+        local maxOffset = math.max(0, #matches - visibleRows)
+        local offset = resetScroll and 0 or math.min(slider:GetValue(), maxOffset)
+        slider:SetMinMax(0, math.max(1, maxOffset))
+        slider:SetValue(offset)
+        slider:SetHidden(maxOffset == 0)
+        empty:SetText(activeFilter == "favourites" and "No favourites match these filters" or "No matching emotes")
+        count:SetText(string.format("%d %s", #matches, #matches == 1 and "emote" or "emotes"))
+        Render(offset)
+    end
+    local function UpdateCategorySelection()
+        for _, entry in ipairs(categoryButtons) do
+            style.Color(entry.label, entry.category == activeCategory and colors.gold or colors.text)
+        end
+    end
+    local function RebuildCategories(categories)
+        if activeCategory and not categories[activeCategory] then activeCategory = nil end
+        local choices = {}
+        for category, name in pairs(categories) do
+            choices[#choices + 1] = {category = category, name = name}
+        end
+        table.sort(choices, function(left, right)
+            if left.name == right.name then return left.category < right.category end
+            return zo_strlower(left.name) < zo_strlower(right.name)
+        end)
+        table.insert(choices, 1, {name = "All Categories"})
+        for index, choice in ipairs(choices) do
+            local entry = categoryButtons[index]
+            if not entry then
+                entry = {}
+                entry.button, entry.label = style.Button(categoryBody, sidebarWidth - 20, 32, 0, (index - 1) * 37,
+                    function()
+                        activeCategory = entry.category
+                        UpdateCategorySelection()
+                        Filter(true)
+                    end, BUTTON_STYLE)
+                categoryButtons[index] = entry
+            end
+            entry.category = choice.category
+            entry.label:SetText(choice.name)
+            entry.button:SetHidden(false)
+            entry.button:SetExcludeFromResizeToFitExtents(false)
+        end
+        for index = #choices + 1, #categoryButtons do
+            local button = categoryButtons[index].button
+            button:SetHidden(true)
+            button:SetExcludeFromResizeToFitExtents(true)
+        end
+        UpdateCategorySelection()
+    end
+    local function RefreshEmotes()
+        local categories
+        emotes, categories = ReadEmotes()
+        RebuildCategories(categories)
+        Filter(false)
     end
     local function Cancel()
         ZO_Dialogs_ReleaseDialog(EMOTE_DIALOG)
     end
 
-    content:SetMouseEnabled(true)
-    content:SetHandler("OnMouseWheel", Scroll)
+    local filterX = listX
+    local filters = {
+        {id = "all", name = "All", width = 76},
+        {id = "favourites", name = "Favourites", width = 124},
+        {id = "builtIn", name = "Built-in", width = 108},
+        {id = "collectibles", name = "Collectibles", width = 132},
+    }
+    for _, filter in ipairs(filters) do
+        local _, label = style.Button(content, filter.width, 34, filterX, 65, function()
+            activeFilter = filter.id
+            for id, buttonLabel in pairs(filterButtons) do
+                style.Color(buttonLabel, id == activeFilter and colors.gold or colors.text)
+            end
+            Filter(true)
+        end, BUTTON_STYLE)
+        label:SetText(filter.name)
+        style.Color(label, filter.id == activeFilter and colors.gold or colors.text)
+        filterButtons[filter.id] = label
+        filterX = filterX + filter.width + 8
+    end
+    local list = style.Control(content, CT_CONTROL, resultsWidth, listHeight, listX, listY)
+    list:SetMouseEnabled(true)
+    list:SetHandler("OnMouseWheel", Scroll)
     slider:SetHandler("OnMouseWheel", Scroll)
     slider:SetHandler("OnValueChanged", function(_, offset) Render(offset) end)
 
     for slot = 1, visibleRows do
-        local row = {}
-        row.button, row.name = style.Button(content, rowWidth, rowHeight, inset, listY + (slot - 1) * rowStep,
-            function()
-                local emote = row.emote
-                local index = emote and GetEmoteIndex(emote.id)
-                if IsEmoteAvailable(index) and ZO_Dialogs_ReleaseDialogOnButtonPress(EMOTE_DIALOG) then
-                    PlayEmoteByIndex(index)
-                end
-            end, {stretch = true, fontSize = 15})
+        local row, y = {}, (slot - 1) * rowStep
+        row.button, row.name = style.Button(list, rowWidth, rowHeight, 0, y, function()
+            local emote = row.emote
+            local index = emote and GetEmoteIndex(emote.id)
+            if IsEmoteAvailable(index) and ZO_Dialogs_ReleaseDialogOnButtonPress(EMOTE_DIALOG) then
+                PlayEmoteByIndex(index)
+            end
+        end, {stretch = true, fontSize = 15})
         row.button:SetHandler("OnMouseWheel", Scroll)
         row.name:ClearAnchors()
-        row.name:SetAnchor(TOPLEFT, row.button, TOPLEFT, 10, 0)
-        row.name:SetWidth(rowWidth - 176)
+        row.name:SetAnchor(TOPLEFT, row.button, TOPLEFT, 12, 0)
+        row.name:SetWidth(rowWidth - 220)
         row.name:SetHorizontalAlignment(TEXT_ALIGN_LEFT)
-        row.command = style.Label(row.button, 148, rowHeight, rowWidth - 158, 0, 13, colors.muted,
+        row.command = style.Label(row.button, 190, rowHeight, rowWidth - 202, 0, 13, colors.muted,
             TEXT_ALIGN_RIGHT, false, true)
         row.command:SetDrawLayer(DL_TEXT)
+        row.star = style.Button(list, starWidth, rowHeight, rowWidth + GAP, y, function()
+            local emote = row.emote
+            if not emote or not ZO_Dialogs_IsShowing(EMOTE_DIALOG)
+                or not IsEmoteAvailable(GetEmoteIndex(emote.id)) then return end
+            local key = tostring(emote.id)
+            favourites[key] = favourites[key] ~= true or nil
+            HideStarTooltip(row.star)
+            Filter(false)
+        end, BUTTON_STYLE)
+        row.starIcon = style.Control(row.star, CT_TEXTURE, 21, 21, 0, 0)
+        style.Anchor(row.starIcon, CENTER, row.star, 0, 0)
+        row.starIcon:SetTexture("EsoUI/Art/Collections/Favorite_StarOnly.dds")
+        row.starIcon:SetDrawLayer(DL_TEXT)
+        row.starIcon:SetMouseEnabled(false)
+        ZO_PostHookHandler(row.star, "OnMouseEnter", function(control)
+            if not row.emote then return end
+            local isFavourite = favourites[tostring(row.emote.id)] == true
+            local hint = isFavourite and "Remove from Favourites" or "Add to Favourites"
+            ZO_Tooltips_ShowTextTooltip(control, TOP, hint)
+        end)
+        ZO_PostHookHandler(row.star, "OnMouseExit", HideStarTooltip)
+        row.star:SetHandler("OnMouseWheel", Scroll)
         rows[slot] = row
     end
     local _, close = style.Button(content, 94, 36, width - inset - 94, footerY, Cancel, BUTTON_STYLE)
     close:SetText(GetString(SI_DIALOG_CLOSE))
-    search:SetHandler("OnTextChanged", Filter)
+    search:SetHandler("OnTextChanged", function() Filter(true) end)
     search:SetHandler("OnEscape", Cancel)
 
     ZO_Dialogs_RegisterCustomDialog(EMOTE_DIALOG, {
         customControl = window,
         setup = function()
             FitToScreen()
-            emotes = ReadEmotes()
             search:SetText("")
-            Filter()
+            slider:SetValue(0)
+            RefreshEmotes()
+            ZO_Scroll_ResetToTop(categoryScroll)
         end,
-        finishedCallback = function() search:LoseFocus() end,
+        finishedCallback = function()
+            search:LoseFocus()
+            for _, row in ipairs(rows) do HideStarTooltip(row.star) end
+        end,
     })
     PLAYER_EMOTE_MANAGER:RegisterCallback("EmoteListUpdated", function()
-        if ZO_Dialogs_IsShowing(EMOTE_DIALOG) then
-            emotes = ReadEmotes()
-            Filter()
-        end
+        if ZO_Dialogs_IsShowing(EMOTE_DIALOG) then RefreshEmotes() end
     end)
     self.emoteDialog, self.emoteSearch = window, search
 end
