@@ -1827,6 +1827,7 @@ local function CreateIndicators()
     local background = Backdrop(panel, width, 1, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(background)
     panel:SetClampedToScreen(true)
+    panel:SetHandler("OnEffectivelyHidden", function() GeurtsWoodlandConsumables:Close() end)
     local function CreateReadout(key, title, shortTitle)
         local caption = Label(panel, 1, 17, 0, 0, 12, COLORS.gold, nil, true, true)
         local value = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, key ~= "showUpkeepFood")
@@ -1859,13 +1860,16 @@ local function CreateIndicators()
     local reloadWidth, reloadGap = 74, 14
     local shortcuts = {}
     for index, shortcut in ipairs({
-        { text = "Eat", filter = ITEM_TYPE_DISPLAY_CATEGORY_FOOD, key = "showEatShortcut" },
-        { text = "Drink", filter = ITEM_TYPE_DISPLAY_CATEGORY_DRINK, key = "showDrinkShortcut" },
+        { text = "Eat", consumable = "food", key = "showEatShortcut" },
+        { text = "Drink", consumable = "drink", key = "showDrinkShortcut" },
         { text = "Repair", filter = ITEM_TYPE_DISPLAY_CATEGORY_REPAIR_ITEM, key = "showRepairShortcut" },
     }) do
-        local filter = shortcut.filter
         local button, label = CreateHudButton(panel, buttonWidth, buttonHeight, 0, 65, function()
-            indicatorLayout.OpenInventory(filter)
+            if shortcut.consumable then
+                GeurtsWoodlandConsumables:Open(shortcut.consumable)
+            else
+                indicatorLayout.OpenInventory(shortcut.filter)
+            end
         end, buttonStyle)
         matrix.Caption(label, shortcut.text)
         shortcuts[index] = {control = button, key = shortcut.key}
@@ -5767,8 +5771,12 @@ local function CreateUI()
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, colors = COLORS,
     }, settings)
+    GeurtsWoodlandConsumables:Initialize(root, panelStyle)
     HUD_UI_SCENE:RegisterCallback("StateChange", function(_, newState)
-        if newState == SCENE_HIDING then GeurtsWoodlandQuickslotPicker:Close() end
+        if newState == SCENE_HIDING then
+            GeurtsWoodlandQuickslotPicker:Close()
+            GeurtsWoodlandConsumables:Close()
+        end
     end)
     for _, callback in ipairs({"OnKeybindingSet", "OnKeybindingCleared", "OnKeybindingsLoaded", "OnInputLanguageChanged"}) do
         KEYBINDINGS_MANAGER:RegisterCallback(callback, function()
