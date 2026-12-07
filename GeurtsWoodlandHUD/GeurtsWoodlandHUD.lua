@@ -222,7 +222,14 @@ local DEFAULTS = {
     healthSectionWidth = 100,
     showPerformanceMonitor = true, performanceMonitorExpanded = false,
     showIndicators = true, showUpkeepFood = true, showUpkeepGear = true, showUpkeepBackpack = true, showUpkeepBank = true,
-    showTargetInfo = true,
+    showTargetInfo = true, targetInfoFilter = "all", targetInfoCombatVisibility = "always",
+    targetRememberLast = true, targetMemorySeconds = 0, targetShowEmpty = true, hideDefaultTargetFrame = true,
+    targetHealthReadout = "both", targetShowHealthBar = true, targetShowShield = true, targetUseReactionHealthColor = false,
+    targetShowLevel = true, targetShowMarker = true, targetShowReaction = true, targetShowDifficulty = true,
+    targetShowIdentity = true, targetShowTitle = true, targetShowTargetsTarget = true,
+    targetShowDebuffs = true, targetDebuffSource = "all", targetDebuffTimers = true, targetDebuffStacks = true,
+    targetDebuffTooltips = true, targetDebuffLimit = 9, targetDebuffOverflow = true,
+    targetWidthPercent = 100, targetCombatGrowth = 20,
     showFoodCountdown = true, foodExpiryWarningMinutes = 0, warnMissingFood = true, upkeepFoodTimerFormat = "clock",
     repairWarningPercent = 20, upkeepGearFormat = "theme",
     lowBagSpaceWarning = 0, lowBankSpaceWarning = 0, upkeepCapacityFormat = "used", showUpkeepDividers = true,
@@ -2216,7 +2223,7 @@ local function CreateBuffs(parent, columns, size, width, x, y, isPlayerStrip, ro
     local slots = {}
     for index = 1, columns * (rows or 1) do
         local slot = CreateIcon(control, size, 0, 0, COLORS.border)
-        slot.tooltipSetting = targetDebuffs and "showTargetInfo" or (isPlayerStrip and "buffTooltips" or "groupBuffTooltips")
+        slot.tooltipSetting = targetDebuffs and "targetDebuffTooltips" or (isPlayerStrip and "buffTooltips" or "groupBuffTooltips")
         slot.stacks = Label(slot.frame, size - 5, 10, 2, 1, 9, COLORS.gold, TEXT_ALIGN_LEFT, true)
         slot.frame:SetHidden(true)
         slots[index] = slot
@@ -2389,9 +2396,27 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     local showOverflow = not isPlayerStrip or settings.showPlayerBuffOverflow
     local showTimers, showStacks = settings.showGroupBuffTimers, settings.showGroupBuffStacks
     if isPlayerStrip then showTimers, showStacks = settings.showBuffTimers, settings.showBuffStacks end
-    if targetDebuffs then showTimers, showStacks = true, true end
-    local shown = math.min(count, limit, #strip.slots)
     local step = strip.size + BUFF_GAP
+    if targetDebuffs then
+        columns = math.max(1, math.min(columns, math.floor((strip.width + BUFF_GAP) / step)))
+        limit = math.min(columns, settings.targetDebuffLimit)
+        showTimers, showStacks = settings.targetDebuffTimers, settings.targetDebuffStacks
+        showOverflow = settings.targetDebuffOverflow
+        if settings.targetDebuffSource == "mine" then
+            local personal = strip.personalEffects or {}
+            local size = 0
+            for _, effect in ipairs(effects) do
+                if effect.castByPlayer then
+                    size = size + 1
+                    personal[size] = effect
+                end
+            end
+            for index = #personal, size + 1, -1 do personal[index] = nil end
+            strip.personalEffects = personal
+            effects, count = personal, size
+        end
+    end
+    local shown = math.min(count, limit, #strip.slots)
     local height = shown > 0 and math.ceil(shown / columns) * step - BUFF_GAP or 0
     if strip.height ~= height then strip.control:SetHeight(math.max(1, height)) end
     strip.height = height
@@ -3813,17 +3838,29 @@ function indicatorLayout.target:ApplyLayout()
     local combatProgress = mode and playerLayout.mode.progress or (playerLayout.inCombat and 1 or 0)
     local combatTop = mode and 0 or self.combatTop
     local upkeepGap = mode and playerLayout.panels:PanelGap() or self.upkeepGap
-    local scale = upkeep:GetScale() * (1 + 0.20 * combatProgress)
+    local scale = upkeep:GetScale() * (1 + settings.targetCombatGrowth / 100 * combatProgress)
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
 
-    local width = indicators.width
-    if self.width ~= width then
-        self.width = width
+    local width = math.max(190, math.floor(indicators.width * settings.targetWidthPercent / 100 + 0.5))
+    local showNumbers = settings.targetHealthReadout == "numbers" or settings.targetHealthReadout == "both"
+    local showPercent = settings.targetHealthReadout == "percent" or settings.targetHealthReadout == "both"
+    local layoutChanged = not self.displayHealthWidth or self.width ~= width or self.showNumbers ~= showNumbers
+        or self.showPercent ~= showPercent or self.showMeter ~= settings.targetShowHealthBar
+    if layoutChanged then
+        self.width, self.showNumbers, self.showPercent, self.showMeter = width, showNumbers, showPercent, settings.targetShowHealthBar
         local contentWidth = width - 2 * self.padding
-        local meterWidth = contentWidth - self.percentWidth - 6
+        self.displayHealthWidth = math.min(self.healthWidth, math.floor(contentWidth * 0.48))
+        local meterWidth = contentWidth - (showPercent and self.percentWidth + 6 or 0)
         panel:SetWidth(width)
-        self.name:SetWidth(contentWidth - self.healthWidth - 12)
+        self.name:SetWidth(contentWidth - (showNumbers and self.displayHealthWidth + 12 or 0))
+        self.health:SetWidth(self.displayHealthWidth)
+        self.shieldValue:SetWidth(self.displayHealthWidth)
+        self.health:SetHidden(not showNumbers)
+        self.percent:SetHidden(not showPercent)
+        self.meter.track.control:SetHidden(not self.showMeter)
         playerLayout.ResizeMeter(self.meter, meterWidth)
+        self.headerHeight = (self.showMeter or showPercent) and self.baseHeight or self.baseHeight - 17
+        self.heightScale = nil
         self.debuffs.width = contentWidth
         self.debuffs.control:SetWidth(contentWidth)
         self.lastTargetLabel:SetWidth(contentWidth)
@@ -3844,12 +3881,28 @@ function indicatorLayout.target:ApplyLayout()
     end
 end
 
+function indicatorLayout.target:Accepts(reaction, isPlayer)
+    local filter = settings.targetInfoFilter
+    return filter == "all"
+        or filter == "hostile" and reaction == UNIT_REACTION_HOSTILE
+        or filter == "threats" and (reaction == UNIT_REACTION_HOSTILE or reaction == UNIT_REACTION_NEUTRAL)
+        or filter == "players" and isPlayer
+        or filter == "npcs" and not isPlayer
+end
+
+function indicatorLayout.target:Forget()
+    self.hasLiveTarget = false
+    if not self.lastTarget then return end
+    self.lastTarget, self.detailsWidth = nil, nil
+    if self.debuffs then self.debuffs.effects, self.debuffs.personalEffects = {}, nil end
+end
+
 function indicatorLayout.target:ReadDetails(target)
     local unit = self.unitTag
     local reaction = GetUnitReaction(unit)
     local enemy = reaction == UNIT_REACTION_HOSTILE or reaction == UNIT_REACTION_NEUTRAL
     local isPlayer = IsUnitPlayer(unit)
-    target.reaction = reaction
+    target.reaction, target.isPlayer = reaction, isPlayer
     target.difficulty = enemy and not isPlayer and self.difficulties[GetUnitDifficulty(unit)] or nil
     target.identity, target.title, target.targetName = "", "", ""
     if isPlayer then
@@ -3871,7 +3924,7 @@ end
 
 function indicatorLayout.target:UpdateDetails(hasTarget, now, refreshDebuffs)
     local target = self.lastTarget
-    local shield = target and target.shield or 0
+    local shield = settings.targetShowShield and target and target.shield or 0
     local heightScale = indicatorLayout.HeightScale()
     local heightChanged = self.heightScale ~= heightScale
     if not refreshDebuffs and not heightChanged and self.hasTarget == hasTarget and self.shieldAmount == shield
@@ -3891,21 +3944,23 @@ function indicatorLayout.target:UpdateDetails(hasTarget, now, refreshDebuffs)
         AnchorControl(self.health, TOPRIGHT, panel, -self.padding, 8 * heightScale)
         AnchorControl(self.percent, TOPRIGHT, panel, -self.padding, 28 * heightScale)
         AnchorControl(self.meter.track.control, TOPLEFT, panel, self.padding, 32 * heightScale)
-        AnchorControl(self.reaction, TOPLEFT, panel, self.padding, (self.baseHeight - 4) * heightScale)
-        AnchorControl(self.shieldValue, TOPRIGHT, panel, -self.padding, (self.baseHeight - 4) * heightScale)
+        AnchorControl(self.reaction, TOPLEFT, panel, self.padding, (self.headerHeight - 4) * heightScale)
+        AnchorControl(self.shieldValue, TOPRIGHT, panel, -self.padding, (self.headerHeight - 4) * heightScale)
         self.debuffs.control:SetScale(heightScale)
     end
     local disposition = target and self.reactions[target.reaction]
-    local reactionText = disposition and disposition[1] or ""
-    if target and target.difficulty then reactionText = reactionText .. "  ·  " .. target.difficulty end
+    local reactionText = settings.targetShowReaction and disposition and disposition[1] or ""
+    if settings.targetShowDifficulty and target and target.difficulty then
+        reactionText = reactionText ~= "" and (reactionText .. "  ·  " .. target.difficulty) or target.difficulty
+    end
     local shieldText = shield > 0 and ("Shield " .. NumberText(shield)) or ""
     local width = self.width - 2 * self.padding
-    self.reaction:SetWidth(shield > 0 and width - self.healthWidth - 8 or width)
+    self.reaction:SetWidth(shield > 0 and width - self.displayHealthWidth - 8 or width)
     SetThemedColor(self.reaction, disposition and COLORS[disposition[2]] or COLORS.muted)
     self.reaction:SetText(reactionText)
     self.shieldValue:SetText(shieldText)
 
-    local y = self.baseHeight - 4
+    local y = self.headerHeight - 4
     if reactionText ~= "" or shieldText ~= "" then y = y + self.detailHeight end
     local showLastTarget = target ~= nil and not hasTarget
     self.lastTargetLabel:SetHidden(not showLastTarget)
@@ -3913,7 +3968,11 @@ function indicatorLayout.target:UpdateDetails(hasTarget, now, refreshDebuffs)
         AnchorControl(self.lastTargetLabel, TOPLEFT, panel, self.padding, y * heightScale)
         y = y + self.detailHeight
     end
-    local details = target and {target.identity, target.title, target.targetName} or {"", "", ""}
+    local details = {
+        settings.targetShowIdentity and target and target.identity or "",
+        settings.targetShowTitle and target and target.title or "",
+        settings.targetShowTargetsTarget and target and target.targetName or "",
+    }
     for index, label in ipairs(self.detailLines) do
         local value = details[index]
         label:SetText(value)
@@ -3924,31 +3983,50 @@ function indicatorLayout.target:UpdateDetails(hasTarget, now, refreshDebuffs)
         end
     end
 
-    if refreshDebuffs then UpdateBuffs(self.debuffs, hasTarget and self.unitTag or nil, now, target ~= nil, false) end
+    if refreshDebuffs then
+        UpdateBuffs(self.debuffs, hasTarget and self.unitTag or nil, now, target ~= nil and settings.targetShowDebuffs, false)
+    end
     if self.debuffs.height > 0 then
         AnchorControl(self.debuffs.control, TOPLEFT, panel, self.padding, (y + 3) * heightScale)
         y = y + self.debuffs.height + 7
     end
-    local height = math.max(self.baseHeight, y + 4) * heightScale
+    local height = math.max(self.headerHeight, y + 4) * heightScale
     if panel:GetHeight() ~= height then panel:SetHeight(height) end
 end
 
 function indicatorLayout.target:Refresh(now, refreshDebuffs)
     local unit = self.unitTag
-    if not ticking or not settings.showTargetInfo then
+    if not ticking or not settings.showTargetInfo or not playerLayout:ShowsForCombat(settings.targetInfoCombatVisibility) then
+        self.hasLiveTarget = false
+        if not settings.showTargetInfo then self:Forget() end
         self.control:SetHidden(true)
         return
     end
 
     local name = DoesUnitExist(unit) and UnitName(unit) or ""
-    local hasTarget = name ~= ""
+    local hasUnit = name ~= ""
+    local hasTarget = hasUnit and (settings.targetInfoFilter == "all" or self:Accepts(GetUnitReaction(unit), IsUnitPlayer(unit)))
     local target = self.lastTarget
+    local timeout = settings.targetMemorySeconds
+    local discard = not hasTarget and target and (hasUnit or not settings.targetRememberLast
+        or not self:Accepts(target.reaction, target.isPlayer) or timeout > 0 and now - target.seen >= timeout)
+    if discard then
+        self:Forget()
+        target = nil
+        refreshDebuffs = true
+    end
+    self.hasLiveTarget = hasTarget
+    if not hasTarget and (hasUnit or not target and not settings.targetShowEmpty) then
+        self.hasTarget = false
+        self.control:SetHidden(true)
+        return
+    end
     refreshDebuffs = refreshDebuffs or self.hasTarget ~= hasTarget
     if hasTarget then
         target = target or {}
         self.lastTarget = target
         refreshDebuffs = refreshDebuffs or target.rawName ~= name
-        target.rawName = name
+        target.rawName, target.seen = name, now
         local level = UnitLevelText(unit)
         target.health, target.maximum = ReadPower(unit, POWER_HEALTH)
         target.shield = math.max(0, ReadShield(unit))
@@ -3957,18 +4035,28 @@ function indicatorLayout.target:Refresh(now, refreshDebuffs)
             local icon = ZO_GetPlatformTargetMarkerIcon(marker)
             if icon and icon ~= "" then name = zo_iconFormat(icon, 16, 16) .. " " .. name end
         end
-        target.name = level and (level .. "  " .. name) or name
+        target.markerName, target.level = name, level
         if refreshDebuffs then self:ReadDetails(target) end
     end
     local health, maximum, shield = 0, 0, 0
     if target then health, maximum, shield = target.health, target.maximum, target.shield end
-    self.name:SetText(target and target.name or "No target")
-    self.health:SetText(maximum > 0 and (NumberText(health) .. " / " .. NumberText(maximum)) or "")
+    local displayName = "No target"
+    if target then
+        local baseName = settings.targetShowMarker and target.markerName or target.rawName
+        displayName = settings.targetShowLevel and target.level and (target.level .. "  " .. baseName) or baseName
+    end
+    self.name:SetText(displayName)
+    self.health:SetText(self.showNumbers and maximum > 0 and (NumberText(health) .. " / " .. NumberText(maximum)) or "")
     local ratio = Ratio(health, maximum)
-    self.percent:SetText(maximum > 0 and PercentText(ratio) or "")
-    SetMeter(self.meter, ratio, unpack(ThemeColor(COLORS.red)))
-    self.shield:SetHidden(shield <= 0 or maximum <= 0)
-    if shield > 0 and maximum > 0 then self.shield:SetWidth(math.max(1, self.meter.maxWidth * Ratio(shield, maximum))) end
+    self.percent:SetText(self.showPercent and maximum > 0 and PercentText(ratio) or "")
+    local disposition = target and self.reactions[target.reaction]
+    if self.showMeter then
+        local color = settings.targetUseReactionHealthColor and disposition and COLORS[disposition[2]] or COLORS.red
+        SetMeter(self.meter, ratio, unpack(ThemeColor(color)))
+    end
+    local showShield = settings.targetShowShield and self.showMeter and shield > 0 and maximum > 0
+    self.shield:SetHidden(not showShield)
+    if showShield then self.shield:SetWidth(math.max(1, self.meter.maxWidth * Ratio(shield, maximum))) end
     self:UpdateDetails(hasTarget, now, refreshDebuffs)
     self.control:SetHidden(false)
 end
@@ -5245,7 +5333,9 @@ function nativePanels:Update()
         end
 
         if ZO_UnitFrames_GetUnitFrame then
-            if settings.showTargetInfo then add(unitFrames, ZO_UnitFrames_GetUnitFrame(indicatorLayout.target.unitTag)) end
+            if settings.hideDefaultTargetFrame and indicatorLayout.target.hasLiveTarget then
+                add(unitFrames, ZO_UnitFrames_GetUnitFrame(indicatorLayout.target.unitTag))
+            end
             if (mode or settings.hideDefaultGroup) and settings.showGroup then
                 for index = 1, GetGroupSize() do
                     local tag = GetGroupUnitTagByIndex(index)
@@ -5601,6 +5691,7 @@ function playerLayout.SuspendForTransition(event)
     activeCharacter = false
     playerLayout.mode.debugCombat = nil
     playerLayout.interaction:ClosePlayerDialog()
+    indicatorLayout.target:Forget()
     GeurtsWoodlandQuestTravel.Suspend()
     UpdateRunning()
     indicatorLayout.inventoryRequest = nil
@@ -6306,7 +6397,7 @@ local function RegisterSettings()
         Checkbox("Companion frame", "showCompanion", nil, true),
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Target information", "showTargetInfo",
-            "Show target details below Upkeep and keep the last target visible when you look away. Moves to the top in combat."),
+            "Show the Target Info panel. It moves to the top in combat."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show frame rate and server latency in place of ESO's performance meters. Geurtsy Mode keeps the stats expanded."),
         Checkbox("Quest tracker", "showQuestTracker"),
         Checkbox("Loot Log panel", "showLootLog"),
@@ -6320,6 +6411,8 @@ local function RegisterSettings()
             "Hide ESO's weapon ability slots while the ESO Beast ability bars are enabled."),
         Checkbox("Hide ESO quickslot", "hideDefaultQuickslot",
             "Hide ESO's active quickslot button while the ESO Beast quickslot display is enabled."),
+        Checkbox("Hide ESO target frame", "hideDefaultTargetFrame",
+            "Hide ESO's target frame while Target Info shows the current target."),
         Checkbox("Hide ESO group frames", "hideDefaultGroup",
             "Hide ESO's party member frames while ESO Beast shows the party."),
         Checkbox("Hide ESO companion frame", "hideDefaultCompanion",
@@ -6561,6 +6654,24 @@ local function RegisterSettings()
                 func = ToggleGroupPreview,
             },
             { type = "custom", minHeight = 0, maxHeight = 250, createFunc = CreateGroupPreview },
+        } },
+        { name = "Target Info", controls = {
+            Checkbox("Target information", "showTargetInfo"),
+            SettingsChoice("Targets to show", "targetInfoFilter",
+                {"All targets", "Hostile only", "Hostile and neutral", "Players only", "NPCs only"},
+                {"all", "hostile", "threats", "players", "npcs"}),
+            CombatVisibility("Target Info visibility", "targetInfoCombatVisibility"),
+            Checkbox("Keep the last target when looking away", "targetRememberLast"),
+            { type = "header", name = "Health and effects" },
+            SettingsChoice("Target health numbers", "targetHealthReadout",
+                {"Current / maximum and percentage", "Current / maximum", "Percentage", "Hidden"},
+                {"both", "numbers", "percent", "none"}),
+            Checkbox("Target health bar", "targetShowHealthBar"),
+            Checkbox("Target shield", "targetShowShield"),
+            Checkbox("Target debuffs", "targetShowDebuffs"),
+            SettingsChoice("Target debuffs to show", "targetDebuffSource",
+                {"Everyone's debuffs", "My debuffs only"}, {"all", "mine"}, nil,
+                function() return not settings.targetShowDebuffs end),
         } },
         { name = "Upkeep Panel", controls = {
             Checkbox("Upkeep panel", "showIndicators", "Food, equipment condition, inventory space and shortcuts."),
@@ -6826,6 +6937,31 @@ local function RegisterSettings()
             Checkbox("Show buff countdowns on party and companion cards", "showGroupBuffTimers"),
             Checkbox("Show buff stack counts on party and companion cards", "showGroupBuffStacks"),
             Checkbox("Show buff hover tooltips on party and companion cards", "groupBuffTooltips"),
+        } },
+        { name = "Target Info", controls = {
+            { type = "header", name = "Details" },
+            Checkbox("Show the target's level or Champion Points", "targetShowLevel"),
+            Checkbox("Show the target's marker icon", "targetShowMarker"),
+            Checkbox("Show friendly, neutral or hostile status", "targetShowReaction"),
+            Checkbox("Show NPC difficulty", "targetShowDifficulty"),
+            Checkbox("Show account, alliance or NPC caption", "targetShowIdentity"),
+            Checkbox("Show player titles", "targetShowTitle"),
+            Checkbox("Show who the enemy is targeting", "targetShowTargetsTarget"),
+            { type = "header", name = "Layout and memory" },
+            Checkbox("Show a No target card", "targetShowEmpty",
+                "Keep an empty card visible when you are looking at nothing and have no remembered target."),
+            Slider("Keep the last target for (seconds)", "targetMemorySeconds", 0, 60,
+                "Zero keeps the preview until the next target or area change.",
+                nil, nil, function() return not settings.targetRememberLast end),
+            Slider("Target width relative to Upkeep (%)", "targetWidthPercent", 75, 125),
+            Slider("Target size increase in combat (%)", "targetCombatGrowth", 0, 50),
+            Checkbox("Colour the health bar by target reaction", "targetUseReactionHealthColor"),
+            { type = "header", name = "Debuff readouts" },
+            Checkbox("Show target debuff countdowns", "targetDebuffTimers"),
+            Checkbox("Show target debuff stack counts", "targetDebuffStacks"),
+            Checkbox("Show target debuff hover tooltips", "targetDebuffTooltips"),
+            Slider("Maximum target debuffs per row", "targetDebuffLimit", 3, 9),
+            Checkbox("Show hidden target debuff count", "targetDebuffOverflow"),
         } },
         { name = "Upkeep panel", controls = {
             { type = "header", name = "Readout formats" },
