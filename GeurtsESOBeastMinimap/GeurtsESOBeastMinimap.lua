@@ -42,16 +42,16 @@ local colors = {
     background = {0.047, 0.084, 0.070, 1},
 }
 local filterOptions = {
-    {"player", "Player arrow"},
-    {"quest", "Tracked quests"},
-    {"questTurnIn", "Untracked turn-ins", false},
-    {"questInProgress", "Untracked objectives", false},
+    {"player", "Player arrow", true, "Mark your position and facing direction on the minimap."},
+    {"quest", "Tracked quests", true, "Show markers for the quests you are tracking."},
+    {"questTurnIn", "Untracked turn-ins", false, "Show turn-in markers for completed quests you are not tracking."},
+    {"questInProgress", "Untracked objectives", false, "Show objectives for unfinished quests you are not tracking."},
     {"questAvailable", "Available quests on map", true, "Show known quest starters on the main map and minimap."},
-    {"waypoint", "Waypoint on minimap"},
-    {"wayshrine", "Wayshrines"},
-    {"dungeon", "Dungeons & delves"},
-    {"house", "Homes"},
-    {"landmark", "Other landmarks"},
+    {"waypoint", "Waypoint on minimap", true, "Show the minimap pin for your placed waypoint."},
+    {"wayshrine", "Wayshrines", true, "Show wayshrine pins in the current area."},
+    {"dungeon", "Dungeons & delves", true, "Show the locations of dungeons, public dungeons and delves."},
+    {"house", "Homes", true, "Show housing locations on the minimap."},
+    {"landmark", "Other landmarks", true, "Show points of interest outside the named pin categories."},
     {"townServices", "Town services", true, "Show stables, crafting stations, merchants, guild traders, banks, and other services."},
     {"replaceNativeMarkers", "World quest guides", true,
         "Show through-wall reticles for distant objectives. ESO places the nearby reticles on the targets."},
@@ -1898,14 +1898,14 @@ local function CreateSettingsOptions()
         }
     end
 
-    local function ZoomChoice(name, key, minimum, maximum, default, format)
+    local function ZoomChoice(name, key, minimum, maximum, default, format, tooltip)
         local choices, values = {}, {}
         for step = maxSliderStep, minimum, -1 do
             choices[#choices + 1] = string.format(format, SliderMultiplier(step, maximum) * 100)
             values[#values + 1] = step
         end
         return {
-            type = "dropdown", name = name, choices = choices, choicesValues = values, default = default,
+            type = "dropdown", name = name, choices = choices, choicesValues = values, default = default, tooltip = tooltip,
             getFunc = function() return settings[key] end,
             setFunc = function(value) sliderControls[key].slider:SetValue(value) end,
         }
@@ -1947,13 +1947,16 @@ local function CreateSettingsOptions()
         Slider("Map size (px)", "mapSize", minSize, maxSize, 1, defaultSize, function(value)
             settings.mapSize = ClampInteger(value, minSize, maxSize, defaultSize)
             Layout()
-        end, function() return mode.active end),
+        end, function() return mode.active end,
+            "Set the width of the undocked minimap in UI pixels. Geurtsy Mode controls its docked size."),
         Slider("Minimap opacity (%)", "opacity", 25, 100, 1, defaults.opacity, function(value)
             settings.opacity = ClampInteger(value, 25, 100, defaults.opacity)
             root:SetAlpha(settings.opacity / 100)
-        end),
-        ZoomChoice("Map zoom", "zoomStep", 0, maxZoomMultiplier, defaultZoomStep, "%.0f%%"),
-        ZoomChoice("Map pin size at full zoom", "pinSizeStep", minPinSizeStep, 1.5, defaultPinSizeStep, "%.0f%%"),
+        end, nil, "Adjust the transparency of the minimap frame and its contents."),
+        ZoomChoice("Map zoom", "zoomStep", 0, maxZoomMultiplier, defaultZoomStep, "%.0f%%",
+            "Change how much of the surrounding area the minimap shows. Higher zoom brings nearby details closer."),
+        ZoomChoice("Map pin size at full zoom", "pinSizeStep", minPinSizeStep, 1.5, defaultPinSizeStep, "%.0f%%",
+            "Set the starting size of map icons. Keep pin size while zooming can hold that size at every zoom."),
         Checkbox("Lock position and size", "lockLayout", function(locked)
             if locked then FinishLayoutDrag(false) end
         end, "Disable moving and resizing by dragging."),
@@ -1971,18 +1974,23 @@ local function CreateSettingsOptions()
             "Show eligible ESO Beast world guides at any distance.", nil, false),
         Slider("World pin distance (m)", "worldPinDistance", minWorldPinDistance, maxWorldPinDistance,
             worldPinDistanceStep, defaultWorldPinDistance, SetWorldPinDistance,
-            function() return settings.worldPinUnlimited end),
-        Checkbox("Show distance under world guides", "showWorldGuideDistance"),
-        { type = "submenu", name = "Minimap pins", controls = pins },
-        { type = "submenu", name = "Map readouts", controls = {
-            Checkbox("Location name", "showLocation", Layout),
-            Checkbox("Zone name", "showZone", Layout),
-            Checkbox("North indicator", "showNorth", function(value) northLabel:SetHidden(not value) end),
-            Checkbox("Objective readout", "showObjective", Layout),
+            function() return settings.worldPinUnlimited end,
+                "Set the farthest distance for eligible 3D quest and waypoint guides while Unlimited distance is off."),
+        Checkbox("Show distance under world guides", "showWorldGuideDistance",
+            nil, "Print the distance below 3D quest and waypoint markers."),
+        { type = "submenu", name = "Minimap pins", tooltip = "Choose the icons that appear on the minimap.", controls = pins },
+        { type = "submenu", name = "Map readouts", tooltip = "Choose the text and distance information around the map.", controls = {
+            Checkbox("Location name", "showLocation", Layout,
+                "Display the local area or point of interest above the minimap."),
+            Checkbox("Zone name", "showZone", Layout, "Display the name of the current zone above the minimap."),
+            Checkbox("North indicator", "showNorth", function(value) northLabel:SetHidden(not value) end,
+                "Mark north so you can orient the rotated minimap."),
+            Checkbox("Objective readout", "showObjective", Layout,
+                "Display the tracked quest or waypoint readout below the minimap."),
             Dropdown("Quest readout text", "objectiveTextMode",
                 {"Route status", "Quest name", "Objective text"}, {"status", "quest", "objective"},
                 "Choose what to show underneath the minimap for the tracked quest.", ReadoutIsOff),
-            Checkbox("Distance in map readout", "showObjectiveDistance", nil, nil, ReadoutIsOff),
+            Checkbox("Distance in map readout", "showObjectiveDistance", nil, "Include the distance in the readout below the minimap when known.", ReadoutIsOff),
             Checkbox("Show waypoint distance", "showWaypointDistance", nil,
                 "Show the distance when the readout is displaying a waypoint in your current map.",
                 function() return ReadoutIsOff() or not settings.showObjectiveDistance end),
@@ -1991,43 +1999,49 @@ local function CreateSettingsOptions()
             Dropdown("Distance units", "distanceUnits", {"Metres and kilometres", "Metres", "Yards"},
                 {"metric", "metres", "yards"}, "Applies to distance labels on the minimap and world guides."),
         } },
-        { type = "submenu", name = "Navigation", controls = {
+        { type = "submenu", name = "Navigation", tooltip = "Configure quest routes, waypoint routes and world map shortcuts.", controls = {
             Checkbox("Tracked quest route", "showQuestRoute", nil,
                 "Show the solid direct bearing and a dashed walking route when one has been learned."),
             Checkbox("Dotted route to waypoint", "showWaypointRoute", nil,
                 "Draw a blue dotted line to your waypoint when its direction is known."),
-            Checkbox("Click quest pins to open the world map", "questClickToMap"),
-            Checkbox("Focus tracked quest when opening the world map", "openMapAtQuest"),
+            Checkbox("Click quest pins to open the world map", "questClickToMap",
+                nil, "Open the world map and show the quest when its minimap pin is clicked."),
+            Checkbox("Focus tracked quest when opening the world map", "openMapAtQuest",
+                nil, "Focus your tracked quest when opening the world map normally."),
         } },
-        { type = "submenu", name = "Advanced", controls = {
+        { type = "submenu", name = "Advanced", tooltip = "Adjust world guides, route styling and map appearance.", controls = {
             PinCheckbox(worldTextFilter),
-            Checkbox("World labels on hover", "showWorldPinHover"),
+            Checkbox("World labels on hover", "showWorldPinHover",
+                nil, "Show the objective label when you look at a 3D quest marker."),
             Slider("World guide size (%)", "worldGuideScale", 70, 150, 5, defaults.worldGuideScale, function(value)
                 settings.worldGuideScale = ClampInteger(value, 70, 150, defaults.worldGuideScale)
-            end),
+            end, nil, "Resize ESO Beast's 3D quest and waypoint markers."),
             Slider("Maximum world quest guides", "worldQuestLimit", 0, 30, 1, defaults.worldQuestLimit, function(value)
                 settings.worldQuestLimit = ClampInteger(value, 0, 30, defaults.worldQuestLimit)
             end, WorldQuestsAreOff, "Prioritize the focused quest and nearby guides. Zero shows all eligible guides."),
             { type = "header", name = "Map appearance" },
             Slider("Map tile brightness (%)", "mapTileBrightness", 30, 140, 1, defaults.mapTileBrightness, function(value)
                 SetTileValue("mapTileBrightness", 30, 140, value)
-            end),
+            end, nil, "Lighten or darken the map tiles separately from pins and routes."),
             Slider("Map tile colour (%)", "mapTileColour", 0, 100, 1, defaults.mapTileColour, function(value)
                 SetTileValue("mapTileColour", 0, 100, value)
-            end),
+            end, nil, "Set how much colour is retained in the minimap tiles."),
             Slider("Route dot spacing (px)", "routeDotSpacing", 4, 20, 1, defaults.routeDotSpacing, function(value)
                 settings.routeDotSpacing = ClampInteger(value, 4, 20, defaults.routeDotSpacing)
-            end),
+            end, nil, "Set the distance between minimap route marks. Larger values spread the marks farther apart."),
             Slider("Route dots opacity (%)", "routeOpacity", 20, 100, 1, defaults.routeOpacity, function(value)
                 settings.routeOpacity = ClampInteger(value, 20, 100, defaults.routeOpacity)
-            end),
-            Checkbox("Show zoom and pin sliders on minimap", "showZoomControls", Layout),
-            Checkbox("Map pin hover tooltips", "showMapPinTooltips"),
+            end, nil, "Set how transparent the minimap's dotted or dashed route is."),
+            Checkbox("Show zoom and pin sliders on minimap", "showZoomControls", Layout,
+                "Show the map zoom and pin size sliders on the minimap frame."),
+            Checkbox("Map pin hover tooltips", "showMapPinTooltips",
+                nil, "Hover a map pin to identify the destination or quest it represents."),
             Slider("Frame padding (px)", "padding", minPadding, maxPadding, 1, defaultPadding, function(value)
                 settings.padding = ClampInteger(value, minPadding, maxPadding, defaultPadding)
                 Layout()
-            end),
-            { type = "button", name = "Reset map position and size", func = ResetLayout,
+            end, nil, "Set the space between the map content and the outside frame."),
+            { type = "button", name = "Reset map position and size",
+                tooltip = "Restore the minimap's default undocked position and dimensions.", func = ResetLayout,
                 disabled = function() return mode.active end },
         } },
     }
