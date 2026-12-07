@@ -5056,9 +5056,9 @@ function playerLayout:PositionModePanels()
     local insetX, insetY = self.HudEdgeInset()
     local gapX, gapY = insetX / (baseScale * self.widthRatio), insetY / baseScale
 
-    -- The green guide covers the bottom 10.5% and the center 36.6% of the reference viewport.
-    local widthLimit = root:GetWidth() * 0.366 / (baseScale * self.widthRatio)
-    local heightLimit = (root:GetHeight() * 0.105 - insetY) / baseScale
+    -- Match the compact exploration guide and the taller red combat guide.
+    local widthLimit = root:GetWidth() * mix(0.366, 0.367, progress) / (baseScale * self.widthRatio)
+    local heightLimit = (root:GetHeight() * mix(0.105, 0.275, progress) - insetY) / baseScale
     if widthLimit <= gapX or heightLimit <= 3 * gapY then return end
     local skillWidth, skillHeight, activeY, skillPadding, skillPaddingX = self:SkillPanelMetrics(true)
     local paddingX, paddingY = self:AttributePadding()
@@ -5075,8 +5075,7 @@ function playerLayout:PositionModePanels()
     local skillPreferred = self.panels:Scale("abilities") * mix(0.94, 0.94 * 1.22, progress)
     local attributePreferred = mix(skillPreferred, self.panels:Scale("attributes") * 1.24, progress)
     local explorationWidth = math.min(skillWidth * skillPreferred, (widthLimit - gapX) / 2)
-    local combatWidth = math.max(skillWidth * skillPreferred, attributeWidth * attributePreferred)
-    local frameWidth = math.min(mix(explorationWidth, combatWidth, center),
+    local frameWidth = math.min(mix(explorationWidth, widthLimit, center),
         (widthLimit - (1 - center) * gapX) / (2 - center))
 
     local quickWidth, quickHeight, quickPadding, gutter = self:QuickslotMetrics()
@@ -5095,8 +5094,9 @@ function playerLayout:PositionModePanels()
     local rows = 1 + stack
     -- Quick Slots can use up to 60% of a main row's height. Use the bound for the
     -- case that runs out of room first, whether that is its width or its height.
-    local frameHeight = math.min(math.max(skillHeight * skillPreferred, attributeHeight * attributePreferred),
-        math.max((available - quickHeight * preferredQuickScale) / rows, available / (rows + 0.6)))
+    local maximumFrameHeight = math.max((available - quickHeight * preferredQuickScale) / rows, available / (rows + 0.6))
+    local preferredFrameHeight = math.max(skillHeight * skillPreferred, attributeHeight * attributePreferred)
+    local frameHeight = mix(math.min(preferredFrameHeight, maximumFrameHeight), maximumFrameHeight, progress)
     local quickScale = math.min(preferredQuickScale, 0.6 * frameHeight / quickHeight)
     local skillScale = math.min(skillPreferred, frameWidth / skillWidth, frameHeight / skillHeight)
     local attributeScale = math.min(attributePreferred, frameWidth / attributeWidth, frameHeight / attributeHeight)
