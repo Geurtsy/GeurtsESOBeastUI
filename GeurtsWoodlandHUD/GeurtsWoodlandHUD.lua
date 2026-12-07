@@ -3497,8 +3497,8 @@ function groupLayout.PadFrame(background, card)
     if bounds.x ~= -x or bounds.y ~= -y then AnchorControl(background, TOPLEFT, card, -x, -y) end
 end
 
-function groupLayout.CreateMeter(parent, height, x, y, isShield)
-    local meter = CreateMeter(parent, 200, height, x, y, nil, nil, true)
+function groupLayout.CreateMeter(parent, height, x, y, isShield, width)
+    local meter = CreateMeter(parent, width or 200, height, x, y, nil, nil, true)
     if isShield then meter.flat.track:SetCenterColor(0.14, 0.22, 0.32, 1) end
     return meter
 end
@@ -3508,12 +3508,18 @@ function groupLayout.SetHealth(meter, ratio)
 end
 
 function groupLayout.CreateCombatMeters(card)
-    local control = Control(card, CT_CONTROL, 200, groupLayout.combatMetersHeight, 8, groupLayout.combatMetersTop)
+    local width, readoutWidth, gap = 200, 56, 5
+    local healthHeight, shieldHeight, shieldY = 14, 12, 20
+    local meterWidth = width - readoutWidth - gap
+    local readoutX = width - readoutWidth
+    local control = Control(card, CT_CONTROL, width, groupLayout.combatMetersHeight, 8, groupLayout.combatMetersTop)
     control:SetHidden(true)
     return {
         control = control,
-        health = groupLayout.CreateMeter(control, 14, 0, 0),
-        shield = groupLayout.CreateMeter(control, 12, 0, 20, true),
+        health = groupLayout.CreateMeter(control, healthHeight, 0, 0, false, meterWidth),
+        shield = groupLayout.CreateMeter(control, shieldHeight, 0, shieldY, true, meterWidth),
+        healthValue = Label(control, readoutWidth, healthHeight, readoutX, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
+        shieldValue = Label(control, readoutWidth, shieldHeight, readoutX, shieldY, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
     }
 end
 
@@ -3577,8 +3583,13 @@ end
 
 function groupLayout.UpdateCombatMeters(row, unit, current, maximum)
     local meters = row.combatMeters
-    groupLayout.SetHealth(meters.health, Ratio(current, maximum))
-    SetMeter(meters.shield, Ratio(unit and ReadShield(unit), maximum), unpack(COLORS.shield))
+    local available = unit and maximum and maximum > 0
+    local healthRatio = Ratio(current, maximum)
+    local shieldAmount = available and ReadShield(unit)
+    groupLayout.SetHealth(meters.health, healthRatio)
+    SetMeter(meters.shield, Ratio(shieldAmount, maximum), unpack(COLORS.shield))
+    meters.healthValue:SetText(available and PercentText(healthRatio) or "–")
+    meters.shieldValue:SetText(available and NumberText(shieldAmount) or "–")
     groupLayout.FadeModeContent(row)
 end
 
