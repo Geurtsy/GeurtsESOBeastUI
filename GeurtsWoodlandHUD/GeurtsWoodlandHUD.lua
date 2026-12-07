@@ -4034,6 +4034,11 @@ local function UpdatePlayerAttributeAlert(view, power, now, height, instant)
     return scale
 end
 
+function playerLayout.ReadWarningRatio(power)
+    local current, maximum = ReadPower(PLAYER, power)
+    return maximum > 0 and Ratio(current, maximum) or nil
+end
+
 function playerLayout:LowResources(healthRatio, magickaRatio, staminaRatio)
     return settings.playerHealthAlerts and healthRatio and healthRatio < settings.playerHealthAlertThreshold / 100,
         settings.playerMagickaAlerts and magickaRatio and magickaRatio < settings.playerMagickaAlertThreshold / 100,
@@ -5031,16 +5036,14 @@ local function UpdatePlayer(now, refreshDetails)
         attributesHeight, healthRatio, magickaRatio, staminaRatio = UpdateAttributes(resources, level, now)
     else
         alertResize.ResetResources()
+        healthRatio = settings.playerHealthAlerts and playerLayout.ReadWarningRatio(POWER_HEALTH)
+        magickaRatio = settings.playerMagickaAlerts and playerLayout.ReadWarningRatio(POWER_MAGICKA)
+        staminaRatio = settings.playerStaminaAlerts and playerLayout.ReadWarningRatio(POWER_STAMINA)
     end
     local lowHealth, lowMagicka, lowStamina = playerLayout:LowResources(healthRatio, magickaRatio, staminaRatio)
-    local alertPower
-    if mode then
-        playerLayout.resourceWarning:Update(now, lowHealth and healthRatio, lowMagicka and magickaRatio,
-            lowStamina and staminaRatio, resources.showingMount, settings.warnMissingFood and indicatorLayout.foodMissing)
-    else
-        playerLayout.resourceWarning:Hide()
-        alertPower = SelectPlayerAlert(lowHealth, lowMagicka, lowStamina)
-    end
+    playerLayout.resourceWarning:Update(now, lowHealth and healthRatio, lowMagicka and magickaRatio,
+        lowStamina and staminaRatio, mode and resources.showingMount, settings.warnMissingFood and indicatorLayout.foodMissing)
+    local alertPower = not mode and attributesVisible and SelectPlayerAlert(lowHealth, lowMagicka, lowStamina) or nil
     UpdatePlayerAttributeAlert(resources, alertPower, now, attributesHeight, not attributesVisible)
     if refreshDetails then
         UpdateBuffs(playerBuffs, PLAYER, now, buffsVisible, true)
@@ -5246,11 +5249,10 @@ local function Refresh()
     if refreshDetails then
         nextDetailRefresh = now + 0.30
         matrix.UpdateChatFrame()
-        local warnMissingFood = playerLayout:IsMode() and settings.warnMissingFood
-        if warnMissingFood or settings.showUpkeepFood and playerLayout:UpkeepVisible() then
+        if settings.warnMissingFood or settings.showUpkeepFood and playerLayout:UpkeepVisible() then
             foodName, foodTime = ReadFoodStatus()
         end
-        indicatorLayout.foodMissing = warnMissingFood and not foodName
+        indicatorLayout.foodMissing = settings.warnMissingFood and not foodName
     end
     UpdatePlayer(now, refreshDetails)
     UpdateGroup(now, refreshDetails)
@@ -6255,14 +6257,14 @@ local function RegisterSettings()
             Checkbox("Player shield bar", "showPlayerShield"), Checkbox("XP bar", "showXP"),
             Checkbox("XP current / required", "showXPProgress"), Checkbox("Mount stamina bar", "showMountStamina"),
             { type = "header", name = "Low health" },
-            Checkbox("Player low health alerts", "playerHealthAlerts", "Flash a red warning in Geurtsy Mode or pulse the attribute panel below the health threshold."),
+            Checkbox("Player low health alerts", "playerHealthAlerts", "Show a Warning Panel alert when Health is low. The standard HUD also pulses the player attributes."),
             Slider("Player low health threshold (%)", "playerHealthAlertThreshold", 1, 100,
                 "Show a low health warning below this percentage."),
             { type = "header", name = "Low Magicka and Stamina" },
-            Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Show a separate warning in Geurtsy Mode or pulse the attribute panel blue when Magicka is low."),
+            Checkbox("Player low Magicka alerts", "playerMagickaAlerts", "Show a Warning Panel alert when Magicka is low. The standard HUD also pulses the player attributes in blue."),
             Slider("Player low Magicka threshold (%)", "playerMagickaAlertThreshold", 1, 100,
                 "Show a low Magicka warning below this percentage."),
-            Checkbox("Player low Stamina alerts", "playerStaminaAlerts", "Show a separate warning in Geurtsy Mode or pulse the attribute panel purple when Stamina is low."),
+            Checkbox("Player low Stamina alerts", "playerStaminaAlerts", "Show a Warning Panel alert when Stamina is low. The standard HUD also pulses the player attributes in purple."),
             Slider("Player low Stamina threshold (%)", "playerStaminaAlertThreshold", 1, 100,
                 "Show a low Stamina warning below this percentage."),
             {
@@ -6671,9 +6673,7 @@ local function RegisterSettings()
             end),
             { type = "header", name = "Warnings" },
             Checkbox("Highlight missing food or drink", "warnMissingFood",
-                "Highlight the food status and pulse Eat or Drink in the Warning Panel in Geurtsy Mode.", nil, function()
-                    return not settings.geurtsyMode and (not settings.showIndicators or not settings.showUpkeepFood)
-                end),
+                "Highlight the food status and pulse Eat or Drink in the Warning Panel."),
             Slider("Low bank space warning (free slots)", "lowBankSpaceWarning", 0, 50,
                 "Highlight bank capacity when free slots reach this number. Zero disables the warning.",
                 nil, nil, UpkeepReadoutDisabled("showUpkeepBank")),
