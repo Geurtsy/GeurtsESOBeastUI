@@ -174,7 +174,11 @@ local DEFAULTS = {
     showSkills = true, bothSkills = true, showQuickslots = true,
     interactionPlacement = "standalone", showCursorHotkey = false,
     showDeathRecap = true, deathRecapLookbackSeconds = GeurtsWoodlandDeathRecap.defaultLookbackSeconds,
-    showWayshrineQuestPicker = true, interactionOffsetX = 0, interactionOffsetY = 52,
+    showWayshrineQuestPicker = true, showCustomTravelConfirmation = true, showTravelQuestName = true,
+    showWorldInteractionPrompt = true, showPlayerInteractionPrompt = true, showHudRespawnPrompt = true,
+    useHudPlayerActions = true, showInteractionDetail = true, showInteractionKeyBadges = true, animateInteractionPrompts = true,
+    showCursorSetupHint = true, showCursorHideButton = true, showCursorBindWhenBound = false,
+    interactionOffsetX = 0, interactionOffsetY = 52,
     showLootLog = true, recordLoot = true, lootLogLimit = 100, lootLogEntries = {},
     recordLootItems = true, recordLootQuestItems = true, recordLootCurrency = true,
     recordLootPlayerXP = true, recordLootCompanionXP = true, recordLootLeads = true, recordLootCollectibles = true,
@@ -1065,24 +1069,33 @@ function cursorHotkey:Initialize(parent, anchor, onHide)
         local binding = ZO_Keybindings_GetHighestPriorityBindingStringFromAction(
             self.action, KEYBIND_TEXT_OPTIONS_FULL_NAME)
         local isBound = binding ~= nil and binding ~= ""
+        local showHint = not isBound and settings.showCursorSetupHint
+        local showHide = settings.showCursorHideButton
+        local showBind = not isBound or settings.showCursorBindWhenBound
+        hide:SetHidden(not showHide)
+        bind:SetHidden(not showBind)
+        AnchorControl(bind, TOPRIGHT, panel, showHide and -58 or -8, 4)
         hotkey:SetHidden(not isBound)
-        bind:SetHidden(isBound)
-        hint:SetHidden(isBound)
+        hint:SetHidden(not showHint)
+        local buttonWidth = (showHide and 48 or 0) + (showBind and 58 or 0)
         if isBound then
             local width = math.ceil(hotkey:GetStringWidth(binding)) + 4
             hotkey:SetWidth(width)
             hotkey:SetText(binding)
-            panel:SetDimensions(math.max(158, 149 + width), rowHeight)
-        else
+            panel:SetDimensions(math.max(158, 101 + buttonWidth + width), rowHeight)
+        elseif showHint then
             local chatKey = ZO_Keybindings_GetHighestPriorityBindingStringFromAction("START_CHAT_ENTER")
-            if chatKey and GetSetting_Bool(SETTING_TYPE_UI, UI_SETTING_RETURN_CURSOR_ON_CHAT_FOCUS) then
+            if chatKey and chatKey ~= "" and GetSetting_Bool(SETTING_TYPE_UI, UI_SETTING_RETURN_CURSOR_ON_CHAT_FOCUS) then
                 hint:SetText("Press " .. chatKey .. " to free the cursor,\nthen click Bind.")
             else
                 hint:SetText("To bind without a cursor,\nopen Esc > Controls.")
             end
             panel:SetDimensions(expandedWidth, rowHeight + 36)
+        else
+            panel:SetDimensions(math.max(108, 101 + buttonWidth), rowHeight)
         end
     end
+    self.RefreshBinding = RefreshBinding
     for _, callback in ipairs({"OnKeybindingSet", "OnKeybindingCleared", "OnKeybindingsLoaded", "OnInputLanguageChanged"}) do
         KEYBINDINGS_MANAGER:RegisterCallback(callback, RefreshBinding)
     end
@@ -5378,6 +5391,7 @@ local function ApplySettings()
     groupWindow:SetAlpha(opacity)
     groupLayout:AnchorWindow()
     cursorHotkey.control:SetAlpha(opacity)
+    cursorHotkey.RefreshBinding()
     indicatorLayout.target.control:SetAlpha(opacity)
     matrix.PositionIndicators()
     AnchorIndicators()
@@ -5552,7 +5566,7 @@ local function UpdateRunning()
     local shouldTick = settings.enabled and activeCharacter and sceneShowing
     if not shouldTick or not playerLayout:IsMode() then playerLayout:ReleaseFreeLookFov() end
     playerLayout.interaction:ConfigureTravel(settings.enabled and activeCharacter and (settings.showSkills or playerLayout:IsMode())
-        and settings.showWayshrineQuestPicker and settings.interactionPlacement ~= "off")
+        and settings.showCustomTravelConfirmation and settings.interactionPlacement ~= "off")
     questTracker:SetHUDState(activeCharacter, shouldTick and (playerLayout:IsMode() or playerLayout:ShowsForCombat(settings.questCombatVisibility)))
     local changed = shouldTick ~= ticking
     ticking = shouldTick
@@ -5763,9 +5777,11 @@ local function CreateUI()
         ThemeColor = ThemeColor, Caption = matrix.Caption,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
     }
-    playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle)
+    playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle, settings)
     GeurtsWoodlandDeathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition)
-    GeurtsWoodlandQuestTravel.Initialize(playerLayout.interaction.style, function() return settings.enabled end)
+    GeurtsWoodlandQuestTravel.Initialize(panelStyle, function()
+        return settings.enabled and settings.showWayshrineQuestPicker
+    end)
     quickslots = CreateQuickslots(playerWindow)
     GeurtsWoodlandQuickslotPicker:Initialize(root, {
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
@@ -6448,15 +6464,25 @@ local function RegisterSettings()
             Checkbox("Ability cooldown counters", "showSkillCooldowns"), Checkbox("Ability hover tooltips", "skillTooltips"),
         } },
         { name = "Interaction & Cursor", controls = {
-            interaction, cursorKey,
-            Checkbox("Full-screen death recap", "showDeathRecap",
-                "Show combat stats, respawn actions, and revive offers. Use ESO's death recap key to hide or reopen the screen."),
-            Checkbox("Wayshrine quest picker", "showWayshrineQuestPicker",
-                "Offer quest destinations on the travel screen when the interaction panel and ability bars are enabled."),
+            interaction,
+            Checkbox("World interaction prompts", "showWorldInteractionPrompt",
+                "Show the HUD prompt for objects and NPCs. When off, ESO shows its own prompt."),
+            Checkbox("Player interaction prompts", "showPlayerInteractionPrompt",
+                "Show the HUD prompt when targeting another player. When off, ESO handles the prompt and menu."),
             { type = "button", name = "Reset interaction panel position", disabled = ModeLocksLayout,
                 func = function() SetOption("interactionPosition", nil) end },
+            { type = "header", name = "Travel" },
+            Checkbox("Wayshrine quest picker", "showWayshrineQuestPicker",
+                "Offer quest destinations when you activate a wayshrine. When off, the normal map opens."),
+            Checkbox("HUD travel confirmation", "showCustomTravelConfirmation",
+                "Use the HUD-styled travel confirmation when the interaction panel and ability bars are enabled."),
+            { type = "header", name = "Cursor" },
+            cursorKey,
             { type = "button", name = "Reset Cursor Key position", disabled = ModeLocksLayout,
                 func = function() SetOption("cursorKeyPosition", nil) end },
+            { type = "header", name = "Respawn" },
+            Checkbox("Full-screen death recap", "showDeathRecap",
+                "Show combat stats, respawn actions, and revive offers. Use ESO's death recap key to hide or reopen the screen."),
         } },
         { name = "QuickSlots & Potions", controls = {
             Checkbox("Potions and quickslots", "showQuickslots"),
@@ -6840,7 +6866,22 @@ local function RegisterSettings()
             ColorPicker("Unfinished quest marker colour", "unfinishedQuestMarkerColor",
                 "Changes untracked objective colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
         } },
-        { name = "Interaction panel", controls = {
+        { name = "Interaction & Cursor", controls = {
+            { type = "header", name = "Prompt details" },
+            Checkbox("Use the HUD player actions menu", "useHudPlayerActions",
+                "With player prompts enabled, open a button list. Turn off to keep ESO's radial menu."),
+            Checkbox("Use HUD respawn prompts", "showHudRespawnPrompt",
+                "Show respawn options in the interaction panel when the full-screen death recap is closed."),
+            Checkbox("Show interaction key badges", "showInteractionKeyBadges"),
+            Checkbox("Show extra interaction text", "showInteractionDetail",
+                "Ownership, criminal action, and unavailable warnings stay visible."),
+            Checkbox("Animate new interactions", "animateInteractionPrompts"),
+            Checkbox("Show the quest name in travel confirmations", "showTravelQuestName"),
+            { type = "header", name = "Cursor Key panel" },
+            Checkbox("Show setup help when the cursor key is unbound", "showCursorSetupHint"),
+            Checkbox("Show the Hide button on Cursor Key", "showCursorHideButton"),
+            Checkbox("Show the Bind button when a cursor key is set", "showCursorBindWhenBound"),
+            { type = "header", name = "Crosshair position" },
             Slider("Crosshair horizontal offset", "interactionOffsetX", -300, 300,
                 "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
             Slider("Crosshair vertical offset", "interactionOffsetY", -300, 300,
@@ -6973,6 +7014,7 @@ local function OnLoaded(_, addonName)
     local defaults = playerLayout.CopyDefault(DEFAULTS)
     defaults.interactionPlacement = nil -- Let existing profiles migrate their legacy toggle first.
     defaults.questTrackerView = nil
+    defaults.showCustomTravelConfirmation = nil
     defaults.playerSectionOrder = nil
     local partyBuffSettings = {
         showGroupPermanentBuffs = "showPermanentBuffs", showGroupBuffTimers = "showBuffTimers",
@@ -6982,6 +7024,9 @@ local function OnLoaded(_, addonName)
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
     playerLayout.MigrateSectionOrder()
     questTracker.MigrateView(settings)
+    if settings.showCustomTravelConfirmation == nil then
+        settings.showCustomTravelConfirmation = settings.showWayshrineQuestPicker
+    end
     for key, previousKey in pairs(partyBuffSettings) do
         if settings[key] == nil then settings[key] = settings[previousKey] end
     end

@@ -220,8 +220,8 @@ function travel.IsLookingUpShrineQuest()
 end
 
 local function ShowPicker(session)
-    if shrineSession ~= session or ActiveWayshrine() ~= session.origin or not CanTravel()
-        or ZO_Dialogs_IsShowingDialog() then return end
+    if not travel.IsPickerEnabled() or shrineSession ~= session or ActiveWayshrine() ~= session.origin
+        or not CanTravel() or ZO_Dialogs_IsShowingDialog() then return end
     session.mode = "picker"
     return ZO_Dialogs_ShowDialog(PICKER_DIALOG, session) ~= nil
 end
@@ -430,7 +430,8 @@ local function RegisterPicker(style)
         rows[index] = row
         local button, text = style.Button(control, travelWidth, 34, rowWidth - travelWidth - 6, 6, function()
             local quest, session = row.quest, window.data
-            if quest and session and shrineSession == session and ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then
+            if travel.IsPickerEnabled() and quest and session and shrineSession == session
+                and ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then
                 session.mode = "lookup"
                 travel.Open(quest.index, quest.id, session)
             end
@@ -466,10 +467,11 @@ local function RegisterPicker(style)
     })
 end
 
-function travel.Initialize(style, enabled)
+function travel.Initialize(style, pickerEnabled)
+    travel.IsPickerEnabled = pickerEnabled
     RegisterPicker(style)
     ZO_PreHook("ZO_WorldMap_ShowWorldMap", function()
-        if not enabled() or IsInGamepadPreferredMode() or shrineSession or not CanTravel()
+        if not pickerEnabled() or IsInGamepadPreferredMode() or shrineSession or not CanTravel()
             or ZO_WorldMap_IsWorldMapShowing() then return end
         local origin = ActiveWayshrine()
         if not origin then return end
