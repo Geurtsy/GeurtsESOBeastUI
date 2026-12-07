@@ -8,6 +8,8 @@ local EVENT_ROWS = 6
 local EVENT_LIST_TOP, EVENT_ROW_HEIGHT, EVENT_ROW_STEP = 182, 41, 43
 local EVENT_LIST_HEIGHT = EVENT_ROW_HEIGHT + (EVENT_ROWS - 1) * EVENT_ROW_STEP
 local FADE_IN_MS, FADE_OUT_MS = 2000, 800
+local BUTTON_HOVER_ALPHA = 0.22
+local BUTTON_HOVER_IN_MS, BUTTON_HOVER_OUT_MS = 130, 180
 local PANEL_WIDTH, PANEL_HEIGHT = 912, 768
 local RESPAWN_BUTTON_TOP = 114
 local VIEWPORT_FRACTION, MAX_WIDTH_RATIO = 0.88, 2
@@ -136,10 +138,20 @@ function recap:ApplyTheme()
     self.shade:SetCenterColor(color[1], color[2], color[3], 1)
 end
 
+local function ClearButtonHover(animation)
+    animation:Stop()
+    animation:GetControl():SetAlpha(0)
+end
+
+function recap:SetButtonEnabled(button, enabled)
+    button:SetEnabled(enabled)
+    if not enabled then ClearButtonHover(self.buttonHover[button]) end
+end
+
 function recap:CreateView()
     local style = self.style
     local colors = style.colors
-    self.horizontalLayout = {}
+    self.horizontalLayout, self.buttonHover = {}, {}
     self.widthRatio = 1
     self.viewportWidth, self.viewportHeight = nil, nil
     local function TrackWidth(control, parent, width, x, y)
@@ -156,6 +168,38 @@ function recap:CreateView()
         label:SetDrawLayer(DL_TEXT)
         label:SetText(text)
         return TrackWidth(label, parent, width, x, y)
+    end
+    local function Button(parent, width, height, x, y, onClick, color)
+        local button, label = style.Button(parent, width, height, x, y, onClick,
+            {rounded = true, stretch = true, text = color})
+        local highlight = style.Backdrop(button, width - 6, height - 6, 3, 3, colors.gold, colors.gold)
+        highlight:ClearAnchors()
+        highlight:SetAnchor(TOPLEFT, button, TOPLEFT, 3, 3)
+        highlight:SetAnchor(BOTTOMRIGHT, button, BOTTOMRIGHT, -3, -3)
+        highlight:SetDrawLayer(DL_CONTROLS)
+        highlight:SetMouseEnabled(false)
+        highlight:SetInheritAlpha(true)
+        highlight:SetAlpha(0)
+        local animation = ZO_AlphaAnimation:New(highlight)
+        animation:SetMinMaxAlpha(0, BUTTON_HOVER_ALPHA)
+        self.buttonHover[button] = animation
+
+        button:SetHandler("OnMouseEnter", function()
+            local state = button:GetState()
+            if self.open and not button:IsControlHidden() and state ~= BSTATE_DISABLED and state ~= BSTATE_DISABLED_PRESSED then
+                animation:FadeIn(0, BUTTON_HOVER_IN_MS)
+            end
+        end)
+        button:SetHandler("OnMouseExit", function()
+            if highlight:GetAlpha() > 0 then
+                -- ESO scales the fade-out duration by the current alpha.
+                animation:FadeOut(0, BUTTON_HOVER_OUT_MS / BUTTON_HOVER_ALPHA)
+            else
+                ClearButtonHover(animation)
+            end
+        end)
+        button:SetHandler("OnEffectivelyHidden", function() ClearButtonHover(animation) end)
+        return button, label
     end
 
     local root = WINDOW_MANAGER:CreateTopLevelWindow(NAME .. "Window")
@@ -177,8 +221,7 @@ function recap:CreateView()
 
     local title = Label(panel, "You died", 28, 18, 410, 50, 34, colors.gold, nil, true)
     style.Caption(title, "You died")
-    local toggle, toggleLabel = style.Button(panel, 270, 35, 614, 28, function() self:SetOpen(false) end,
-        {rounded = true, stretch = true, text = colors.gold})
+    local toggle, toggleLabel = Button(panel, 270, 35, 614, 28, function() self:SetOpen(false) end, colors.gold)
     TrackWidth(toggle, panel, 270, 614, 28)
     style.SetLabelSize(toggleLabel, 16)
     self.toggleLabel = toggleLabel
@@ -276,9 +319,9 @@ function recap:CreateView()
 
     self.pageLabel = Label(stats, "", 28, 442, 590, 28, 15, colors.muted)
     local function CreatePageButton(text, x, direction)
-        local button, label = style.Button(stats, 104, 28, x, 442, function()
+        local button, label = Button(stats, 104, 28, x, 442, function()
             self:ScrollTo(self.eventOffset + direction * EVENT_ROWS)
-        end, {rounded = true, stretch = true, text = colors.gold})
+        end, colors.gold)
         style.SetLabelSize(label, 15)
         label:SetText(text)
         return TrackWidth(button, stats, 104, x, 442)
@@ -295,16 +338,15 @@ function recap:CreateView()
     Label(footer, "Soul Gem preference", 28, 69, 295, 32, 16, colors.muted)
     self.soulGemButtons = {}
     for _, gem in ipairs(SOUL_GEMS) do
-        local button, label = style.Button(footer, gem.width, 32, gem.x, 69,
-            function() self:PreferSoulGem(gem) end, {rounded = true, stretch = true})
+        local button, label = Button(footer, gem.width, 32, gem.x, 69, function() self:PreferSoulGem(gem) end)
         style.SetLabelSize(label, 15)
         TrackWidth(button, footer, gem.width, gem.x, 69)
         self.soulGemButtons[gem.id] = {control = button, label = label}
     end
     self.respawnButtons = {}
     for index = 1, 3 do
-        local button, label = style.Button(footer, 276, 46, 28 + (index - 1) * 290, RESPAWN_BUTTON_TOP,
-            function() self:ActivateRespawn(index) end, {rounded = true, stretch = true})
+        local button, label = Button(footer, 276, 46, 28 + (index - 1) * 290, RESPAWN_BUTTON_TOP,
+            function() self:ActivateRespawn(index) end)
         style.SetLabelSize(label, 17)
         button:SetHidden(true)
         self.respawnButtons[index] = {control = button, label = label}
@@ -387,8 +429,8 @@ function recap:RenderEvents()
     self.scrollbar:SetHidden(not scrollable)
     self.newer:SetHidden(not scrollable)
     self.older:SetHidden(not scrollable)
-    self.newer:SetEnabled(self.eventOffset > 0)
-    self.older:SetEnabled(self.eventOffset < maximum)
+    self:SetButtonEnabled(self.newer, self.eventOffset > 0)
+    self:SetButtonEnabled(self.older, self.eventOffset < maximum)
     self.pageLabel:SetText(count > 0 and ("%d–%d of %d%s"):format(self.eventOffset + 1,
         math.min(self.eventOffset + EVENT_ROWS, count), count, self.historyClipped and "  ·  History limit reached" or "") or "")
     self.emptyMessage:SetHidden(count > 0)
@@ -496,7 +538,7 @@ function recap:UpdateRespawn()
             if view.label:GetText() ~= label then view.label:SetText(label) end
             if view.enabled ~= option.enabled then
                 view.enabled = option.enabled
-                view.control:SetEnabled(option.enabled)
+                self:SetButtonEnabled(view.control, option.enabled)
                 style.Color(view.label, option.enabled and style.colors.gold or style.colors.muted)
             end
         end
@@ -531,7 +573,7 @@ function recap:UpdateSoulGems()
         if button.label:GetText() ~= text then button.label:SetText(text) end
         if button.enabled ~= enabled or button.preferred ~= preferred then
             button.enabled, button.preferred = enabled, preferred
-            button.control:SetEnabled(enabled)
+            self:SetButtonEnabled(button.control, enabled)
             style.Color(button.label, enabled and (preferred and style.colors.gold or style.colors.text) or style.colors.muted)
         end
     end
