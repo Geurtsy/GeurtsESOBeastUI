@@ -197,7 +197,7 @@ local DEFAULTS = {
     quickslotCounterPriority = "cooldown",
     quickslotPickerCategory = "all", lastQuickslotFilter = "all", focusQuickslotSearch = false,
     quickslotPickerScale = 100, quickslotPickerSort = "ascending", rememberQuickslotSearch = false, keepQuickslotPickerOpen = false,
-    showPlayerShield = true, showXP = true, showXPProgress = true, showMountStamina = true, showGroupShield = true,
+    showPlayerShield = true, showXP = true, showMountStamina = true, showGroupShield = true,
     showPermanentBuffs = true, showBuffTimers = true, showBuffStacks = true,
     showPlayerBeneficialBuffs = true, showPlayerDebuffs = true, showLongPlayerBuffs = true,
     showMundusBuffs = true, showESOPlusBuff = true, showRecallBuff = true, showArtificialPlayerEffects = true,
@@ -288,6 +288,7 @@ local controlLayout = {}
 local playerLayout = {
     trace = GeurtsESOBeastLog.For("HUD", "HUD"),
     widthRatio = 1, controls = {},
+    attributeHeightScale = 0.75,
     interaction = GeurtsWoodlandInteractionPanel,
     lootLog = GeurtsWoodlandLootLog,
     panels = GeurtsWoodlandPanelLayout,
@@ -699,8 +700,10 @@ function matrix.UpdateChatFrame()
 end
 
 function playerLayout:AttributePadding()
-    if activePalette == THEMES.matrix then return matrix.resourcePaddingX, matrix.resourcePaddingY end
-    return 6, 2
+    if activePalette == THEMES.matrix then
+        return matrix.resourcePaddingX, matrix.resourcePaddingY * self.attributeHeightScale
+    end
+    return 6, 2 * self.attributeHeightScale
 end
 
 function matrix.Apply()
@@ -919,9 +922,11 @@ local function SetMeter(meter, ratio, red, green, blue, alpha)
 end
 
 local function CreateResource(parent, name, x, y, width, primary, color, shortName)
-    local height = primary and 42 or 26
+    local heightScale = playerLayout.attributeHeightScale
+    local labelHeight = 14
+    local height = (primary and 42 or 26) * heightScale
     local control = Control(parent, CT_CONTROL, width, height, x, y)
-    local title = Label(control, width - 44, 16, 0, 0, primary and 14 or 12, COLORS.text, nil, true, true)
+    local title = Label(control, width - 44, labelHeight, 0, 0, primary and 14 or 12, COLORS.text, nil, true, true)
     if color then
         matrix.resourceTitles[title] = color
         if activePalette == THEMES.matrix then title:SetColor(unpack(ThemeColor(color))) end
@@ -930,9 +935,10 @@ local function CreateResource(parent, name, x, y, width, primary, color, shortNa
     return {
         control = control,
         title = title,
-        value = Label(control, 52, 16, width - 52, 0, primary and 13 or 12, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
-        meter = CreateMeter(control, width, primary and 11 or 5, 0, 17, "gradient", not primary and 8 or nil),
-        detail = primary and Label(control, width, 14, 0, 28, 11, COLORS.muted, TEXT_ALIGN_RIGHT),
+        value = Label(control, 52, labelHeight, width - 52, 0, primary and 13 or 12, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
+        meter = CreateMeter(control, width, (primary and 11 or 5) * heightScale, 0, labelHeight,
+            "gradient", not primary and 8 * heightScale or nil),
+        detail = primary and Label(control, width, 9, 0, 22.5, 9, COLORS.muted, TEXT_ALIGN_RIGHT),
     }
 end
 
@@ -967,12 +973,12 @@ local function ResizeAttributeLayout(view, progress, skillWidth, skillHeight)
     end
     local paddingX, paddingY = playerLayout:AttributePadding()
     local staminaX, staminaY = RESOURCE_SIDE_WIDTH + healthWidth + 2 * RESOURCE_GAP, 0
-    local xpX, xpY = 0, 42
+    local xpX, xpY = 0, 42 * playerLayout.attributeHeightScale
     if progress then
         local mix = playerLayout.mode.Mix
         local explorationWidth = skillWidth - 2 * paddingX
         local contentX = (explorationWidth - 2 * RESOURCE_SIDE_WIDTH - RESOURCE_GAP) / 2
-        local contentY = (skillHeight - 2 * paddingY - view.xp.control:GetHeight()) / 2
+        local contentY = (skillHeight * playerLayout.attributeHeightScale - 2 * paddingY - stamina.control:GetHeight()) / 2
         layoutWidth = mix(explorationWidth, layoutWidth, progress)
         staminaX, staminaY = mix(contentX, staminaX, progress), mix(contentY, staminaY, progress)
         xpX, xpY = mix(contentX + RESOURCE_SIDE_WIDTH + RESOURCE_GAP, xpX, progress), mix(contentY, xpY, progress)
@@ -995,21 +1001,19 @@ local function ResizeAttributeLayout(view, progress, skillWidth, skillHeight)
     if backgroundBounds.x ~= -paddingX or backgroundBounds.y ~= -paddingY then
         AnchorControl(view.background, TOPLEFT, view.card, -paddingX, -paddingY)
     end
-    local xpProgressY = activePalette == THEMES.matrix and 27 or 23
-    if controlLayout[view.xp.progress].y ~= xpProgressY then
-        AnchorControl(view.xp.progress, TOPLEFT, view.xp.control, 0, xpProgressY)
-    end
     return layoutWidth
 end
 
 local function CreateAttributePanel(parent)
     local healthWidth = HealthSectionWidth()
     local width = ResourceLayoutWidth(healthWidth)
-    local control = Control(parent, CT_CONTROL, width, RESOURCE_PANEL_HEIGHT, 0, 0)
-    local card = Control(control, CT_CONTROL, width, RESOURCE_PANEL_HEIGHT, 0, 0)
+    local height = RESOURCE_PANEL_HEIGHT * playerLayout.attributeHeightScale
+    local secondaryY = 42 * playerLayout.attributeHeightScale
+    local control = Control(parent, CT_CONTROL, width, height, 0, 0)
+    local card = Control(control, CT_CONTROL, width, height, 0, 0)
     AnchorControl(card, TOP, control, 0, 0)
     local paddingX, paddingY = playerLayout:AttributePadding()
-    local background = Backdrop(card, width + 2 * paddingX, RESOURCE_PANEL_HEIGHT + 2 * paddingY,
+    local background = Backdrop(card, width + 2 * paddingX, height + 2 * paddingY,
         -paddingX, -paddingY, COLORS.panel, COLORS.border)
     matrix.RoundPanel(background)
     local healthX = RESOURCE_SIDE_WIDTH + RESOURCE_GAP
@@ -1019,20 +1023,18 @@ local function CreateAttributePanel(parent)
     local stamina = CreateResource(card, "Stamina", staminaX, 0, RESOURCE_SIDE_WIDTH, true, COLORS.stamina)
     for _, resource in ipairs({magicka, health}) do
         local line = matrix.Decoration(matrix.Solid(resource.control, DL_BACKGROUND, 0.17, 0.36, 0.24, 1))
-        line:SetDimensions(1, 29)
+        line:SetDimensions(1, 29 * playerLayout.attributeHeightScale)
         line:SetAnchor(TOPLEFT, resource.control, TOPRIGHT, 3, 0)
     end
     magicka.power, magicka.color = POWER_MAGICKA, COLORS.magicka
     health.power = POWER_HEALTH
     stamina.power, stamina.color = POWER_STAMINA, COLORS.stamina
-    local xp = CreateResource(card, "XP", 0, 42, RESOURCE_SIDE_WIDTH, false)
-    xp.control:SetHeight(40)
-    xp.progress = Label(xp.control, RESOURCE_SIDE_WIDTH, 15, 0, 23, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true)
     return {
         control = control, card = card, background = background, primary = { magicka, health, stamina },
-        xp = xp, alertScale = 1, alertHeight = RESOURCE_PANEL_HEIGHT,
-        shield = CreateResource(card, "Shield", healthX, 42, healthWidth, false),
-        mount = CreateResource(card, "Mount Stamina", staminaX, 42, RESOURCE_SIDE_WIDTH, false, nil, "MOUNT"),
+        xp = CreateResource(card, "XP", 0, secondaryY, RESOURCE_SIDE_WIDTH, false),
+        alertScale = 1, alertHeight = height,
+        shield = CreateResource(card, "Shield", healthX, secondaryY, healthWidth, false),
+        mount = CreateResource(card, "Mount Stamina", staminaX, secondaryY, RESOURCE_SIDE_WIDTH, false, nil, "MOUNT"),
     }
 end
 
@@ -1924,7 +1926,8 @@ local function RefreshHoveredTooltip(now)
         return
     end
     local showTooltip = settings[slot.tooltipSetting] or slot.showInGeurtsyMode and playerLayout:IsMode()
-    if not showTooltip or not slot.frame.tooltip then
+    local tooltipText = showTooltip and (slot.getText and slot.getText() or slot.frame.tooltip)
+    if not tooltipText then
         CloseHoveredTooltip()
         return
     end
@@ -1954,7 +1957,7 @@ local function RefreshHoveredTooltip(now)
     elseif actionTooltip then
         tooltip:SetAction(slot.actionSlot, slot.category)
     else
-        AddTooltipLine(tooltip, slot.frame.tooltip, true)
+        AddTooltipLine(tooltip, tooltipText, true)
     end
     AddBuffDetails(tooltip, slot, now)
     if slot.key then
@@ -3105,9 +3108,14 @@ local function ReadPower(unit, power)
     return current or 0, effective and effective > 0 and effective or (maximum or 0)
 end
 
+function playerLayout.ReadShieldValues(unit)
+    local amount, maximum = GetUnitAttributeVisualizerEffectInfo(unit, ATTRIBUTE_VISUAL_POWER_SHIELDING,
+        STAT_MITIGATION, ATTRIBUTE_HEALTH, POWER_HEALTH)
+    return amount or 0, maximum or 0
+end
+
 local function ReadShield(unit)
-    return GetUnitAttributeVisualizerEffectInfo(unit, ATTRIBUTE_VISUAL_POWER_SHIELDING,
-        STAT_MITIGATION, ATTRIBUTE_HEALTH, POWER_HEALTH) or 0
+    return (playerLayout.ReadShieldValues(unit))
 end
 
 local function SetShield(display, amount, maximum)
@@ -3127,6 +3135,20 @@ local function Experience(level)
         return GetPlayerChampionXP(), GetNumChampionXPInChampionPoint(points), string.format("CP %d XP", points)
     end
     return GetUnitXP(PLAYER), GetNumExperiencePointsInLevel(level), string.format("Lv. %d XP", level)
+end
+
+function playerLayout.AttributeTooltip()
+    local lines = {"Attributes", "Current / Maximum"}
+    local function AddReadout(name, current, maximum)
+        lines[#lines + 1] = name .. "  " .. NumberText(current) .. " / " .. NumberText(maximum)
+    end
+    AddReadout("Health", ReadPower(PLAYER, POWER_HEALTH))
+    AddReadout("Magicka", ReadPower(PLAYER, POWER_MAGICKA))
+    AddReadout("Stamina", ReadPower(PLAYER, POWER_STAMINA))
+    AddReadout("Shield", playerLayout.ReadShieldValues(PLAYER))
+    AddReadout("XP", Experience(GetUnitLevel(PLAYER)))
+    if IsMounted() then AddReadout("Mount Stamina", ReadPower(PLAYER, POWER_MOUNT)) end
+    return table.concat(lines, "\n")
 end
 
 function alertResize.DrawResource(resource, ratio)
@@ -3198,7 +3220,6 @@ local function UpdateAttributes(view, level, now, previewHealth)
     local mounted = mode and playerLayout.mode.target == 0 and IsMounted()
     local showShield = mode or settings.showPlayerShield
     local showXP = mode or settings.showXP
-    local showProgress = mode or settings.showXPProgress
     local showMount = not mode and settings.showMountStamina
     if not mode then
         view.shield.control:SetHidden(not showShield)
@@ -3230,10 +3251,11 @@ local function UpdateAttributes(view, level, now, previewHealth)
             current, maximum = ReadPower(PLAYER, power)
         end
         local ratio = Ratio(current, maximum)
-        resource.value:SetText(NumberText(current))
+        local isStamina = resource.power == POWER_STAMINA
+        resource.value:SetText(isStamina and (maximum > 0 and PercentText(ratio) or "–") or NumberText(current))
         local detail = ""
         if settings.attributeMax then detail = "Max " .. NumberText(maximum) end
-        if settings.attributePercent then
+        if settings.attributePercent and not isStamina then
             detail = detail == "" and PercentText(ratio) or detail .. "  ·  " .. PercentText(ratio)
         end
         resource.detail:SetText(detail)
@@ -3264,8 +3286,6 @@ local function UpdateAttributes(view, level, now, previewHealth)
         local hasGoal = maximum and maximum > 0
         view.xp.title:SetText(activePalette == THEMES.matrix and title:upper() or title)
         view.xp.value:SetText(hasGoal and PercentText(xpRatio) or "–")
-        view.xp.progress:SetHidden(not showProgress)
-        view.xp.progress:SetText(hasGoal and (NumberText(experience) .. " / " .. NumberText(maximum)) or "")
         SetMeter(view.xp.meter, xpRatio, unpack(ThemeColor(COLORS.xp)))
     end
 
@@ -3281,12 +3301,12 @@ local function UpdateAttributes(view, level, now, previewHealth)
         SetMeter(view.mount.meter, mountRatio, unpack(ThemeColor(COLORS.mount)))
     end
     local height = 42
-    if showXP and showProgress then
+    if showXP then
         height = RESOURCE_PANEL_HEIGHT + (activePalette == THEMES.matrix and 5 or 0)
     elseif showShield or showXP or showMount then
         height = activePalette == THEMES.matrix and 71 or 68
     end
-    return height, healthRatio, magickaRatio, staminaRatio
+    return height * playerLayout.attributeHeightScale, healthRatio, magickaRatio, staminaRatio
 end
 
 function groupActions.RemovalMode()
@@ -4253,7 +4273,8 @@ local function StopPlayerAlertPreview()
     if not playerAlertPreview or not playerAlertPreview.started then return end
     EVENT_MANAGER:UnregisterForUpdate(PLAYER_ALERT_PREVIEW_UPDATE)
     playerAlertPreview.started = nil
-    UpdatePlayerAttributeAlert(playerAlertPreview.view, nil, GetFrameTimeSeconds(), RESOURCE_PANEL_HEIGHT, true)
+    UpdatePlayerAttributeAlert(playerAlertPreview.view, nil, GetFrameTimeSeconds(),
+        RESOURCE_PANEL_HEIGHT * playerLayout.attributeHeightScale, true)
     playerAlertPreviewWindow:SetHidden(true)
     playerAlertPreview.container:SetHeight(0)
     SetSettingsButtonText(PLAYER_ALERT_PREVIEW_BUTTON, "Preview player alert")
@@ -4301,7 +4322,8 @@ end
 local function CreatePlayerAlertPreview(container)
     local paddingX, paddingY = playerLayout:AttributePadding()
     local width = ResourceLayoutWidth(HealthSectionWidth()) + 2 * paddingX
-    playerAlertPreviewWindow = CreatePreviewWindow(container, width, RESOURCE_PANEL_HEIGHT + 2 * paddingY, StopPlayerAlertPreview)
+    local height = RESOURCE_PANEL_HEIGHT * playerLayout.attributeHeightScale + 2 * paddingY
+    playerAlertPreviewWindow = CreatePreviewWindow(container, width, height, StopPlayerAlertPreview)
     playerAlertPreview = { container = container, view = CreateAttributePanel(playerAlertPreviewWindow) }
 end
 
@@ -4888,7 +4910,7 @@ function playerLayout:PositionModePanels()
     local paddingX, paddingY = self:AttributePadding()
     local explorationSkillHeight = skillBars.active.height + 2 * skillPadding
     local attributesWidth = ResizeAttributeLayout(resources, progress, skillWidth, explorationSkillHeight)
-    local meterHeight = mix(explorationSkillHeight - 2 * paddingY, resources.alertHeight, progress)
+    local meterHeight = mix(explorationSkillHeight * self.attributeHeightScale - 2 * paddingY, resources.alertHeight, progress)
     resources.card:SetHeight(meterHeight)
     resources.control:SetHeight(meterHeight)
     resources.background:SetHeight(meterHeight + 2 * paddingY)
@@ -5725,6 +5747,8 @@ local function CreateUI()
     local buffWidth = 420
     playerBuffs = CreateBuffs(playerWindow, 12, 28, buffWidth, 0, PLAYER_NAME_HEIGHT, true, 2)
     resources = CreateAttributePanel(playerWindow)
+    AttachHudTooltip({frame = resources.control, tooltipSetting = "enabled", getText = playerLayout.AttributeTooltip})
+    AttachHudTooltip({frame = resources.background, tooltipSetting = "enabled", getText = playerLayout.AttributeTooltip})
     playerLayout.resourceWarning:Create()
     local health = resources.primary[2]
     local track = health.meter.track
@@ -6460,7 +6484,7 @@ local function RegisterSettings()
             Checkbox("Maximum attribute values", "attributeMax"), Checkbox("Attribute percentages", "attributePercent"),
             { type = "header", name = "Secondary meters" },
             Checkbox("Player shield bar", "showPlayerShield"), Checkbox("XP bar", "showXP"),
-            Checkbox("XP current / required", "showXPProgress"), Checkbox("Mount stamina bar", "showMountStamina"),
+            Checkbox("Mount stamina bar", "showMountStamina"),
             { type = "header", name = "Low health" },
             Checkbox("Player low health alerts", "playerHealthAlerts", "Show a Warning Panel alert when Health is low. The standard HUD also pulses the player attributes."),
             Slider("Player low health threshold (%)", "playerHealthAlertThreshold", 1, 100,
