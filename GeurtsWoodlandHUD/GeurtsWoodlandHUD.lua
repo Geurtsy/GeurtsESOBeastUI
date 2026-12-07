@@ -5722,7 +5722,7 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
     }
     playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle)
-    GeurtsWoodlandDeathRecap:Initialize(panelStyle)
+    GeurtsWoodlandDeathRecap:Initialize(panelStyle, ReadShield)
     GeurtsWoodlandQuestTravel.Initialize(playerLayout.interaction.style, function() return settings.enabled end)
     quickslots = CreateQuickslots(playerWindow)
     GeurtsWoodlandQuickslotPicker:Initialize(root, {

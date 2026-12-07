@@ -10,6 +10,12 @@ local PANEL_WIDTH, PANEL_HEIGHT = 912, 724
 local VIEWPORT_FRACTION, MAX_WIDTH_RATIO = 0.88, 2
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PLAYER = "player"
+local EVENT_COLUMNS = {
+    {key = "time", title = "Before death", x = 385, width = 106, color = "muted"},
+    {key = "amount", title = "Amount", x = 501, width = 76, bold = true},
+    {key = "health", title = "Current Health", x = 587, width = 122, bold = true},
+    {key = "shield", title = "Current Shield", x = 722, width = 122, color = "shield", bold = true},
+}
 
 recap.defaultLookbackSeconds = 10
 
@@ -53,6 +59,8 @@ function recap:RecordCombat(result, hitValue, ability, source, abilityId)
     entry.time = GetFrameTimeMilliseconds()
     entry.kind, entry.amount = kind, hitValue
     entry.name, entry.source, entry.abilityId = ability, source, abilityId
+    entry.health = GetUnitPower(PLAYER, COMBAT_MECHANIC_FLAGS_HEALTH)
+    entry.shield = self.readShield(PLAYER)
     self.eventHead, self.eventCount = index, math.min(self.eventCount + 1, MAX_EVENTS)
     if self.deathTime then self.needsRender = true end
 end
@@ -199,9 +207,10 @@ function recap:CreateView()
     end
 
     self.killingBlow = Label(stats, "", 28, 117, 856, 28, 16, colors.gold, nil, true)
-    self.eventHeading = Label(stats, "Combat events", 28, 151, 535, 29, 18, colors.gold, nil, true)
-    Label(stats, "Before death", 600, 151, 136, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
-    Label(stats, "Amount", 756, 151, 116, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
+    self.eventHeading = Label(stats, "Combat events", 28, 151, 371, 29, 18, colors.gold, nil, true)
+    for _, column in ipairs(EVENT_COLUMNS) do
+        Label(stats, column.title, 28 + column.x, 151, column.width, 29, 14, colors.muted, TEXT_ALIGN_RIGHT)
+    end
     self.emptyMessage = Label(stats, "No events in this time range.", 40, 197, 820, 29, 16, colors.muted)
     self.rows = {}
     for index = 1, EVENT_ROWS do
@@ -212,13 +221,16 @@ function recap:CreateView()
         icon:SetAnchor(LEFT, row, LEFT, 7, 0)
         icon:SetDimensions(27, 27)
         icon:SetDrawLayer(DL_TEXT)
-        self.rows[index] = {
+        local view = {
             control = row, icon = icon,
-            name = Label(row, "", 44, 1, 548, 21, 16, colors.text, nil, true),
-            source = Label(row, "", 44, 21, 548, 18, 14, colors.muted),
-            time = Label(row, "", 600, 0, 108, 41, 16, colors.muted, TEXT_ALIGN_RIGHT),
-            amount = Label(row, "", 728, 0, 116, 41, 18, colors.text, TEXT_ALIGN_RIGHT, true),
+            name = Label(row, "", 44, 1, 327, 21, 16, colors.text, nil, true),
+            source = Label(row, "", 44, 21, 327, 18, 14, colors.muted),
         }
+        for _, column in ipairs(EVENT_COLUMNS) do
+            view[column.key] = Label(row, "", column.x, 0, column.width, 41, 16,
+                colors[column.color], TEXT_ALIGN_RIGHT, column.bold)
+        end
+        self.rows[index] = view
     end
 
     self.pageLabel = Label(stats, "", 28, 442, 590, 28, 15, colors.muted)
@@ -325,6 +337,8 @@ function recap:Render()
             local age = event.ago or self.deathTime - event.time
             row.time:SetText(("%.1fs"):format(age / 1000))
             row.amount:SetText(Amount(event.amount))
+            row.health:SetText(event.health ~= nil and Amount(event.health) or "–")
+            row.shield:SetText(event.shield ~= nil and Amount(event.shield) or "–")
             style.Color(row.amount, style.colors[eventColors[event.kind]])
         end
     end
@@ -515,8 +529,9 @@ function recap:Configure(settings)
     end
 end
 
-function recap:Initialize(style)
+function recap:Initialize(style, readShield)
     self.style = style
+    self.readShield = readShield
     self.open = false
     self:Reset()
     local nativeIsOpen = DEATH_RECAP.IsWindowOpen
