@@ -2,6 +2,7 @@ GeurtsWoodlandChatBox = {}
 
 local chat = GeurtsWoodlandChatBox
 local NAME = "GeurtsWoodlandChatBox"
+local NEW_TAB_DIALOG = NAME .. "CreateTab"
 local HISTORY_SAVED_VARIABLES = "GeurtsWoodlandHUDChatHistory"
 local WIDTH, HEIGHT = 402, 232
 local MESSAGE_LIMIT, TAB_LIMIT = 300, 16
@@ -233,7 +234,7 @@ function chat:Initialize(root, settings, style)
 
     self.tabBar = style.Control(window, CT_CONTROL, 1, BUTTON_HEIGHT, 0, 0)
     self.plus, self.plusLabel = style.Button(self.tabBar, ICON_WIDTH, BUTTON_HEIGHT, 0, 0, function()
-        if #self.saved.tabs < TAB_LIMIT then self:BeginRename(nil) end
+        self:OpenNewTabDialog()
     end, ICON_STYLE)
     self.plusLabel:SetText("+")
     self.more, self.moreLabel = style.Button(self.tabBar, ICON_WIDTH, BUTTON_HEIGHT, 0, 0, function()
@@ -446,6 +447,67 @@ function chat:OpenTabMenu(button, index)
     ShowMenu(button)
 end
 
+local function FilterSections()
+    return {
+        {name = "Channels", first = CHAT_CATEGORY_HEADER_CHANNELS, last = CHAT_CATEGORY_HEADER_COMBAT - 1,
+            excludeGuilds = true},
+        {name = "Guilds", first = CHAT_CATEGORY_GUILD_1, last = CHAT_CATEGORY_OFFICER_5},
+        {name = "Combat and rewards", first = CHAT_CATEGORY_HEADER_COMBAT, last = GetNumChatCategories()},
+    }
+end
+
+local function BuildFilterRows(style, scroll, rows, sections, width, rowHeight, fontSize, toggle)
+    local colors = style.colors
+    ZO_Scroll_SetUseFadeGradient(scroll, false)
+    local body = scroll:GetNamedChild("ScrollChild")
+    body:SetResizeToFitPadding(0, 4)
+    local y = 0
+    for _, section in ipairs(sections) do
+        local heading = style.Label(body, width, rowHeight, 0, y, fontSize, colors.gold, nil, true, true)
+        heading:SetText(section.name)
+        y = y + rowHeight + 4
+        for category = section.first, section.last do
+            local name = GetString("SI_CHATCHANNELCATEGORIES", category)
+            if name ~= "" and not (section.excludeGuilds and IsGuildCategory(category))
+                and not IsChannelCategoryCommunicationRestricted(category) then
+                local _, check = style.Button(body, rowHeight + 2, rowHeight, 0, y, function() toggle(category) end,
+                    ICON_STYLE)
+                local labelX = rowHeight + 10
+                local label = style.Label(body, width - labelX, rowHeight, labelX, y, fontSize, colors.text,
+                    nil, false, true)
+                label:SetText(name)
+                label:SetMouseEnabled(true)
+                label:SetHandler("OnMouseUp", function(_, mouseButton, inside)
+                    if inside and mouseButton == MOUSE_BUTTON_INDEX_LEFT then toggle(category) end
+                end)
+                rows[#rows + 1] = {category = category, check = check, label = label, name = name}
+                y = y + rowHeight + 4
+            end
+        end
+        y = y + 6
+    end
+end
+
+local function RefreshFilterRows(rows, tab)
+    for _, row in ipairs(rows) do
+        row.check:SetText(Matches(tab, row.category) and "✓" or "")
+        local guildId, officer = GetChannelGuild(row.category)
+        local name = guildId and GetGuildName(guildId)
+        row.label:SetText(name and (officer and name .. " (Officer)" or name) or row.name)
+    end
+end
+
+local function ToggleChannel(tab, category)
+    local enabled = Matches(tab, category)
+    local filters = tab.filters
+    if not filters then
+        filters = {}
+        for id = 1, GetNumChatCategories() do filters[id] = true end
+    end
+    filters[category] = not enabled or nil
+    return filters
+end
+
 function chat:CreateFilterPanel()
     local style, colors = self.style, self.style.colors
     local width, height, inset = 328, 344, 12
@@ -466,38 +528,12 @@ function chat:CreateFilterPanel()
     scroll:ClearAnchors()
     scroll:SetAnchor(TOPLEFT, panel, TOPLEFT, inset, 53)
     scroll:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -inset, -49)
-    ZO_Scroll_SetUseFadeGradient(scroll, false)
     self.filterScroll = scroll
-    local body = scroll:GetNamedChild("ScrollChild")
-    body:SetResizeToFitPadding(0, 4)
     self.filterRows = {}
-
-    local rowWidth, y = width - 2 * inset - 20, 0
-    local function AddSection(name, first, last, belongs)
-        local heading = style.Label(body, rowWidth, 20, 0, y, 11, colors.gold, nil, true, true)
-        heading:SetText(name)
-        y = y + 22
-        for category = first, last do
-            local label = GetString("SI_CHATCHANNELCATEGORIES", category)
-            if label ~= "" and (not belongs or belongs(category)) and not IsChannelCategoryCommunicationRestricted(category) then
-                local _, check = style.Button(body, 28, 26, 0, y, function() self:ToggleCategory(category) end, ICON_STYLE)
-                local text = style.Label(body, rowWidth - 36, 26, 36, y, 13, colors.text, nil, false, true)
-                text:SetText(label)
-                text:SetMouseEnabled(true)
-                text:SetHandler("OnMouseUp", function(_, mouseButton, inside)
-                    if inside and mouseButton == MOUSE_BUTTON_INDEX_LEFT then self:ToggleCategory(category) end
-                end)
-                self.filterRows[#self.filterRows + 1] = {category = category, check = check, label = text, name = label}
-                y = y + 30
-            end
-        end
-        y = y + 6
-    end
-
-    AddSection("Channels", CHAT_CATEGORY_HEADER_CHANNELS, CHAT_CATEGORY_HEADER_COMBAT - 1,
-        function(category) return not IsGuildCategory(category) end)
-    AddSection("Guilds", CHAT_CATEGORY_GUILD_1, CHAT_CATEGORY_OFFICER_5)
-    AddSection("Combat and rewards", CHAT_CATEGORY_HEADER_COMBAT, GetNumChatCategories())
+    BuildFilterRows(style, scroll, self.filterRows, FilterSections(), width - 2 * inset - 20, 26, 13,
+        function(category)
+            if self.filterTab then self:SetChannelFilters(ToggleChannel(self.filterTab, category)) end
+        end)
 
     local footerY = height - BUTTON_HEIGHT - inset
     local _, all = style.Button(panel, 72, BUTTON_HEIGHT, inset, footerY, function()
@@ -528,8 +564,8 @@ function chat:OpenFilters(tab)
     self.filterPanel:ClearAnchors()
     self.filterPanel:SetAnchor(point, self.control, relative, 0, offset)
     self.filterPanel:SetHidden(false)
-    self.filterScroll:GetNamedChild("ScrollBar"):SetValue(0)
-    self:RefreshFilterRows()
+    ZO_Scroll_ResetToTop(self.filterScroll)
+    RefreshFilterRows(self.filterRows, tab)
 end
 
 function chat:CloseFilters()
@@ -537,48 +573,142 @@ function chat:CloseFilters()
     if self.filterPanel then self.filterPanel:SetHidden(true) end
 end
 
-function chat:RefreshFilterRows()
-    local tab = self.filterTab
-    for _, row in ipairs(self.filterRows) do
-        local category = row.category
-        row.check:SetText(Matches(tab, category) and "✓" or "")
-        if IsGuildCategory(category) then
-            local officer = category >= CHAT_CATEGORY_OFFICER_1
-            local index = category - (officer and CHAT_CATEGORY_OFFICER_1 or CHAT_CATEGORY_GUILD_1) + 1
-            local guildId = index <= GetNumGuilds() and GetGuildId(index)
-            local name = guildId and guildId > 0 and GetGuildName(guildId)
-            row.label:SetText(name and (officer and name .. " (Officer)" or name) or row.name)
-        end
-    end
-end
-
 function chat:SetChannelFilters(filters)
     local tab = self.filterTab
     if not tab then return end
     tab.filters = filters
     if tab == self.saved.tabs[self.selected] then self:RenderMessages() end
-    self:RefreshFilterRows()
+    RefreshFilterRows(self.filterRows, tab)
 end
 
-function chat:ToggleCategory(category)
-    local tab = self.filterTab
-    if not tab then return end
-    local enabled = Matches(tab, category)
-    local filters = tab.filters
-    if not filters then
-        filters = {}
-        for id = 1, GetNumChatCategories() do filters[id] = true end
+function chat:CreateNewTabDialog()
+    local style, colors = self.style, self.style.colors
+    local width, height, inset, columnGap = 936, 650, 24, 16
+    local nameY, listY, footerY, footerHeight = 70, 130, 584, 42
+    local window = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "NewTab", GuiRoot, "ZO_CustomDialogFrame")
+    window:SetResizeToFitDescendents(false)
+    window:GetNamedChild("BG"):SetHidden(true)
+    local content = style.Control(window, CT_CONTROL, width, height, 0, 0)
+    style.Anchor(content, CENTER, window, 0, 0)
+    local background = style.Backdrop(content, width, height, 0, 0, colors.panel, colors.border)
+    style.RoundPanel(background)
+    local title = style.Label(content, width - 2 * inset, 34, inset, 20, 24, colors.gold, nil, true, true)
+    title:SetText("New Chat Tab")
+    local nameLabel = style.Label(content, 100, 40, inset, nameY, 16, colors.text, nil, true, true)
+    nameLabel:SetText("Tab name")
+    local field = style.Backdrop(content, width - 2 * inset - 104, 40, inset + 104, nameY,
+        colors.counterBackground, colors.border)
+    style.RoundPanel(field)
+    local edit = self:CreateEdit(field, "NewTabName")
+    edit:SetAnchor(TOPLEFT, field, TOPLEFT, 10, 3)
+    edit:SetAnchor(BOTTOMRIGHT, field, BOTTOMRIGHT, -10, -3)
+    edit:SetFont(string.format(style.font, 16))
+    edit:SetMaxInputChars(28)
+
+    local rows, scrolls = {}, {}
+    local function SetDraftFilters(filters)
+        local draft = window.data
+        if draft then
+            draft.filters = filters
+            RefreshFilterRows(rows, draft)
+        end
     end
-    if enabled then filters[category] = nil else filters[category] = true end
-    self:SetChannelFilters(filters)
+    local function ToggleDraftChannel(category)
+        if window.data then SetDraftFilters(ToggleChannel(window.data, category)) end
+    end
+
+    local columnWidth = math.floor((width - 2 * inset - 2 * columnGap) / 3)
+    local columnHeight = footerY - listY - 16
+    for index, section in ipairs(FilterSections()) do
+        local x = inset + (index - 1) * (columnWidth + columnGap)
+        local back = style.Backdrop(content, columnWidth, columnHeight, x, listY,
+            colors.counterBackground, colors.border)
+        style.RoundPanel(back)
+        local scroll = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "NewTabFilters" .. index, content,
+            "ZO_ScrollContainer")
+        scroll:SetDimensions(columnWidth - 20, columnHeight - 20)
+        style.Anchor(scroll, TOPLEFT, content, x + 10, listY + 10)
+        BuildFilterRows(style, scroll, rows, {section}, columnWidth - 40, 32, 16, ToggleDraftChannel)
+        scrolls[index] = scroll
+    end
+
+    local function Cancel()
+        ZO_Dialogs_ReleaseDialog(NEW_TAB_DIALOG)
+    end
+    local function Create()
+        local draft = window.data
+        local name = Trim(edit:GetText())
+        local tabs = self.saved.tabs
+        if draft and self.active and name ~= "" and #tabs < TAB_LIMIT
+            and ZO_Dialogs_ReleaseDialogOnButtonPress(NEW_TAB_DIALOG) then
+            local index = #tabs + 1
+            tabs[index] = {name = name, filters = draft.filters}
+            self:SelectTab(index)
+        end
+    end
+    local controls = {stretch = true, fontSize = 16}
+    local _, all = style.Button(content, 128, footerHeight, inset, footerY,
+        function() SetDraftFilters(nil) end, controls)
+    all:SetText("Select All")
+    local _, none = style.Button(content, 128, footerHeight, inset + 140, footerY,
+        function() SetDraftFilters({}) end, controls)
+    none:SetText("Clear All")
+    local _, cancel = style.Button(content, 110, footerHeight, width - inset - 134 - 122, footerY,
+        Cancel, controls)
+    cancel:SetText(GetString(SI_DIALOG_CANCEL))
+    local create, createLabel = style.Button(content, 134, footerHeight, width - inset - 134, footerY,
+        Create, {stretch = true, fontSize = 16, border = colors.green})
+    createLabel:SetText("Create Tab")
+    edit:SetHandler("OnTextChanged", function(control) create:SetEnabled(Trim(control:GetText()) ~= "") end)
+    edit:SetHandler("OnEscape", Cancel)
+    edit:SetHandler("OnEnter", Create)
+
+    local function FitToScreen()
+        local availableWidth = math.max(1, GuiRoot:GetWidth() - 32)
+        local availableHeight = math.max(1, GuiRoot:GetHeight() - 32)
+        local scale = math.min(1, availableWidth / width, availableHeight / height)
+        content:SetScale(scale)
+        window:SetDimensions(width * scale, height * scale)
+    end
+    window:RegisterForEvent(EVENT_SCREEN_RESIZED, FitToScreen)
+    ZO_Dialogs_RegisterCustomDialog(NEW_TAB_DIALOG, {
+        customControl = window,
+        setup = function(_, draft)
+            FitToScreen()
+            edit:SetText(GetString(SI_CHAT_DIALOG_NEW_TAB))
+            create:SetEnabled(Trim(edit:GetText()) ~= "")
+            RefreshFilterRows(rows, draft)
+            for _, scroll in ipairs(scrolls) do ZO_Scroll_ResetToTop(scroll) end
+        end,
+        finishedCallback = function(control)
+            edit:LoseFocus()
+            control.data = nil
+        end,
+    })
+    self.newTabDialog, self.newTabEdit = window, edit
+end
+
+function chat:OpenNewTabDialog()
+    if not self.active or #self.saved.tabs >= TAB_LIMIT or ZO_Dialogs_IsShowingDialog() then return end
+    ClearMenu()
+    self:CloseFilters()
+    self:FinishRename(false)
+    if self.native:IsTextEntryOpen() then self.native:CloseTextEntry(true) end
+    self:HideMessageTooltip()
+    if not self.newTabDialog then self:CreateNewTabDialog() end
+    if ZO_Dialogs_ShowDialog(NEW_TAB_DIALOG, {}) then
+        local edit = self.newTabEdit
+        edit:TakeFocus()
+        edit:SetSelection(0, zo_strlen(edit:GetText()))
+    end
 end
 
 function chat:BeginRename(index)
     self:CloseFilters()
     if self.native:IsTextEntryOpen() then self.native:CloseTextEntry(true) end
-    self.renaming = index or 0
+    self.renaming = index
     self.mounted.control:SetHidden(true)
-    local name = index and self.saved.tabs[index].name or GetString(SI_CHAT_DIALOG_NEW_TAB)
+    local name = self.saved.tabs[index].name
     self.rename:SetText(name)
     self.rename:SetHidden(false)
     self.rename:TakeFocus()
@@ -594,12 +724,7 @@ function chat:FinishRename(accept)
     self.rename:SetHidden(true)
     self.mounted.control:SetHidden(false)
     if accept and name ~= "" then
-        if index == 0 then
-            index = #self.saved.tabs + 1
-            self.saved.tabs[index] = {name = name}
-        else
-            self.saved.tabs[index].name = name
-        end
+        self.saved.tabs[index].name = name
         self:SelectTab(index)
     end
 end
@@ -871,6 +996,7 @@ function chat:SetEnabled(enabled, native, locked)
         if not enabled then
             self:FinishRename(false)
             self:CloseFilters()
+            if self.newTabDialog then ZO_Dialogs_ReleaseDialog(NEW_TAB_DIALOG) end
             self:RestoreNative()
             self:RestoreComposer()
             for control, hidden in pairs(self.hiddenContainers) do control:SetHidden(hidden) end
