@@ -2320,7 +2320,16 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     end
     local effects = strip.effects
     local targetDebuffs = strip.targetDebuffs
-    local count = ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
+    local count
+    if targetDebuffs and not unit then
+        -- Expire timers from the cached list without reading the reticle's new unit.
+        for index = #effects, 1, -1 do
+            if effects[index].ends <= now then table.remove(effects, index) end
+        end
+        count = #effects
+    else
+        count = ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
+    end
     local feature = targetDebuffs and "target-debuffs" or (isPlayerStrip and "player-buffs" or "group-buffs")
     playerLayout.trace.Sample(feature, "count", count, "player-strip", isPlayerStrip)
 
@@ -3733,6 +3742,9 @@ function indicatorLayout.target:Create()
     self.reaction = Label(panel, contentWidth, self.detailHeight, padding, height - 4, 12, COLORS.muted, nil, true, true)
     self.shieldValue = Label(panel, healthWidth, self.detailHeight, 0, 0, 11, COLORS.shield, TEXT_ALIGN_RIGHT, true, true)
     AnchorControl(self.shieldValue, TOPRIGHT, panel, -padding, height - 4)
+    self.lastTargetLabel = Label(panel, contentWidth, self.detailHeight, padding, 0, 11, COLORS.muted, nil, true, true)
+    matrix.Caption(self.lastTargetLabel, "Last target")
+    self.lastTargetLabel:SetHidden(true)
     self.detailLines = {}
     for index = 1, 3 do
         self.detailLines[index] = Label(panel, contentWidth, self.detailHeight, padding, 0, 12, COLORS.text, nil, false, true)
@@ -3759,6 +3771,7 @@ function indicatorLayout.target:ApplyLayout()
         playerLayout.ResizeMeter(self.meter, meterWidth)
         self.debuffs.width = contentWidth
         self.debuffs.control:SetWidth(contentWidth)
+        self.lastTargetLabel:SetWidth(contentWidth)
         for _, label in ipairs(self.detailLines) do label:SetWidth(contentWidth) end
     end
 
@@ -3776,13 +3789,40 @@ function indicatorLayout.target:ApplyLayout()
     end
 end
 
-function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDebuffs)
+function indicatorLayout.target:ReadDetails(target)
+    local unit = self.unitTag
+    local reaction = GetUnitReaction(unit)
+    local enemy = reaction == UNIT_REACTION_HOSTILE or reaction == UNIT_REACTION_NEUTRAL
+    local isPlayer = IsUnitPlayer(unit)
+    target.reaction = reaction
+    target.difficulty = enemy and not isPlayer and self.difficulties[GetUnitDifficulty(unit)] or nil
+    target.identity, target.title, target.targetName = "", "", ""
+    if isPlayer then
+        local account = GetUnitDisplayName(unit) or ""
+        local alliance = GetUnitAlliance(unit)
+        local allianceName = alliance and alliance > 0 and GetAllianceName(alliance) or ""
+        local separator = account ~= "" and allianceName ~= "" and "  ·  " or ""
+        target.identity = account .. separator .. allianceName
+        target.title = GetUnitTitle(unit) or ""
+    else
+        local caption = GetUnitCaption(unit)
+        if caption and caption ~= "" then target.identity = zo_strformat(SI_TOOLTIP_UNIT_CAPTION, caption) end
+    end
+    if enemy and DoesUnitExist("reticleovertarget") then
+        local name = AreUnitsEqual("reticleovertarget", PLAYER) and "You" or UnitName("reticleovertarget")
+        if name ~= "" then target.targetName = "Targeting " .. name end
+    end
+end
+
+function indicatorLayout.target:UpdateDetails(hasTarget, now, refreshDebuffs)
+    local target = self.lastTarget
+    local shield = target and target.shield or 0
     local heightScale = indicatorLayout.HeightScale()
     local heightChanged = self.heightScale ~= heightScale
     if not refreshDebuffs and not heightChanged and self.hasTarget == hasTarget and self.shieldAmount == shield
         and self.detailsWidth == self.width then return end
     self.hasTarget, self.shieldAmount, self.detailsWidth = hasTarget, shield, self.width
-    local unit, panel = self.unitTag, self.control
+    local panel = self.control
     if heightChanged then
         self.heightScale = heightScale
         self.name:SetHeight(20 * heightScale)
@@ -3790,6 +3830,7 @@ function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDeb
         self.percent:SetHeight(16 * heightScale)
         self.reaction:SetHeight(self.detailHeight * heightScale)
         self.shieldValue:SetHeight(self.detailHeight * heightScale)
+        self.lastTargetLabel:SetHeight(self.detailHeight * heightScale)
         for _, label in ipairs(self.detailLines) do label:SetHeight(self.detailHeight * heightScale) end
         AnchorControl(self.name, TOPLEFT, panel, self.padding, 8 * heightScale)
         AnchorControl(self.health, TOPRIGHT, panel, -self.padding, 8 * heightScale)
@@ -3799,13 +3840,9 @@ function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDeb
         AnchorControl(self.shieldValue, TOPRIGHT, panel, -self.padding, (self.baseHeight - 4) * heightScale)
         self.debuffs.control:SetScale(heightScale)
     end
-    local reaction = hasTarget and GetUnitReaction(unit)
-    local disposition = self.reactions[reaction]
-    local enemy = reaction == UNIT_REACTION_HOSTILE or reaction == UNIT_REACTION_NEUTRAL
-    local isPlayer = hasTarget and IsUnitPlayer(unit)
-    local difficulty = enemy and not isPlayer and self.difficulties[GetUnitDifficulty(unit)]
+    local disposition = target and self.reactions[target.reaction]
     local reactionText = disposition and disposition[1] or ""
-    if difficulty then reactionText = reactionText .. "  ·  " .. difficulty end
+    if target and target.difficulty then reactionText = reactionText .. "  ·  " .. target.difficulty end
     local shieldText = shield > 0 and ("Shield " .. NumberText(shield)) or ""
     local width = self.width - 2 * self.padding
     self.reaction:SetWidth(shield > 0 and width - self.healthWidth - 8 or width)
@@ -3813,27 +3850,17 @@ function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDeb
     self.reaction:SetText(reactionText)
     self.shieldValue:SetText(shieldText)
 
-    local identity, title, targetName = "", "", ""
-    if isPlayer then
-        local account = GetUnitDisplayName(unit) or ""
-        local alliance = GetUnitAlliance(unit)
-        local allianceName = alliance and alliance > 0 and GetAllianceName(alliance) or ""
-        local separator = account ~= "" and allianceName ~= "" and "  ·  " or ""
-        identity = account .. separator .. allianceName
-        title = GetUnitTitle(unit) or ""
-    elseif hasTarget then
-        local caption = GetUnitCaption(unit)
-        if caption and caption ~= "" then identity = zo_strformat(SI_TOOLTIP_UNIT_CAPTION, caption) end
-    end
-    if enemy and DoesUnitExist("reticleovertarget") then
-        local name = AreUnitsEqual("reticleovertarget", PLAYER) and "You" or UnitName("reticleovertarget")
-        if name ~= "" then targetName = "Targeting " .. name end
-    end
-
     local y = self.baseHeight - 4
     if reactionText ~= "" or shieldText ~= "" then y = y + self.detailHeight end
-    for index, value in ipairs({identity, title, targetName}) do
-        local label = self.detailLines[index]
+    local showLastTarget = target ~= nil and not hasTarget
+    self.lastTargetLabel:SetHidden(not showLastTarget)
+    if showLastTarget then
+        AnchorControl(self.lastTargetLabel, TOPLEFT, panel, self.padding, y * heightScale)
+        y = y + self.detailHeight
+    end
+    local details = target and {target.identity, target.title, target.targetName} or {"", "", ""}
+    for index, label in ipairs(self.detailLines) do
+        local value = details[index]
         label:SetText(value)
         label:SetHidden(value == "")
         if value ~= "" then
@@ -3842,7 +3869,7 @@ function indicatorLayout.target:UpdateDetails(hasTarget, shield, now, refreshDeb
         end
     end
 
-    if refreshDebuffs or not hasTarget then UpdateBuffs(self.debuffs, unit, now, hasTarget, false) end
+    if refreshDebuffs then UpdateBuffs(self.debuffs, hasTarget and self.unitTag or nil, now, target ~= nil, false) end
     if self.debuffs.height > 0 then
         AnchorControl(self.debuffs.control, TOPLEFT, panel, self.padding, (y + 3) * heightScale)
         y = y + self.debuffs.height + 7
@@ -3880,27 +3907,34 @@ function indicatorLayout.target:Refresh(now, refreshDebuffs)
 
     local name = DoesUnitExist(unit) and UnitName(unit) or ""
     local hasTarget = name ~= ""
-    local level, health, maximum, shield = nil, 0, 0, 0
+    local target = self.lastTarget
+    refreshDebuffs = refreshDebuffs or self.hasTarget ~= hasTarget
     if hasTarget then
-        level = UnitLevelText(unit)
-        health, maximum = ReadPower(unit, POWER_HEALTH)
-        shield = math.max(0, ReadShield(unit))
+        target = target or {}
+        self.lastTarget = target
+        refreshDebuffs = refreshDebuffs or target.rawName ~= name
+        target.rawName = name
+        local level = UnitLevelText(unit)
+        target.health, target.maximum = ReadPower(unit, POWER_HEALTH)
+        target.shield = math.max(0, ReadShield(unit))
         local marker = GetUnitTargetMarkerType(unit)
         if marker and marker ~= TARGET_MARKER_TYPE_NONE then
             local icon = ZO_GetPlatformTargetMarkerIcon(marker)
             if icon and icon ~= "" then name = zo_iconFormat(icon, 16, 16) .. " " .. name end
         end
-    else
-        name = "No target"
+        target.name = level and (level .. "  " .. name) or name
+        if refreshDebuffs then self:ReadDetails(target) end
     end
-    self.name:SetText(level and (level .. "  " .. name) or name)
+    local health, maximum, shield = 0, 0, 0
+    if target then health, maximum, shield = target.health, target.maximum, target.shield end
+    self.name:SetText(target and target.name or "No target")
     self.health:SetText(maximum > 0 and (NumberText(health) .. " / " .. NumberText(maximum)) or "")
     local ratio = Ratio(health, maximum)
     self.percent:SetText(maximum > 0 and PercentText(ratio) or "")
     SetMeter(self.meter, ratio, unpack(ThemeColor(COLORS.red)))
     self.shield:SetHidden(shield <= 0 or maximum <= 0)
     if shield > 0 and maximum > 0 then self.shield:SetWidth(math.max(1, self.meter.maxWidth * Ratio(shield, maximum))) end
-    self:UpdateDetails(hasTarget, shield, now, refreshDebuffs)
+    self:UpdateDetails(hasTarget, now, refreshDebuffs)
     self.control:SetHidden(false)
 end
 
@@ -6127,7 +6161,7 @@ local function RegisterSettings()
         Checkbox("Companion frame", "showCompanion", nil, true),
         Checkbox("Upkeep panel", "showIndicators"),
         Checkbox("Target information", "showTargetInfo",
-            "Show target health, shields, identity and debuffs below Upkeep. The panel moves to the top in combat."),
+            "Show target details below Upkeep and keep the last target visible when you look away. Moves to the top in combat."),
         Checkbox("Gold star on solo targets", "showSoloTargetMarker",
             "Move ESO's overhead gold star to your current unmarked target while playing solo."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show frame rate and server latency in place of ESO's performance meters. Geurtsy Mode keeps the stats expanded."),
