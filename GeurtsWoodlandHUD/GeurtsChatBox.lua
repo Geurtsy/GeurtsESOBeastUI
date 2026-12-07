@@ -11,7 +11,16 @@ local FILTER_WIDTH, COMPACT_FILTER_WIDTH = 136, 74
 local BUTTON_STYLE = {stretch = true, fontSize = 14}
 local ICON_STYLE = {stretch = true, fontSize = 17}
 local COMPOSER_INSET = 2
-local TIMESTAMP_COLOR = "|c91B6A3"
+local DETAIL_FIELDS = {"role", "class", "level", "rank"}
+local PLAYER_CATEGORIES = {}
+
+do
+    local categories = ZO_ChatSystem_GetEventCategoryMappings()[EVENT_CHAT_MESSAGE_CHANNEL]
+    for channel, info in pairs(ZO_ChatSystem_GetChannelInfo()) do
+        local category = categories[channel]
+        if category and info.playerLinkable then PLAYER_CATEGORIES[category] = true end
+    end
+end
 
 local function Trim(text)
     return text:match("^%s*(.-)%s*$")
@@ -30,14 +39,141 @@ local function IsClockText(text)
     return clock:match("^%d%d?:%d%d$") or clock:match("^%d%d?:%d%d:%d%d%.?%d*$")
 end
 
-local function HasTimestamp(message)
-    -- pChat links its timestamps, while ChatTabSelector can put a copy link before a colored clock.
-    local prefix = message:gsub("|[cC]%x%x%x%x%x%x", ""):gsub("^%s*|[tT][^|]+|[tT]", "")
-    prefix = prefix:gsub("^%s*|Hignore:c_button:%d+|h[^|]*|h|r%s*", "")
-    local label = prefix:match("^%s*%[([^%]]+)%]")
-        or prefix:match("^%s*|H%d+:p:[^|]+|h([^|]+)|h")
-        or prefix:match("^%s*([%d:.]+)|r%s")
-    return label and IsClockText(label:match("^%[(.+)%]$") or label)
+local function ReadTimestamp(message)
+    -- ChatTabSelector can put its copy link before the clock. pChat can link the clock itself.
+    message = message:gsub("^%s*|c%x%x%x%x%x%x|Hignore:c_button:%d+|h[^|]*|h|r%s*", "", 1)
+    local color = message:match("^%s*(|[cC]%x%x%x%x%x%x)") or ""
+    local candidate = Trim(message):sub(#color + 1)
+    local label, rest = candidate:match("^%[([^%]]+)%](.*)$")
+    if not label then label, rest = candidate:match("^|H%d+:p:[^|]+|h([^|]+)|h(.*)$") end
+    if not label then label, rest = candidate:match("^([%d:.]+)|r(%s.*)$") end
+    if label then
+        local clock = label:match("^%[(.+)%]$") or label
+        if IsClockText(clock) then
+            rest = Trim(Trim(rest):gsub("^|[rR]", "", 1))
+            if rest ~= "" then return rest, clock end
+        end
+    end
+    return message
+end
+
+local classByIcon
+local function GetPrefixClass(prefix)
+    if not prefix:find("|t", 1, true) then return end
+    if not classByIcon then
+        classByIcon = {}
+        for index = 1, GetNumClasses() do
+            local classId, _, _, _, _, _, icon = GetClassInfo(index)
+            if icon and icon ~= "" then classByIcon[icon:lower()] = GetClassName(GENDER_NEUTER, classId) end
+        end
+    end
+    for icon in prefix:gmatch("|t[^:|]+:[^:|]+:([^|]+)|t") do
+        local class = classByIcon[icon:lower()]
+        if class then return class end
+    end
+end
+
+local function GetMessageParts(message, category)
+    local compact, clock = ReadTimestamp(message)
+    if PLAYER_CATEGORIES[category] then
+        for position, kind, identity, caption, nextPosition in compact:gmatch("()|H%d+:([^:|]+):([^|]+)|h([^|]*)|h()") do
+            if kind == CHARACTER_LINK_TYPE or kind == DISPLAY_NAME_LINK_TYPE then
+                local tail = compact:sub(nextPosition):gsub("^|[rR]", "", 1)
+                local body = tail:match("^%s*:%s*(.+)$") or tail:match("^%s*：%s*(.+)$")
+                    or tail:match("^%s*|H%d+:p:[^|]+|h.-|h%s*:%s*(.+)$")
+                if not body and (category == CHAT_CATEGORY_SAY or category == CHAT_CATEGORY_YELL
+                    or category == CHAT_CATEGORY_ZONE) then
+                    body = tail:match("^%s+[^:|]-:%s*(.+)$")
+                end
+                local prefix = compact:sub(1, position - 1)
+                local level = prefix:match("%[([cC][pP]%d+)%]") or prefix:match("%[(%d+)%]")
+                if body then
+                    local sender = compact:sub(position, nextPosition - 1)
+                    local direction = category == CHAT_CATEGORY_WHISPER_OUTGOING and "To " or ""
+                    compact = direction .. sender .. ": " .. Trim(body:gsub("^|[rR]", "", 1))
+                end
+                return compact, clock, identity, kind, caption, level, GetPrefixClass(prefix)
+            end
+        end
+    end
+    return compact, clock
+end
+
+local function GetChannelGuild(category)
+    if not IsGuildCategory(category) then return end
+    local officer = category >= CHAT_CATEGORY_OFFICER_1
+    local index = category - (officer and CHAT_CATEGORY_OFFICER_1 or CHAT_CATEGORY_GUILD_1) + 1
+    if index <= GetNumGuilds() then
+        local guildId = GetGuildId(index)
+        if guildId and guildId > 0 then return guildId, officer end
+    end
+end
+
+local function FormatLevel(level, champion)
+    if level and level > 0 then
+        return champion and champion > 0 and string.format("%d (CP %d)", level, champion) or tostring(level)
+    end
+end
+
+local function FindSenderUnit(account, character)
+    local function MatchesUnit(unit)
+        return unit and unit ~= "" and ((account and GetUnitDisplayName(unit) == account)
+            or (character and GetRawUnitName(unit) == character))
+    end
+    if MatchesUnit("player") then return "player" end
+    for index = 1, GetGroupSize() do
+        local unit = GetGroupUnitTagByIndex(index)
+        if MatchesUnit(unit) then return unit end
+    end
+end
+
+local function ReadSenderDetails(category, sender, kind, fromDisplayName)
+    if not PLAYER_CATEGORIES[category] or category == CHAT_CATEGORY_WHISPER_OUTGOING then return end
+    local account = type(fromDisplayName) == "string" and fromDisplayName ~= "" and fromDisplayName or nil
+    local character
+    if sender then
+        if kind == DISPLAY_NAME_LINK_TYPE or IsDecoratedDisplayName(sender) then
+            account = account or sender
+        elseif kind == CHARACTER_LINK_TYPE then
+            character = sender
+        end
+    end
+    if account and not IsDecoratedDisplayName(account) then account = DecorateDisplayName(account) end
+    if not account and not character then return end
+
+    local details = {}
+    local unit = FindSenderUnit(account, character)
+    if unit then
+        local role = GetGroupMemberSelectedRole(unit)
+        details.role = role and role ~= LFG_ROLE_INVALID and GetString("SI_LFGROLE", role) or nil
+        details.class = GetUnitClass(unit)
+        details.level = FormatLevel(GetUnitLevel(unit), GetUnitChampionPoints(unit))
+    end
+
+    local channelGuild = GetChannelGuild(category)
+    if account and channelGuild then
+        local member = GetGuildMemberIndexFromDisplayName(channelGuild, account)
+        if member then
+            local _, _, rank = GetGuildMemberInfo(channelGuild, member)
+            if rank then details.rank = GetGuildRankCustomName(channelGuild, rank) end
+        end
+    end
+    if account and (not details.class or details.class == "") then
+        for index = 1, GetNumGuilds() do
+            local guild = channelGuild or GetGuildId(index)
+            local member = GetGuildMemberIndexFromDisplayName(guild, account)
+            if member then
+                local hasCharacter, _, _, class, _, level, champion = GetGuildMemberCharacterInfo(guild, member)
+                if hasCharacter then
+                    details.class = class and class > 0 and GetClassName(GENDER_NEUTER, class) or nil
+                    details.level = FormatLevel(level, champion)
+                    break
+                end
+            end
+            if channelGuild then break end
+        end
+    end
+    return next(details) and details or nil
 end
 
 local function LoadHistory()
@@ -59,8 +195,16 @@ local function LoadHistory()
                 if type(timestamp) ~= "number" or not (timestamp > 0 and timestamp < 4294967296) then
                     timestamp = nil
                 end
+                local details
+                if type(entry.details) == "table" then
+                    details = {}
+                    for _, field in ipairs(DETAIL_FIELDS) do
+                        if type(entry.details[field]) == "string" then details[field] = entry.details[field] end
+                    end
+                end
                 messages[#messages + 1] = {
-                    text = entry.text, timestamp = timestamp, category = entry.category, r = r, g = g, b = b,
+                    text = entry.text, timestamp = timestamp, category = entry.category,
+                    r = r, g = g, b = b, details = details,
                 }
             end
         end
@@ -100,16 +244,7 @@ function chat:Initialize(root, settings, style)
         if self.filterTab then self:CloseFilters() else self:OpenFilters(self.saved.tabs[self.selected]) end
     end, BUTTON_STYLE)
 
-    self.buffer = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "Messages", window, "ZO_KeyboardChatBuffer")
-    self.buffer:SetLinkEnabled(true)
-    self.buffer:SetMouseEnabled(true)
-    self.buffer:SetMaxHistoryLines(MESSAGE_LIMIT)
-    self.buffer:SetLineFade(0, 0)
-    self.buffer:SetLinesInheritAlpha(true)
-    self.buffer:SetHandler("OnMouseEnter", function() self:RefreshVisibility() end)
-    self.buffer:SetHandler("OnMouseWheel", function(buffer, delta)
-        buffer:MoveScrollPosition(delta * 3)
-    end)
+    self:CreateMessageView(window)
 
     local composer = style.Backdrop(window, 1, 24, 0, 0, colors.panel, colors.border)
     self.composer = composer
@@ -137,8 +272,8 @@ function chat:Initialize(root, settings, style)
     style.panels:Bind(frame, target)
     style.panels:AddCorners(frame)
 
-    CHAT_ROUTER:RegisterCallback("FormattedChatMessage", function(message, category, _, _, _, _, color)
-        self:AddMessage(message, category, color)
+    CHAT_ROUTER:RegisterCallback("FormattedChatMessage", function(message, category, _, fromDisplayName, _, _, color)
+        self:AddMessage(message, category, color, fromDisplayName)
     end)
 end
 
@@ -176,7 +311,6 @@ function chat:ApplyAppearance()
         and string.format(self.style.font, fontSize) or self.native.primaryContainer:GetChatFontFormatString(fontSize)
     if self.font ~= font then
         self.font = font
-        self.buffer:SetFont(font)
         self.rename:SetFont(font)
     end
     local composerHeight = math.max(24, self.mounted.control:GetHeight() + 2 * COMPOSER_INSET)
@@ -194,14 +328,15 @@ function chat:ApplyAppearance()
         self.composer:ClearAnchors()
         self.composer:SetAnchor(BOTTOMLEFT, window, BOTTOMLEFT, sides, -bottom)
         self.composer:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, -sides, -bottom)
-        self.buffer:ClearAnchors()
-        self.buffer:SetAnchor(TOPLEFT, self.tabBar, BOTTOMLEFT, 1, 5)
-        self.buffer:SetAnchor(BOTTOMRIGHT, self.composer, TOPRIGHT, -1, -5)
+        self.messageScroll:ClearAnchors()
+        self.messageScroll:SetAnchor(TOPLEFT, self.tabBar, BOTTOMLEFT, 1, 5)
+        self.messageScroll:SetAnchor(BOTTOMRIGHT, self.composer, TOPRIGHT, -1, -5)
         self.rename:ClearAnchors()
         self.rename:SetAnchor(TOPLEFT, self.composer, TOPLEFT, 6, 3)
         self.rename:SetAnchor(BOTTOMRIGHT, self.composer, BOTTOMRIGHT, -4, -3)
         self:LayoutTabs()
     end
+    self:ResizeMessageRows(math.max(1, width - 2 * sides - 2), font)
     self:RefreshVisibility()
 end
 
@@ -469,37 +604,184 @@ function chat:FinishRename(accept)
     end
 end
 
-function chat:AddMessage(message, category, color)
+function chat:CreateMessageView(window)
+    local scroll = WINDOW_MANAGER:CreateControl(NAME .. "Messages", window, CT_SCROLL)
+    self.messageScroll = scroll
+    self.messageBody = self.style.Control(scroll, CT_CONTROL, 1, 1, 0, 0)
+    self.messageRows, self.freeRows = {}, {}
+    self.messageHeight, self.followLatest = 0, true
+    scroll:SetScrollBounding(SCROLL_BOUNDING_CONTAINED)
+    scroll:SetMouseEnabled(true)
+    scroll:SetHandler("OnMouseWheel", function(_, delta) self:ScrollMessages(delta) end)
+    scroll:SetHandler("OnRectHeightChanged", function() self:SyncMessageExtent() end)
+    scroll:SetHandler("OnScrollExtentsChanged", function()
+        if self.followLatest then scroll:SetVerticalScroll(scroll:GetVerticalScrollExtent()) end
+    end)
+    scroll:SetHandler("OnEffectivelyHidden", function() self:HideMessageTooltip() end)
+end
+
+function chat:HideMessageTooltip(row)
+    local owner = self.hoveredMessage
+    if owner and (not row or owner == row) then
+        if InformationTooltip:GetOwner() == owner then ClearTooltip(InformationTooltip) end
+        self.hoveredMessage = nil
+    end
+end
+
+function chat:ShowMessageTooltip(row)
+    self:RefreshVisibility()
+    local record = row.record
+    if not record or self.messageScroll:IsControlHidden() then return end
+    self:HideMessageTooltip()
+    self.hoveredMessage = row
+
+    local tooltip = InformationTooltip
+    InitializeTooltip(tooltip, row, LEFT, 10, 0, RIGHT)
+    local _, clock, _, _, sender, level, class = GetMessageParts(record.text, record.category)
+    local guildId, officer = GetChannelGuild(record.category)
+    local channel = guildId and GetGuildName(guildId) or GetString("SI_CHATCHANNELCATEGORIES", record.category)
+    if guildId and officer then channel = channel .. " (Officer)" end
+    if sender and sender ~= "" then tooltip:AddLine(sender, "ZoFontWinH5") end
+    if channel and channel ~= "" then tooltip:AddLine(channel, "ZoFontGame") end
+    if not clock and record.timestamp then clock = os.date("%H:%M:%S", record.timestamp) end
+    if clock then tooltip:AddLine("Time: " .. clock, "ZoFontGame") end
+
+    local details = record.details or {}
+    if details.role then tooltip:AddLine("Role: " .. details.role, "ZoFontGame") end
+    class = details.class or class
+    if class and class ~= "" then tooltip:AddLine("Class: " .. class, "ZoFontGame") end
+    level = details.level or level
+    if level then tooltip:AddLine("Level: " .. level, "ZoFontGame") end
+    if details.rank then tooltip:AddLine("Guild rank: " .. details.rank, "ZoFontGame") end
+end
+
+function chat:ScrollMessages(delta)
+    self:HideMessageTooltip()
+    local scroll = self.messageScroll
+    local extent = scroll:GetVerticalScrollExtent()
+    local offset = zo_clamp(scroll:GetVerticalScroll() - delta * 44, 0, extent)
+    self.followLatest = offset >= extent - 1
+    scroll:SetVerticalScroll(offset)
+end
+
+function chat:SyncMessageExtent()
+    local body, scroll = self.messageBody, self.messageScroll
+    local offset = math.max(0, scroll:GetHeight() / scroll:GetScale() - self.messageHeight)
+    if self.messageInset ~= offset then
+        self.messageInset = offset
+        self.style.Anchor(body, TOPLEFT, scroll, 0, offset)
+    end
+    local height = math.max(1, self.messageHeight)
+    if self.bodyHeight ~= height then
+        self.bodyHeight = height
+        body:SetHeight(height)
+    end
+    if self.followLatest then scroll:SetVerticalScroll(scroll:GetVerticalScrollExtent()) end
+end
+
+function chat:SizeMessageRow(row)
+    row:SetFont(self.messageFont)
+    row:SetWidth(self.messageWidth)
+    row:SetHeight(0)
+    local lineHeight = row:GetFontHeight()
+    row.messageHeight = math.ceil(math.max(lineHeight, row:GetTextHeight(), row:GetNumLines() * lineHeight)) + 2
+    row:SetHeight(row.messageHeight)
+    self.messageHeight = self.messageHeight + row.messageHeight
+end
+
+function chat:ResizeMessageRows(width, font)
+    if width == self.messageWidth and font == self.messageFont then return end
+    self:HideMessageTooltip()
+    self.messageWidth, self.messageFont = width, font
+    self.messageBody:SetWidth(width)
+    self.messageHeight = 0
+    for _, row in ipairs(self.messageRows) do self:SizeMessageRow(row) end
+    self:SyncMessageExtent()
+end
+
+function chat:AddMessageRow(record, message)
+    local row = table.remove(self.freeRows)
+    if not row then
+        row = WINDOW_MANAGER:CreateControl(nil, self.messageBody, CT_LABEL)
+        row:SetMouseEnabled(true)
+        row:SetLinkEnabled(true)
+        row:SetVerticalAlignment(TEXT_ALIGN_TOP)
+        row:SetDrawLayer(DL_TEXT)
+        row:SetHandler("OnLinkMouseUp", function(control, _, link, button)
+            self:HideMessageTooltip(control)
+            ZO_LinkHandler_OnLinkMouseUp(link, button, control)
+        end)
+        row:SetHandler("OnMouseEnter", function(control) self:ShowMessageTooltip(control) end)
+        row:SetHandler("OnMouseExit", function(control) self:HideMessageTooltip(control) end)
+        row:SetHandler("OnMouseWheel", function(_, delta) self:ScrollMessages(delta) end)
+    end
+
+    local rows = self.messageRows
+    local previous = rows[#rows]
+    row:ClearAnchors()
+    row:SetAnchor(TOPLEFT, previous or self.messageBody, previous and BOTTOMLEFT or TOPLEFT, 0, 0)
+    row.record = record
+    row:SetColor(record.r, record.g, record.b, 1)
+    row:SetText(message or GetMessageParts(record.text, record.category))
+    self:SizeMessageRow(row)
+    rows[#rows + 1] = row
+    row:SetHidden(false)
+end
+
+function chat:ReleaseMessageRow(row)
+    self:HideMessageTooltip(row)
+    row:SetHidden(true)
+    row:ClearAnchors()
+    row.record = nil
+    self.freeRows[#self.freeRows + 1] = row
+end
+
+function chat:AddMessage(message, category, color, fromDisplayName)
     if not self.settings.enabled or not self.settings.showMatrixChat or self.settings.hudTheme ~= "matrix" then return end
     if type(message) ~= "string" or message == "" then return end
     category = category or CHAT_CATEGORY_SYSTEM
     local r, g, b
     if color then r, g, b = color:UnpackRGB() else r, g, b = GetChatCategoryColor(category) end
-    local record = {text = message, timestamp = GetTimeStamp(), category = category, r = r, g = g, b = b}
-    local messages = self.messages
-    if #messages >= MESSAGE_LIMIT then table.remove(messages, 1) end
+    local compact, _, sender, kind = GetMessageParts(message, category)
+    local details = ReadSenderDetails(category, sender, kind, fromDisplayName)
+    local record = {
+        text = message, timestamp = GetTimeStamp(), category = category, r = r, g = g, b = b, details = details,
+    }
+    local messages, rows = self.messages, self.messageRows
+    local removedHeight
+    if #messages >= MESSAGE_LIMIT then
+        local oldest = table.remove(messages, 1)
+        if rows[1] and rows[1].record == oldest then
+            local first = table.remove(rows, 1)
+            removedHeight = first.messageHeight
+            self.messageHeight = self.messageHeight - removedHeight
+            if rows[1] then self.style.Anchor(rows[1], TOPLEFT, self.messageBody, 0, 0) end
+            self:ReleaseMessageRow(first)
+        end
+    end
     messages[#messages + 1] = record
-    if self.active and Matches(self.saved.tabs[self.selected], category) then
-        self:Append(record)
-        if self.onCombatMessage then self.onCombatMessage(message, r, g, b) end
+    local visible = self.active and Matches(self.saved.tabs[self.selected], category)
+    if visible then self:AddMessageRow(record, compact) end
+    if visible or removedHeight then
+        local scroll = self.messageScroll
+        local offset = scroll:GetVerticalScroll()
+        self:SyncMessageExtent()
+        if removedHeight and not self.followLatest then scroll:SetVerticalScroll(math.max(0, offset - removedHeight)) end
     end
-end
-
-function chat:Append(record)
-    local message = record.text
-    if record.timestamp and not HasTimestamp(message) then
-        message = TIMESTAMP_COLOR .. os.date("[%H:%M:%S]", record.timestamp) .. "|r " .. message
-    end
-    self.buffer:AddMessage(message, record.r, record.g, record.b, record.category)
+    if visible and self.onCombatMessage then self.onCombatMessage(compact, r, g, b) end
 end
 
 function chat:RenderMessages()
     local tab = self.saved.tabs[self.selected]
-    self.buffer:Clear()
-    for _, record in ipairs(self.messages) do
-        if Matches(tab, record.category) then self:Append(record) end
+    self:HideMessageTooltip()
+    for index = #self.messageRows, 1, -1 do
+        self:ReleaseMessageRow(table.remove(self.messageRows))
     end
-    self.buffer:SetScrollPosition(0)
+    self.messageHeight, self.followLatest = 0, true
+    for _, record in ipairs(self.messages) do
+        if Matches(tab, record.category) then self:AddMessageRow(record) end
+    end
+    self:SyncMessageExtent()
 end
 
 function chat:IsEditing()
@@ -579,15 +861,14 @@ function chat:SetEnabled(enabled, native, locked)
         self:HookNative(native)
         self.selected = math.max(1, math.min(self.saved.selected or 1, #self.saved.tabs))
     end
+    local activating = enabled and not self.active
     if enabled ~= self.active then
         if enabled and not self:MountComposer() then
             self.composerUnavailable = true
             enabled = false
         end
         self.active = enabled
-        if enabled then
-            self:RenderMessages()
-        else
+        if not enabled then
             self:FinishRename(false)
             self:CloseFilters()
             self:RestoreNative()
@@ -610,6 +891,7 @@ function chat:SetEnabled(enabled, native, locked)
         self:Anchor()
     end
     self:ApplyAppearance()
+    if activating then self:RenderMessages() end
 end
 
 function chat:SetCombat(active, onMessage, onOpen)
