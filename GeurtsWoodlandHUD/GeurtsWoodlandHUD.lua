@@ -4678,6 +4678,10 @@ function groupLayout.QueueRandomNormalDungeon()
 end
 
 function groupLayout:ActivateQueueCommand()
+    if self.dungeonReadyCheck then
+        self:RespondToDungeonReadyCheck(true)
+        return
+    end
     if self.waitingForQueue then
         if GetActivityFinderStatus() == ACTIVITY_FINDER_STATUS_QUEUED and IsUnitSoloOrGroupLeader(PLAYER) then
             ZO_Dialogs_ShowPlatformDialog("LFG_LEAVE_QUEUE_CONFIRMATION")
@@ -4687,29 +4691,66 @@ function groupLayout:ActivateQueueCommand()
     self.QueueRandomNormalDungeon()
 end
 
+function groupLayout.DungeonReadyCheckTime()
+    if not HasLFGReadyCheckNotification() or HasAcceptedLFGReadyCheck() then return end
+    local activityType, _, seconds = GetLFGReadyCheckNotificationInfo()
+    if activityType == LFG_ACTIVITY_DUNGEON or activityType == LFG_ACTIVITY_MASTER_DUNGEON then return seconds end
+end
+
+function groupLayout:RespondToDungeonReadyCheck(accept)
+    local seconds = self.DungeonReadyCheckTime()
+    local now = GetFrameTimeMilliseconds()
+    if not self.dungeonReadyCheck or not seconds or seconds <= 0 or now < (self.readyResponseUntil or 0) then return end
+    self.readyResponseUntil = now + 1000
+    if accept then
+        AcceptLFGReadyCheckNotification()
+    else
+        DeclineLFGReadyCheckNotification()
+    end
+    self:UpdateQueueCommand()
+end
+
 function groupLayout:UpdateQueueCommand()
     local status = GetActivityFinderStatus()
-    local waiting = status == ACTIVITY_FINDER_STATUS_QUEUED
+    local seconds = self.DungeonReadyCheckTime()
+    local dungeonReady = seconds ~= nil
+    local waiting = not dungeonReady and status == ACTIVITY_FINDER_STATUS_QUEUED
     local ready = status == ACTIVITY_FINDER_STATUS_READY_CHECK
     local forming = status == ACTIVITY_FINDER_STATUS_FORMING_GROUP
-    local text = waiting and "Leave Queue" or ready and "Ready Check" or forming and "Forming Group"
-        or "Queue Random Normal Dungeon"
-    if self.commandLabel:GetText() ~= text then self.commandLabel:SetText(text) end
-    self.commandButton:SetEnabled(not ready and not forming and (not waiting or IsUnitSoloOrGroupLeader(PLAYER)))
-    self.waitingForQueue = waiting
-    self.commandWait:SetHidden(not waiting)
-    if waiting then
+    local text, enabled, timer
+    if dungeonReady then
+        text = "Accept"
+        enabled = seconds > 0 and GetFrameTimeMilliseconds() >= (self.readyResponseUntil or 0)
+        timer = string.format("%ds left", math.max(0, seconds))
+    elseif waiting then
+        text, enabled = "Leave Queue", IsUnitSoloOrGroupLeader(PLAYER)
         local startMs = GetLFGSearchTimes()
         local elapsed = startMs and startMs > 0 and math.max(0, GetFrameTimeMilliseconds() - startMs) or 0
-        local clock = ZO_FormatTimeMilliseconds(elapsed, TIME_FORMAT_STYLE_COLONS, TIME_FORMAT_PRECISION_TWELVE_HOUR)
-        local wait = "Wait " .. clock
-        if self.commandWait:GetText() ~= wait then self.commandWait:SetText(wait) end
+        timer = "Wait " .. ZO_FormatTimeMilliseconds(elapsed, TIME_FORMAT_STYLE_COLONS, TIME_FORMAT_PRECISION_TWELVE_HOUR)
+    elseif ready then
+        text, enabled = HasAcceptedLFGReadyCheck() and "Accepted" or "Ready Check", false
+    else
+        text, enabled = forming and "Forming Group" or "Queue Random Normal Dungeon", not forming
     end
+    if self.commandLabel:GetText() ~= text then self.commandLabel:SetText(text) end
+    self.commandButton:SetEnabled(enabled)
+    self.commandDecline:SetEnabled(dungeonReady and enabled)
+    if self.dungeonReadyCheck ~= dungeonReady then
+        self.commandDecline:SetHidden(not dungeonReady)
+        self.commandWait:ClearAnchors()
+        self.commandWait:SetAnchor(LEFT, dungeonReady and self.commandDecline or self.commandButton, RIGHT, self.commandGap, 0)
+    end
+    self.dungeonReadyCheck = dungeonReady
+    self.waitingForQueue = waiting
+    if not dungeonReady then self.readyResponseUntil = nil end
+    self.commandWait:SetHidden(timer == nil)
+    if timer and self.commandWait:GetText() ~= timer then self.commandWait:SetText(timer) end
 end
 
 function groupLayout:CreateCommands()
     local paddingY, spacing = 10, 6
     local titleHeight, buttonHeight = 15, 21
+    self.commandGap = 10
     self.commandsHeight = paddingY * 2 + titleHeight + spacing + buttonHeight
     local panel = Backdrop(groupWindow, GROUP_CARD_WIDTH, self.commandsHeight, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(panel)
@@ -4721,25 +4762,31 @@ function groupLayout:CreateCommands()
     local button, label = CreateHudButton(content, 208, buttonHeight, self.commandInset, paddingY + titleHeight + spacing,
         function() self:ActivateQueueCommand() end, {stretch = true})
     label:SetText("Queue Random Normal Dungeon")
+    local decline, declineLabel = CreateHudButton(content, 70, buttonHeight, 0, 0,
+        function() self:RespondToDungeonReadyCheck(false) end, {stretch = true, border = COLORS.red})
+    declineLabel:SetText("Decline")
+    decline:ClearAnchors()
+    decline:SetAnchor(LEFT, button, RIGHT, self.commandGap, 0)
+    decline:SetHidden(true)
     local wait = Label(content, 100, buttonHeight, 0, 0, 11, COLORS.text, nil, true, true)
-    wait:ClearAnchors()
-    wait:SetAnchor(LEFT, button, RIGHT, 10, 0)
     wait:SetHidden(true)
     self.commands, self.commandContent, self.commandTitle, self.commandButton, self.commandLabel = panel, content, title, button, label
-    self.commandWait = wait
+    self.commandWait, self.commandDecline = wait, decline
     self.groupBounds = WM:CreateControl(nil, groupWindow, CT_CONTROL)
     self.groupBounds:SetHidden(true)
 end
 
 function groupLayout:LayoutCommands(width, height)
     local buttonWidth = math.ceil(self.commandLabel:GetTextWidth()) + 20
-    local waitWidth = self.waitingForQueue and (math.ceil(self.commandWait:GetTextWidth()) + 2) or 0
-    local rowWidth = buttonWidth + (self.waitingForQueue and 10 + waitWidth or 0)
+    local showTimer = self.waitingForQueue or self.dungeonReadyCheck
+    local waitWidth = showTimer and (math.ceil(self.commandWait:GetTextWidth()) + 2) or 0
+    local rowWidth = buttonWidth + (showTimer and self.commandGap + waitWidth or 0)
+    if self.dungeonReadyCheck then rowWidth = rowWidth + self.commandGap + self.commandDecline:GetWidth() end
     local scale = math.min(1, height / self.commandsHeight, width / (rowWidth + self.commandInset * 2))
     self.commandContent:SetScale(scale)
     self.commandTitle:SetWidth(width / scale - self.commandInset * 2)
     self.commandButton:SetWidth(buttonWidth)
-    if self.waitingForQueue then self.commandWait:SetWidth(waitWidth) end
+    if showTimer then self.commandWait:SetWidth(waitWidth) end
 end
 
 function groupLayout:TopOffset()
@@ -4864,7 +4911,7 @@ function groupLayout:PositionFrames()
     groupHeading:SetHidden(headingHeight == 0)
     groupHeading:SetAlpha(headingHeight / GROUP_HEADING_HEIGHT)
     local rowCount = self.size + (self.companionVisible and 1 or 0)
-    if rowCount == 0 and not self.waitingForQueue then
+    if rowCount == 0 and not (self.waitingForQueue or self.dungeonReadyCheck) then
         groupWindow:SetHidden(true)
         return
     end
@@ -5043,7 +5090,7 @@ local function UpdateGroup(now, refreshBuffs)
     groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     groupLayout:UpdateQueueCommand()
     playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
-    local visible = mode or size > 0 or groupLayout.companionVisible or groupLayout.waitingForQueue
+    local visible = mode or size > 0 or groupLayout.companionVisible or groupLayout.waitingForQueue or groupLayout.dungeonReadyCheck
     if not visible then
         groupLayout.noDockRoom = nil
         groupWindow:SetHidden(true)
