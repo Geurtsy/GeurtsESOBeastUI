@@ -49,6 +49,8 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 **FPS and Ping** controls the live readouts, warning thresholds, and frame-time or latency chart. Open **Advanced > FPS and Ping** for history length, chart limits, and sampling cadence.
 
+**Chat** lets you keep the chat window during Geurtsy Mode combat or use cards with adjustable reading time, text size, and opacity. Open **Advanced > Chat** for message and line limits, card dimensions, spacing, and fade times.
+
 **Target Info** lets you choose which targets appear, whether the last target stays visible, and how health and debuffs are displayed. Open **Advanced > Target Info** for identity details, memory duration, panel size, and debuff readouts.
 
 **Death Recap** controls when the recap opens, how much combat history it shows, and which equipment and Soul Gem readouts appear. Open **Advanced > Death Recap** for sorting, event columns, cursor behavior, and screen appearance.

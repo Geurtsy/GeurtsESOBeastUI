@@ -2,11 +2,9 @@ GeurtsWoodlandCombatChat = {}
 
 local combatChat = GeurtsWoodlandCombatChat
 local INSET_X, INSET_Y = 12, 7
-local FADE_IN, FADE_OUT, READ_TIME = 0.18, 0.45, 5
-local MAX_CARDS = 8
 
-function combatChat:Initialize(root, style)
-    self.root, self.style = root, style
+function combatChat:Initialize(root, settings, style)
+    self.root, self.settings, self.style = root, settings, style
     self.cards, self.free, self.hooked = {}, {}, {}
     local lane = style.Control(root, CT_CONTROL, 1, 1, 0, 0)
     self.lane = lane
@@ -20,9 +18,9 @@ function combatChat:CreateCard()
     local backdrop = style.Backdrop(self.lane, 1, 1, 0, 0, style.colors.panel, style.colors.border)
     style.RoundPanel(backdrop)
     backdrop:SetMouseEnabled(false)
-    local label = style.Label(backdrop, 1, 0, INSET_X, INSET_Y, 14, style.colors.text, nil, false, true)
+    local label = style.Label(backdrop, 1, 0, INSET_X, INSET_Y, self.fontSize, style.colors.text, nil, false, true)
     label:SetMouseEnabled(false)
-    return {control = backdrop, label = label}
+    return {control = backdrop, label = label, fontSize = self.fontSize}
 end
 
 function combatChat:ReleaseCard(index)
@@ -38,16 +36,22 @@ function combatChat:ClearCards()
 end
 
 function combatChat:Layout()
+    while #self.cards > self.maxCards do self:ReleaseCard(1) end
     local usedHeight = 0
     for index = #self.cards, 1, -1 do
         local card = self.cards[index]
-        if card.width ~= self.width or card.maxHeight ~= self.height then
-            card.width, card.maxHeight = self.width, self.height
+        if card.fontSize ~= self.fontSize then
+            self.style.SetLabelSize(card.label, self.fontSize)
+            card.fontSize, card.width = self.fontSize, nil
+        end
+        if card.width ~= self.width or card.maxHeight ~= self.height or card.maxLines ~= self.maxLines then
+            card.width, card.maxHeight, card.maxLines = self.width, self.height, self.maxLines
             card.control:SetWidth(self.width)
             card.label:SetWidth(math.max(1, self.width - 2 * INSET_X))
             card.label:SetHeight(0)
             local lineHeight = math.max(1, card.label:GetFontHeight())
-            card.label:SetMaxLineCount(math.max(1, math.floor((self.height - 2 * INSET_Y - 2) / lineHeight)))
+            local lines = math.max(1, math.floor((self.height - 2 * INSET_Y - 2) / lineHeight))
+            card.label:SetMaxLineCount(self.maxLines > 0 and math.min(lines, self.maxLines) or lines)
             local height = math.max(card.label:GetTextHeight(), card.label:GetNumLines() * lineHeight)
             card.label:SetHeight(math.ceil(height) + 2)
             card.height = card.label:GetHeight() + 2 * INSET_Y
@@ -67,12 +71,12 @@ end
 
 function combatChat:AddMessage(message, r, g, b)
     if not self.receiving or not self.hiddenControl or type(message) ~= "string" or not message:find("%S") then return end
-    if #self.cards == MAX_CARDS then self:ReleaseCard(1) end
+    if #self.cards >= self.maxCards then self:ReleaseCard(1) end
     local card = table.remove(self.free) or self:CreateCard()
     card.start, card.width = GetFrameTimeSeconds(), nil
     card.label:SetText(message)
     card.label:SetColor(r or 1, g or 1, b or 1, 1)
-    card.control:SetAlpha(0)
+    card.control:SetAlpha(self.settings.combatChatFadeInMs == 0 and 1 or 0)
     self.cards[#self.cards + 1] = card
     self:Layout()
     card.control:SetHidden(false)
@@ -80,15 +84,20 @@ function combatChat:AddMessage(message, r, g, b)
 end
 
 function combatChat:Update(now)
+    local fadeIn = self.settings.combatChatFadeInMs / 1000
+    local fadeOut = self.settings.combatChatFadeOutMs / 1000
+    local duration = fadeIn + self.settings.combatChatReadSeconds + fadeOut
     local changed = false
     for index = #self.cards, 1, -1 do
         local card = self.cards[index]
         local elapsed = now - card.start
-        if elapsed >= FADE_IN + READ_TIME + FADE_OUT then
+        if elapsed >= duration then
             self:ReleaseCard(index)
             changed = true
         else
-            local alpha = math.min(1, elapsed / FADE_IN, (FADE_IN + READ_TIME + FADE_OUT - elapsed) / FADE_OUT)
+            local enter = fadeIn > 0 and elapsed / fadeIn or 1
+            local leave = fadeOut > 0 and (duration - elapsed) / fadeOut or 1
+            local alpha = math.min(1, enter, leave)
             card.control:SetAlpha(self.style.Ease(math.max(0, alpha)))
         end
     end
@@ -111,6 +120,11 @@ function combatChat:SyncNativeChat()
     if not system or not self.width or system:IsTextEntryOpen() then
         self:RestoreNativeChat()
         self.lane:SetHidden(true)
+        return
+    end
+    if system:IsMinimized() and not self.settings.combatChatShowWhileMinimized then
+        self:RestoreNativeChat()
+        self:ClearCards()
         return
     end
     if not self.hiddenControl then
@@ -142,10 +156,11 @@ function combatChat:HookChat(system, container)
             if self.system == system then self:SyncNativeChat() end
         end)
     end
+    ZO_PreHook(system, "RefreshVisibility", function()
+        if self.system == system then self:RestoreNativeChat() end
+    end)
     SecurePostHook(system, "RefreshVisibility", function()
-        if self.system ~= system then return end
-        if self.hiddenControl then self.wasHidden = system.control:IsHidden() end
-        self:SyncNativeChat()
+        if self.system == system then self:SyncNativeChat() end
     end)
     self.hooked[system] = true
 end
@@ -161,9 +176,13 @@ function combatChat:SetState(system, frame, receiving, alpha, gap)
     if not system then return end
 
     self:HookChat(system, self.container)
+    local settings = self.settings
     local left, top, right, bottom = frame:GetLeft(), frame:GetTop(), frame:GetRight(), frame:GetBottom()
     local width, height = right - left, bottom - top
     if width > 0 and height > 0 then
+        width = width * settings.combatChatWidthPercent / 100
+        height = height * settings.combatChatHeightPercent / 100
+        gap = settings.combatChatUseHudGap and gap or settings.combatChatGap
         local x, y = 0, 0
         if not system:IsMinimized() and not self.container:IsMinimizingOrMaximizing() then
             x, y = left - self.root:GetLeft(), bottom - self.root:GetBottom()
@@ -172,11 +191,16 @@ function combatChat:SetState(system, frame, receiving, alpha, gap)
             self.style.Anchor(self.lane, BOTTOMLEFT, self.root, x, y)
             self.x, self.y = x, y
         end
-        if width ~= self.width or height ~= self.height or gap ~= self.gap then
+        if width ~= self.width or height ~= self.height or gap ~= self.gap or self.fontSize ~= settings.combatChatFontSize
+            or self.maxCards ~= settings.combatChatMaxCards or self.maxLines ~= settings.combatChatMaxLines then
             self.width, self.height, self.gap = width, height, gap
+            self.fontSize, self.maxCards, self.maxLines = settings.combatChatFontSize, settings.combatChatMaxCards, settings.combatChatMaxLines
             self:Layout()
         end
+    elseif self.width then
+        self.width = nil
+        self:ClearCards()
     end
-    self.lane:SetAlpha(alpha)
+    self.lane:SetAlpha(alpha * settings.combatChatOpacity / 100)
     self:SyncNativeChat()
 end

@@ -256,6 +256,10 @@ local DEFAULTS = {
     showMatrixChat = true, showMatrixChatFont = true,
     chatSidePadding = 10, chatTopPadding = 12, chatBottomPadding = 10,
     chatOpacity = 91, chatFadeAmount = 20,
+    showCombatChatCards = true, combatChatReadSeconds = 5, combatChatFontSize = 14, combatChatOpacity = 100,
+    combatChatShowWhileMinimized = true, combatChatMaxCards = 8, combatChatMaxLines = 0,
+    combatChatWidthPercent = 100, combatChatHeightPercent = 100, combatChatUseHudGap = true, combatChatGap = 8,
+    combatChatFadeInMs = 180, combatChatFadeOutMs = 450,
     scale = 115, playerWidth = 150, playerHeight = 121, groupWidth = 150, groupHeight = 125, opacity = 100,
     playerBottom = 10, groupLeft = 21.65625, groupTop = 209.9375,
     playerSectionGap = 12, panelScales = {upkeep = 1.5126275548},
@@ -994,7 +998,7 @@ function matrix.UpdateCombatChat()
     local mode, system = playerLayout.mode, KEYBOARD_CHAT_SYSTEM
     local container = system and system.primaryContainer
     local combatChat = GeurtsWoodlandCombatChat
-    if ticking and playerLayout:IsMode() and (mode.target == 1 or mode.progress > 0) and container
+    if ticking and settings.showCombatChatCards and playerLayout:IsMode() and (mode.target == 1 or mode.progress > 0) and container
         and (not ZO_ChatSystem_ShouldUseKeyboardChatSystem or ZO_ChatSystem_ShouldUseKeyboardChatSystem()) then
         local chat = matrix.chat
         local frame = chat.active and chat.container == container and chat.body or container.control
@@ -6163,9 +6167,9 @@ local function CreateUI()
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     }, function() playerLayout:ExpandRightPanel("loot") end)
-    GeurtsWoodlandCombatChat:Initialize(root, {
+    GeurtsWoodlandCombatChat:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Anchor = AnchorControl,
-        RoundPanel = matrix.RoundPanel, Ease = alertResize.Ease, colors = COLORS,
+        RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, Ease = alertResize.Ease, colors = COLORS,
     })
     playerLayout:BindPanelPositions()
     root:SetHandler("OnUpdate", function()
@@ -6726,6 +6730,7 @@ local function RegisterSettings()
     end
     local pickerChoices, pickerValues = GeurtsWoodlandQuickslotPicker.FilterChoices()
     local lootChoices, lootValues = playerLayout.lootLog.HistoryChoices()
+    local function CombatCardsDisabled() return not settings.showCombatChatCards end
     local features = {
         combatDisplay, hotkeys, nativeUI,
         { name = "Player Attributes", controls = {
@@ -7004,6 +7009,13 @@ local function RegisterSettings()
             { type = "button", name = "Reset Loot Log layout", disabled = ModeLocksLayout, func = ResetLootLayout },
         } },
         { name = "Chat", controls = {
+            { type = "header", name = "Combat chat cards" },
+            Checkbox("Use combat chat cards", "showCombatChatCards",
+                "Show recent messages from the active keyboard chat tab as cards during Geurtsy Mode combat. Turn this off to keep the chat window."),
+            Slider("Reading time (seconds)", "combatChatReadSeconds", 1, 20, "Time each card stays fully visible.",
+                nil, nil, CombatCardsDisabled),
+            Slider("Message text size", "combatChatFontSize", 10, 24, nil, nil, nil, CombatCardsDisabled),
+            Slider("Combat card opacity (%)", "combatChatOpacity", 20, 100, nil, nil, nil, CombatCardsDisabled),
             { type = "header", name = "Chat window appearance" },
             Checkbox("Matrix chat frame", "showMatrixChat", "Restyles the keyboard chat frame, input box, and active tab when Matrix is selected."),
             Checkbox("Matrix chat font", "showMatrixChatFont", "Uses the resource panel's monospace typeface at your chosen chat text size."),
@@ -7338,7 +7350,22 @@ local function RegisterSettings()
             Slider("Death Recap screen size (%)", "deathRecapViewportPercent", 65, 95),
             Slider("Death Recap backdrop opacity (%)", "deathRecapBackdropOpacity", 0, 100),
         } },
-        { name = "Chat frame padding", controls = {
+        { name = "Chat", controls = {
+            { type = "header", name = "Combat card layout" },
+            Checkbox("Show cards with chat minimized", "combatChatShowWhileMinimized", nil, nil, CombatCardsDisabled),
+            Slider("Maximum visible messages", "combatChatMaxCards", 1, 12,
+                "The oldest cards make room when the limit or available space is reached.", nil, nil, CombatCardsDisabled),
+            Slider("Maximum lines per message", "combatChatMaxLines", 0, 10,
+                "Zero fits as many lines as the available space allows.", nil, nil, CombatCardsDisabled),
+            Slider("Width (% of the chat window)", "combatChatWidthPercent", 50, 100, nil, 5, nil, CombatCardsDisabled),
+            Slider("Stack height (% of the chat window)", "combatChatHeightPercent", 50, 100, nil, 5, nil, CombatCardsDisabled),
+            Checkbox("Use HUD panel spacing", "combatChatUseHudGap", nil, nil, CombatCardsDisabled),
+            Slider("Spacing between cards", "combatChatGap", 0, 24, nil, nil, nil,
+                function() return CombatCardsDisabled() or settings.combatChatUseHudGap end),
+            { type = "header", name = "Combat card animation" },
+            Slider("Fade-in time (ms)", "combatChatFadeInMs", 0, 1000, "Zero shows cards immediately.", 10, nil, CombatCardsDisabled),
+            Slider("Fade-out time (ms)", "combatChatFadeOutMs", 0, 2000, "Zero removes cards immediately.", 10, nil, CombatCardsDisabled),
+            { type = "header", name = "Chat frame padding" },
             Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),
             Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
             Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
