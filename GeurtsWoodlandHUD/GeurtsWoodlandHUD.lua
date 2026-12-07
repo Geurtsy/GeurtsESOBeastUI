@@ -174,6 +174,11 @@ local DEFAULTS = {
     showSkills = true, bothSkills = true, showQuickslots = true,
     interactionPlacement = "standalone", showCursorHotkey = false,
     showDeathRecap = true, deathRecapLookbackSeconds = GeurtsWoodlandDeathRecap.defaultLookbackSeconds,
+    deathRecapOpenAutomatically = true, deathRecapEventFilter = "all", deathRecapEventOrder = "newest",
+    deathRecapShowEquipment = true, deathRecapShowEquipmentPieces = true, deathRecapShowSoulGems = true,
+    deathRecapShowSource = true, deathRecapShowHealth = true, deathRecapShowShield = true, deathRecapShowIcons = true,
+    deathRecapShowTelVar = true, deathRecapShowRespawnKeys = true, deathRecapRememberLookback = true,
+    deathRecapUnlockCursor = true, deathRecapAnimate = true, deathRecapBackdropOpacity = 100, deathRecapViewportPercent = 88,
     showWayshrineQuestPicker = true, showCustomTravelConfirmation = true, showTravelQuestName = true,
     showWorldInteractionPrompt = true, showPlayerInteractionPrompt = true, showHudRespawnPrompt = true,
     useHudPlayerActions = true, showInteractionDetail = true, showInteractionKeyBadges = true, animateInteractionPrompts = true,
@@ -6162,8 +6167,14 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             }
         end
 
+        local navigation = WM:CreateControlFromVirtual(ADDON .. "SettingsNavigation", window, "ZO_ScrollContainer")
+        navigation:SetDimensions(sidebarWidth + 12, height - contentY - inset)
+        navigation:SetAnchor(TOPLEFT, window, TOPLEFT, inset, contentY)
+        ZO_Scroll_SetUseFadeGradient(navigation, false)
+        local navigationContents = navigation:GetNamedChild("ScrollChild")
+        navigationContents:SetResizeToFitPadding(0, 8)
         local function AddSidebarButton(category, y)
-            local button = Control(window, CT_BUTTON, sidebarWidth, 32, inset, y)
+            local button = Control(navigationContents, CT_BUTTON, sidebarWidth - 8, 32, 0, y)
             button:SetMouseEnabled(true)
             button:SetClickSound(HUD_CLICK_SOUND)
             button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
@@ -6186,19 +6197,19 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
                 end
             end)
         end
-        AddSidebarButton(quickSettings, contentY)
-        local quickDivider = matrix.Solid(window, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
-        quickDivider:SetDimensions(sidebarWidth - 16, 1)
-        quickDivider:SetAnchor(TOPLEFT, window, TOPLEFT, inset + 8, contentY + 42)
-        local featureLabel = Label(window, sidebarWidth - 16, 20, inset + 8, contentY + 52, 12, COLORS.muted, nil, true)
+        AddSidebarButton(quickSettings, 0)
+        local quickDivider = matrix.Solid(navigationContents, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
+        quickDivider:SetDimensions(sidebarWidth - 24, 1)
+        quickDivider:SetAnchor(TOPLEFT, navigationContents, TOPLEFT, 8, 42)
+        local featureLabel = Label(navigationContents, sidebarWidth - 16, 20, 8, 52, 12, COLORS.muted, nil, true)
         featureLabel:SetText("FEATURES")
         for index, category in ipairs(features) do
-            AddSidebarButton(category, contentY + 76 + (index - 1) * 38)
+            AddSidebarButton(category, 76 + (index - 1) * 38)
         end
-        local advancedY = contentY + 76 + #features * 38 + 12
-        local advancedDivider = matrix.Solid(window, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
-        advancedDivider:SetDimensions(sidebarWidth - 16, 1)
-        advancedDivider:SetAnchor(TOPLEFT, window, TOPLEFT, inset + 8, advancedY - 9)
+        local advancedY = 76 + #features * 38 + 12
+        local advancedDivider = matrix.Solid(navigationContents, DL_BACKGROUND, 0.20, 0.50, 0.33, 0.85)
+        advancedDivider:SetDimensions(sidebarWidth - 24, 1)
+        advancedDivider:SetAnchor(TOPLEFT, navigationContents, TOPLEFT, 8, advancedY - 9)
         AddSidebarButton(advanced, advancedY)
         local nextY = advancedY + 38
         if SLASH_COMMANDS["/beastmapsettings"] then
@@ -6480,9 +6491,20 @@ local function RegisterSettings()
             cursorKey,
             { type = "button", name = "Reset Cursor Key position", disabled = ModeLocksLayout,
                 func = function() SetOption("cursorKeyPosition", nil) end },
-            { type = "header", name = "Respawn" },
+        } },
+        { name = "Death Recap", controls = {
             Checkbox("Full-screen death recap", "showDeathRecap",
                 "Show combat stats, respawn actions, and revive offers. Use ESO's death recap key to hide or reopen the screen."),
+            Checkbox("Open the recap automatically on death", "deathRecapOpenAutomatically",
+                "Turn off to open the recap manually using ESO's death recap key or button."),
+            Slider("Combat history to show (seconds)", "deathRecapLookbackSeconds",
+                GeurtsWoodlandDeathRecap.minimumLookbackSeconds, GeurtsWoodlandDeathRecap.maximumLookbackSeconds),
+            SettingsChoice("Combat events to show", "deathRecapEventFilter",
+                {"All events", "Damage taken", "Healing and absorption"}, {"all", "damage", "recovery"},
+                "Filter the combat event list. The summary totals still cover the full time range."),
+            Checkbox("Show equipment damage", "deathRecapShowEquipment"),
+            Checkbox("Show Soul Gem preference buttons", "deathRecapShowSoulGems",
+                "Hide these buttons to use your normal Soul Gem preference when reviving."),
         } },
         { name = "QuickSlots & Potions", controls = {
             Checkbox("Potions and quickslots", "showQuickslots"),
@@ -6886,6 +6908,27 @@ local function RegisterSettings()
                 "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
             Slider("Crosshair vertical offset", "interactionOffsetY", -300, 300,
                 "Shifts the default Near the crosshair position. Reset the interaction panel position to clear a dragged position."),
+        } },
+        { name = "Death Recap", controls = {
+            { type = "header", name = "Combat history" },
+            SettingsChoice("Combat event order", "deathRecapEventOrder",
+                {"Most recent first", "Oldest first", "Largest amount first"}, {"newest", "oldest", "largest"}),
+            Checkbox("Remember changes made with the recap's time slider", "deathRecapRememberLookback",
+                "Turn off to use the chosen time range again on the next death."),
+            Checkbox("Show combat event icons", "deathRecapShowIcons"),
+            Checkbox("Show combat event source details", "deathRecapShowSource"),
+            Checkbox("Show the current health column", "deathRecapShowHealth"),
+            Checkbox("Show the current shield column", "deathRecapShowShield"),
+            { type = "header", name = "Respawn and equipment" },
+            Checkbox("Show durability for individual pieces", "deathRecapShowEquipmentPieces", nil, nil,
+                function() return not settings.deathRecapShowEquipment end),
+            Checkbox("Show Tel Var Stones lost", "deathRecapShowTelVar"),
+            Checkbox("Show respawn key labels", "deathRecapShowRespawnKeys"),
+            { type = "header", name = "Screen and cursor" },
+            Checkbox("Free the cursor when the recap opens", "deathRecapUnlockCursor"),
+            Checkbox("Fade the recap in and out", "deathRecapAnimate"),
+            Slider("Death Recap screen size (%)", "deathRecapViewportPercent", 65, 95),
+            Slider("Death Recap backdrop opacity (%)", "deathRecapBackdropOpacity", 0, 100),
         } },
         { name = "Chat frame padding", controls = {
             Slider("Top padding", "chatTopPadding", 0, 32, "Adds room above the chat tabs."),

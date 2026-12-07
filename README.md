@@ -47,6 +47,8 @@ The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBu
 
 **Upkeep Panel** lets you choose which food, gear, backpack and bank readouts appear. Countdowns, common warning thresholds and shortcut visibility are on the main page. Open **Advanced > Upkeep panel** for readout formats, the low-bank warning and individual shortcut buttons.
 
+**Death Recap** controls when the recap opens, how much combat history it shows, and which equipment and Soul Gem readouts appear. Open **Advanced > Death Recap** for sorting, event columns, cursor behavior, and screen appearance.
+
 **Interaction & Cursor** lets you choose world and player prompts, the wayshrine quest picker, and the HUD travel confirmation independently. Open **Advanced > Interaction & Cursor** for prompt text, the player actions menu, and Cursor Key buttons.
 
 **Ability Bars** gives you combat visibility, expiry warnings, tile animation and weapon-bar alert choices. Open **Advanced > Ability Bars** for counter precision, icon sizes, and the position, timing and contents of floating expiry alerts.

@@ -12,7 +12,7 @@ local BUTTON_HOVER_ALPHA = 0.22
 local BUTTON_HOVER_IN_MS, BUTTON_HOVER_OUT_MS = 130, 180
 local PANEL_WIDTH, PANEL_HEIGHT = 912, 768
 local RESPAWN_BUTTON_TOP = 114
-local VIEWPORT_FRACTION, MAX_WIDTH_RATIO = 0.88, 2
+local MAX_WIDTH_RATIO = 2
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PLAYER = "player"
 local SOUL_GEMS = {
@@ -22,11 +22,12 @@ local SOUL_GEMS = {
 local EVENT_COLUMNS = {
     {key = "time", title = "Before death", x = 385, width = 106, color = "muted"},
     {key = "amount", title = "Amount", x = 501, width = 76, bold = true},
-    {key = "health", title = "Current Health", x = 587, width = 122, bold = true},
-    {key = "shield", title = "Current Shield", x = 722, width = 122, color = "shield", bold = true},
+    {key = "health", title = "Current Health", x = 587, width = 122, bold = true, setting = "deathRecapShowHealth"},
+    {key = "shield", title = "Current Shield", x = 722, width = 122, color = "shield", bold = true, setting = "deathRecapShowShield"},
 }
 
 recap.defaultLookbackSeconds = 10
+recap.minimumLookbackSeconds, recap.maximumLookbackSeconds = MIN_LOOKBACK, MAX_LOOKBACK
 
 local resultKinds = {
     [ACTION_RESULT_DAMAGE] = "damage",
@@ -101,7 +102,9 @@ function recap:SetLookback(seconds)
     if self.lookbackSeconds == seconds then return end
     self.lookbackSeconds, self.eventOffset, self.needsRender = seconds, 0, true
     if self.lookbackSlider and self.lookbackSlider:GetValue() ~= seconds then
+        self.syncingLookback = true
         self.lookbackSlider:SetValue(seconds)
+        self.syncingLookback = false
     end
 end
 
@@ -135,7 +138,7 @@ end
 function recap:ApplyTheme()
     if not self.shade then return end
     local color = self.style.ThemeColor(self.style.colors.counterBackground)
-    self.shade:SetCenterColor(color[1], color[2], color[3], 1)
+    self.shade:SetCenterColor(color[1], color[2], color[3], self.settings.deathRecapBackdropOpacity / 100)
 end
 
 local function ClearButtonHover(animation)
@@ -246,9 +249,12 @@ function recap:CreateView()
     slider:SetValueStep(1)
     slider:SetValue(self.lookbackSeconds)
     slider:SetHandler("OnValueChanged", function(_, value)
-        if not self.open then return end
+        if not self.open or self.syncingLookback then return end
         self:SetLookback(value)
-        self.settings.deathRecapLookbackSeconds = self.lookbackSeconds
+        if self.settings.deathRecapRememberLookback then
+            self.settings.deathRecapLookbackSeconds = self.lookbackSeconds
+            self.configuredLookback = self.lookbackSeconds
+        end
         if self:OwnsRespawnPrompt() and self.needsRender then self:Render() end
     end)
     slider:SetHandler("OnMouseWheel", function(control, delta)
@@ -267,8 +273,10 @@ function recap:CreateView()
 
     self.killingBlow = Label(stats, "", 28, 117, 856, 28, 16, colors.gold, nil, true)
     self.eventHeading = Label(stats, "Combat events", 28, 151, 371, 29, 18, colors.gold, nil, true)
+    self.eventHeaders = {}
     for _, column in ipairs(EVENT_COLUMNS) do
-        Label(stats, column.title, 28 + column.x, 151, column.width, 29, 14, colors.muted, TEXT_ALIGN_RIGHT)
+        self.eventHeaders[column.key] = Label(stats, column.title, 28 + column.x, 151, column.width, 29, 14,
+            colors.muted, TEXT_ALIGN_RIGHT)
     end
     local function ScrollWheel(_, delta) self:ScrollTo(self.eventOffset - 3 * delta) end
     local list = style.Control(stats, CT_CONTROL, 856, EVENT_LIST_HEIGHT, 28, EVENT_LIST_TOP)
@@ -329,7 +337,7 @@ function recap:CreateView()
     Backdrop(footer, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
     self.respawnTitle = Label(footer, "", 28, 6, 856, 28, 18, colors.gold, nil, true)
     self.respawnDetail = Label(footer, "", 28, 34, 856, 32, 15, colors.muted)
-    Label(footer, "Soul Gem preference", 28, 69, 295, 32, 16, colors.muted)
+    self.soulGemLabel = Label(footer, "Soul Gem preference", 28, 69, 295, 32, 16, colors.muted)
     self.soulGemButtons = {}
     for _, gem in ipairs(SOUL_GEMS) do
         local button, label = Button(footer, gem.width, 32, gem.x, 69, function() self:PreferSoulGem(gem) end)
@@ -355,9 +363,10 @@ function recap:ResizeToViewport()
     self.viewportWidth, self.viewportHeight = width, height
 
     -- Scale text and height together, then lay out the columns across the available width.
-    local scale = VIEWPORT_FRACTION * math.min(width / PANEL_WIDTH, height / PANEL_HEIGHT)
+    local fraction = self.settings.deathRecapViewportPercent / 100
+    local scale = fraction * math.min(width / PANEL_WIDTH, height / PANEL_HEIGHT)
     self.panel:SetScale(scale)
-    local widthRatio = math.max(1, math.min(MAX_WIDTH_RATIO, VIEWPORT_FRACTION * width / (PANEL_WIDTH * scale)))
+    local widthRatio = math.max(1, math.min(MAX_WIDTH_RATIO, fraction * width / (PANEL_WIDTH * scale)))
     if widthRatio == self.widthRatio then return end
     self.widthRatio, self.respawnButtonCount = widthRatio, nil
 
@@ -368,6 +377,33 @@ function recap:ResizeToViewport()
     for _, item in ipairs(self.horizontalLayout) do
         item.control:SetWidth(item.width * widthRatio)
         self.style.Anchor(item.control, TOPLEFT, item.parent, item.x * widthRatio, item.y)
+    end
+    self:LayoutEventColumns()
+end
+
+function recap:LayoutEventColumns()
+    local style, settings, ratio = self.style, self.settings, self.widthRatio
+    local reclaimedWidth = (settings.deathRecapShowHealth and 0 or 135) + (settings.deathRecapShowShield and 0 or 122)
+    local iconInset = settings.deathRecapShowIcons and 44 or 12
+    local x = EVENT_COLUMNS[1].x + reclaimedWidth
+    self.eventHeading:SetWidth((371 + reclaimedWidth) * ratio)
+    for _, column in ipairs(EVENT_COLUMNS) do
+        local shown = not column.setting or settings[column.setting]
+        local heading = self.eventHeaders[column.key]
+        heading:SetHidden(not shown)
+        if shown then style.Anchor(heading, TOPLEFT, self.statsPanel, (28 + x) * ratio, 151) end
+        for _, row in ipairs(self.rows) do
+            row[column.key]:SetHidden(not shown)
+            if shown then style.Anchor(row[column.key], TOPLEFT, row.control, x * ratio, 0) end
+        end
+        if shown then x = x + column.width + (column.key == "health" and 13 or 10) end
+    end
+    for _, row in ipairs(self.rows) do
+        local width = (371 + reclaimedWidth - iconInset) * ratio
+        row.name:SetWidth(width)
+        row.source:SetWidth(width)
+        style.Anchor(row.name, TOPLEFT, row.control, iconInset * ratio, 1)
+        style.Anchor(row.source, TOPLEFT, row.control, iconInset * ratio, 21)
     end
 end
 
@@ -384,15 +420,45 @@ function recap:Render()
     local killingBlow = ""
     for _, attack in ipairs(self.attacks or {}) do
         if attack.ago <= windowMs then
-            if attack.killingBlow then killingBlow = "Killing blow  ·  " .. attack.name .. "  ·  " .. attack.source end
+            if attack.killingBlow then
+                local source = self.settings.deathRecapShowSource and ("  ·  " .. attack.source) or ""
+                killingBlow = "Killing blow  ·  " .. attack.name .. source
+            end
             if not recorded then events[#events + 1] = attack end
         end
     end
     self.killingBlow:SetText(killingBlow)
     self.eventHeading:SetText(not recorded and #events > 0 and "Attacks reported by ESO" or "Combat events")
-    self.displayEvents, self.historyClipped = events, clipped
+    local filter, order = self.settings.deathRecapEventFilter, self.settings.deathRecapEventOrder
+    if filter ~= self.eventFilter or order ~= self.eventOrder then self.eventOffset = 0 end
+    self.eventFilter, self.eventOrder = filter, order
+    local displayed = {}
+    for _, event in ipairs(events) do
+        if filter == "all" or filter == "damage" and event.kind == "damage"
+            or filter == "recovery" and event.kind ~= "damage" then displayed[#displayed + 1] = event end
+    end
+    if order == "oldest" then
+        for index = 1, math.floor(#displayed / 2) do
+            local opposite = #displayed - index + 1
+            displayed[index], displayed[opposite] = displayed[opposite], displayed[index]
+        end
+        -- ESO lists its fallback killing blow first even when another attack happened later.
+        if not recorded then
+            table.sort(displayed, function(left, right) return left.ago > right.ago end)
+        end
+    elseif order == "largest" then
+        table.sort(displayed, function(left, right)
+            if left.amount ~= right.amount then return left.amount > right.amount end
+            return (left.ago or self.deathTime - left.time) < (right.ago or self.deathTime - right.time)
+        end)
+    end
+    local emptyMessage = filter == "damage" and "No damage in this time range."
+        or filter == "recovery" and "No healing or absorption in this time range." or "No events in this time range."
+    self.emptyMessage:SetText(emptyMessage)
+    self.displayEvents, self.historyClipped = displayed, clipped
+    self:LayoutEventColumns()
     self:RenderEvents()
-    local lost = GetNumTelvarStonesLost()
+    local lost = self.settings.deathRecapShowTelVar and GetNumTelvarStonesLost() or 0
     self.loss:SetText(lost > 0 and ("Tel Var Stones lost  %s"):format(Amount(lost)) or "")
     self.renderedAttacks, self.needsRender = self.attacks, false
 end
@@ -428,7 +494,8 @@ function recap:RenderEvents()
         local event = events[self.eventOffset + index]
         row.control:SetHidden(not event)
         if event then
-            local icon = event.icon or (event.abilityId and event.abilityId > 0 and GetAbilityIcon(event.abilityId))
+            local icon = self.settings.deathRecapShowIcons
+                and (event.icon or (event.abilityId and event.abilityId > 0 and GetAbilityIcon(event.abilityId)))
             row.icon:SetHidden(not icon or icon == "")
             if icon and icon ~= "" then row.icon:SetTexture(icon) end
             local name = event.name
@@ -437,10 +504,13 @@ function recap:RenderEvents()
             end
             row.name:SetText(name and name ~= "" and zo_strformat(SI_UNIT_NAME, name) or "Unknown ability")
             style.Color(row.name, event.killingBlow and style.colors.gold or style.colors.text)
-            local source = event.source and event.source ~= "" and zo_strformat(SI_UNIT_NAME, event.source) or "Unknown source"
             local detail = eventLabels[event.kind]
             if event.hits and event.hits > 1 then detail = detail .. ("  ·  %d hits"):format(event.hits) end
-            row.source:SetText(source .. "  ·  " .. detail)
+            if self.settings.deathRecapShowSource then
+                local source = event.source and event.source ~= "" and zo_strformat(SI_UNIT_NAME, event.source) or "Unknown source"
+                detail = source .. "  ·  " .. detail
+            end
+            row.source:SetText(detail)
             local age = event.ago or self.deathTime - event.time
             row.time:SetText(("%.1fs"):format(age / 1000))
             row.amount:SetText(Amount(event.amount))
@@ -458,22 +528,31 @@ end
 function recap:UpdateEquipmentCondition()
     if not self.equipmentDirty then return end
     self.equipmentDirty = false
-    local damaged, pieces = 0, {}
+    local showEquipment = self.settings.deathRecapShowEquipment
+    local showPieces = showEquipment and self.settings.deathRecapShowEquipmentPieces
+    self.equipmentSummary:SetHidden(not showEquipment)
+    self.equipmentPieces:SetHidden(not showPieces)
+    if not showEquipment then return end
+    local damaged, total, pieces = 0, 0, {}
     local lowest = self.readEquipmentCondition(function(slot, condition)
-        local name = GetString("SI_EQUIPSLOT", slot)
-        if name == "" then name = GetItemName(BAG_WORN, slot) end
-        pieces[#pieces + 1] = ("%s %d%%"):format(name, condition)
+        total = total + 1
+        if showPieces then
+            local name = GetString("SI_EQUIPSLOT", slot)
+            if name == "" then name = GetItemName(BAG_WORN, slot) end
+            pieces[#pieces + 1] = ("%s %d%%"):format(name, condition)
+        end
         if condition < 100 then damaged = damaged + 1 end
     end)
 
-    local total = #pieces
     local summary = total > 0 and ("Equipment damage  ·  %d/%d"):format(damaged, total) or "No durable equipment"
     self.equipmentSummary:SetText(summary)
     local style = self.style
     style.Color(self.equipmentSummary, lowest == 0 and style.colors.red
         or damaged > 0 and style.colors.cooldownText or style.colors.text)
-    if DidDeathCauseDurabilityDamage() then pieces[#pieces + 1] = "This death caused wear" end
-    self.equipmentPieces:SetText(table.concat(pieces, "  ·  "))
+    if showPieces then
+        if DidDeathCauseDurabilityDamage() then pieces[#pieces + 1] = "This death caused wear" end
+        self.equipmentPieces:SetText(table.concat(pieces, "  ·  "))
+    end
 end
 
 function recap:SuppressNativePrompt(control)
@@ -538,7 +617,7 @@ function recap:UpdateRespawn()
             if IsRespawnHere(prompt.kind, option) then self.canChooseSoulGem = option.enabled end
             local label, cost = RespawnLabel(prompt.kind, option)
             if cost and detail == "" then detail = cost end
-            if option.key ~= "" then label = option.key .. "   " .. label end
+            if self.settings.deathRecapShowRespawnKeys and option.key ~= "" then label = option.key .. "   " .. label end
             if self.respawnButtonCount ~= count then
                 local gap = 14 * self.widthRatio
                 local width = math.floor((856 * self.widthRatio - (count - 1) * gap) / count)
@@ -561,6 +640,13 @@ function recap:UpdateRespawn()
 end
 
 function recap:UpdateSoulGems()
+    local shown = self.settings.deathRecapShowSoulGems
+    if self.soulGemControlsShown ~= shown then
+        self.soulGemControlsShown = shown
+        self.soulGemLabel:SetHidden(not shown)
+        for _, button in pairs(self.soulGemButtons) do button.control:SetHidden(not shown) end
+    end
+    if not shown then return end
     if self.soulGemsDirty then
         local counts = {}
         for _, gem in ipairs(SOUL_GEMS) do counts[gem.id] = 0 end
@@ -591,7 +677,7 @@ function recap:UpdateSoulGems()
 end
 
 function recap:PreferSoulGem(gem)
-    if not self.open or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
+    if not self.settings.deathRecapShowSoulGems or not self.open or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
     self:UpdateSoulGems()
     if not self.soulGemButtons[gem.id].enabled then return end
     local previous, choice = GetSoulGemPreference(), tostring(gem.choice)
@@ -681,7 +767,7 @@ function recap:Update()
     else
         self.control:SetHidden(false)
     end
-    if opening then self:UnlockCursor() end
+    if opening and self.settings.deathRecapUnlockCursor then self:UnlockCursor() end
 end
 
 function recap:FinishHide()
@@ -701,7 +787,11 @@ function recap:SetOpen(open, immediate)
         self.closing = nil
         if reversing then self.fade:Stop() end
         self.needsRender = true
-        self.fadePending = reversing and ZO_ALPHA_ANIMATION_OPTION_USE_CURRENT_ALPHA or ZO_ALPHA_ANIMATION_OPTION_FORCE_ALPHA
+        if self.settings.deathRecapAnimate then
+            self.fadePending = reversing and ZO_ALPHA_ANIMATION_OPTION_USE_CURRENT_ALPHA or ZO_ALPHA_ANIMATION_OPTION_FORCE_ALPHA
+        else
+            self.control:SetAlpha(1)
+        end
         local function MarkInventoryDirty() self.soulGemsDirty, self.equipmentDirty = true, true end
         MarkInventoryDirty()
         EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, MarkInventoryDirty)
@@ -717,7 +807,8 @@ function recap:SetOpen(open, immediate)
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE)
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_PLAYER_DEATH_INFO_UPDATE)
         self.fadePending = nil
-        if not immediate and self.control and not self.control:IsHidden() and self.control:GetAlpha() > 0 then
+        if not immediate and self.settings.deathRecapAnimate and self.control
+            and not self.control:IsHidden() and self.control:GetAlpha() > 0 then
             self.closing = true
             self.fade:FadeOut(0, FADE_OUT_MS, ZO_ALPHA_ANIMATION_OPTION_USE_CURRENT_ALPHA, function()
                 if self.closing then self:FinishHide() end
@@ -732,11 +823,12 @@ end
 function recap:OnDeath()
     if self.deathTime or not IsUnitDead(PLAYER) then return end
     self.deathTime = GetFrameTimeMilliseconds()
+    self:SetLookback(self.settings.deathRecapLookbackSeconds)
     self.eventOffset = 0
     self.attacks = ReadAttacks()
     -- Keep the native recap button available to reopen our screen, including on deaths without attack data.
     DEATH:SetDeathRecapToggleButtonsEnabled(true)
-    self:SetOpen(true)
+    if self.settings.deathRecapOpenAutomatically then self:SetOpen(true) end
 end
 
 function recap:Reset()
@@ -750,7 +842,27 @@ end
 
 function recap:Configure(settings)
     self.settings = settings
-    self:SetLookback(settings.deathRecapLookbackSeconds)
+    if self.configuredLookback ~= settings.deathRecapLookbackSeconds then
+        self.configuredLookback = settings.deathRecapLookbackSeconds
+        self:SetLookback(self.configuredLookback)
+    end
+    if self.configuredViewport ~= settings.deathRecapViewportPercent then
+        self.configuredViewport = settings.deathRecapViewportPercent
+        self.viewportWidth = nil
+    end
+    self.needsRender, self.equipmentDirty = true, true
+    self:ApplyTheme()
+    if not settings.deathRecapShowSoulGems then self:RestoreSoulGemPreference() end
+    if not settings.deathRecapUnlockCursor then self:RestoreCursor() end
+    if self.control and not settings.deathRecapAnimate then
+        if self.closing then
+            self:SetOpen(false, true)
+        elseif self.open then
+            self.fade:Stop()
+            self.fadePending = nil
+            self.control:SetAlpha(1)
+        end
+    end
     local enabled = settings.enabled and settings.showDeathRecap
     if enabled == self.enabled then return end
     self.enabled = enabled
