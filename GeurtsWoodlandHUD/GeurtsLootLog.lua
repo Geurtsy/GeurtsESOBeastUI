@@ -2,7 +2,8 @@ GeurtsWoodlandLootLog = {}
 local log = GeurtsWoodlandLootLog
 
 local NAME = "GeurtsWoodlandLootLog"
-local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 100, 10, 500, 10
+local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
+log.defaultLimit = DEFAULT_LIMIT
 local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 346, 12, 34, 22, 7
 local MIN_DOCK_WIDTH = 275
 local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 5, 1

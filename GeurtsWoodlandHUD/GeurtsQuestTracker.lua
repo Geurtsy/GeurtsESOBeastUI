@@ -537,9 +537,14 @@ local function HookJournalLocation()
     end)
 end
 
-function tracker.MigrateView(settings)
+function tracker.MigrateView(settings, defaultView)
     if not EMPTY_MESSAGE[settings.questTrackerView] then
-        settings.questTrackerView = settings.questTrackerTrackedOnly == false and "all" or "focused"
+        local trackedOnly = settings.questTrackerTrackedOnly
+        if trackedOnly == nil then
+            settings.questTrackerView = defaultView
+        else
+            settings.questTrackerView = trackedOnly == false and "all" or "focused"
+        end
     end
     settings.questTrackerTrackedOnly = nil
 end

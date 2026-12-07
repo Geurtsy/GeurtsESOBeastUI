@@ -158,8 +158,39 @@ local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyChatHeightPercent = 150, geurtsyExpandedRightPanel = "loot",
-    geurtsyAbilityAttributeHeightPercent = 100, geurtsyQuickslotHeightPercent = 125, geurtsyBuffHeightPercent = 100,
+    geurtsyAbilityAttributeHeightPercent = 90, geurtsyQuickslotHeightPercent = 190, geurtsyBuffHeightPercent = 100,
     geurtsyAbilityAttributeWidthPercent = 100, geurtsyQuickslotWidthPercent = 100, geurtsyBuffWidthPercent = 100,
+    geurtsyLayout = {
+        sizes = {
+            chatHeight = 0.2977413194,
+            columns = 0.156796875,
+            commandsHeight = 0.0715648148,
+            companionHeight = 0.0646666667,
+            compassHeight = 0.039212963,
+            lootHeight = 0.4248194444,
+            minimapHeight = 0.308462963,
+            targetHeight = 0.0643271032,
+            upkeepHeight = 0.055556297,
+        },
+        exploration = {
+            geurtsyAbilityAttributeHeightPercent = 103,
+            geurtsyAbilityAttributeWidthPercent = 77,
+            geurtsyBuffHeightPercent = 140,
+            geurtsyQuickslotHeightPercent = 200,
+            geurtsyQuickslotWidthPercent = 150,
+            quickslotHeight = 0.071478588,
+            quickslotWidth = 0.2678088379,
+        },
+        combat = {
+            abilityHeight = 110,
+            abilityWidth = 49,
+            attributeHeight = 73,
+            attributeWidth = 74,
+            geurtsyQuickslotHeightPercent = 172,
+            geurtsyQuickslotWidthPercent = 173,
+        },
+        hidden = {},
+    },
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -192,11 +223,11 @@ local DEFAULTS = {
     useHudPlayerActions = true, showInteractionDetail = true, showInteractionKeyBadges = true, animateInteractionPrompts = true,
     showCursorSetupHint = true, showCursorHideButton = true, showCursorBindWhenBound = false,
     interactionOffsetX = 0, interactionOffsetY = 52,
-    showLootLog = true, recordLoot = true, lootLogLimit = 100, lootLogEntries = {},
+    showLootLog = true, recordLoot = true, lootLogLimit = GeurtsWoodlandLootLog.defaultLimit, lootLogEntries = {},
     recordLootItems = true, recordLootQuestItems = true, recordLootCurrency = true,
     recordLootPlayerXP = true, recordLootCompanionXP = true, recordLootLeads = true, recordLootCollectibles = true,
     lootLogPulse = true, lootLogHighlightSeconds = 12,
-    lootHistoryFilter = "all", lootHistoryOrder = "newest", lootHistoryCharacterOnly = false,
+    lootHistoryFilter = "items", lootHistoryOrder = "newest", lootHistoryCharacterOnly = true,
     lootFollowNewRewards = false, showLootHistoryFilter = true, showLootIcons = true,
     showLootTooltips = true, showLootTooltipContext = true, showLootTooltipTimestamp = true,
     showQuickslotWheel = true, showActiveQuickslot = true, allowQuickslotDrag = true, lockQuickslotAssignments = false,
@@ -248,7 +279,7 @@ local DEFAULTS = {
     repairWarningPercent = 20, upkeepGearFormat = "theme",
     lowBagSpaceWarning = 0, lowBankSpaceWarning = 0, upkeepCapacityFormat = "used", showUpkeepDividers = true,
     showQuestTracker = true, hideStockQuestTracker = true, unlockQuestTracker = true,
-    questTrackerScale = 100, questTrackerView = "focused", questTrackerSort = "journal", questTrackerPageLimit = 0,
+    questTrackerScale = 100, questTrackerView = "all", questTrackerSort = "journal", questTrackerPageLimit = 0,
     showQuestLocation = true, showQuestObjectives = true, showQuestHoverDetails = true, hideEmptyQuestTracker = false,
     showQuestObjectiveProgress = true, questObjectiveLines = 2,
     showQuestTrackButton = true, showQuestPinsButton = true, showQuestDetailsButton = true,
@@ -270,7 +301,14 @@ local DEFAULTS = {
     combatChatFadeInMs = 180, combatChatFadeOutMs = 450,
     scale = 115, playerWidth = 150, playerHeight = 121, groupWidth = 150, groupHeight = 125, opacity = 100,
     playerBottom = 10, groupLeft = 21.65625, groupTop = 209.9375,
-    playerSectionGap = 12, panelScales = {upkeep = 1.5126275548},
+    playerSectionGap = 12, panelScales = {
+        attributes = 1,
+        chat = 0.7882489844,
+        compass = 1,
+        loot = 1.0907210141,
+        quickslots = 1,
+        upkeep = 1.5126275548,
+    },
     indicatorPosition = {x = 1239.34375, y = 115},
     playerSectionOrder = "quickslotsFirst",
     buffsOffsetX = -6.1141304515, buffsOffsetY = -9.2638340175, attributesOffsetX = 0, attributesOffsetY = 0,
@@ -7812,6 +7850,7 @@ local function RegisterSettings()
                             settings[key] = playerLayout.CopyDefault(value)
                         end
                     end
+                    playerLayout.editor.saved = settings.geurtsyLayout
                     ResetLootLayout()
                     settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
                     settings.interactionPosition, settings.cursorKeyPosition, settings.compassPosition = nil, nil, nil
@@ -8334,6 +8373,7 @@ local function OnLoaded(_, addonName)
     local defaults = playerLayout.CopyDefault(DEFAULTS)
     defaults.interactionPlacement = nil -- Let existing profiles migrate their legacy toggle first.
     defaults.questTrackerView = nil
+    defaults.geurtsyLayout = nil
     defaults.showCustomTravelConfirmation = nil
     defaults.playerSectionOrder = nil
     local partyBuffSettings = {
@@ -8342,6 +8382,8 @@ local function OnLoaded(_, addonName)
     }
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    -- The editor owns the whole table so existing layouts keep their own sizes and profiles.
+    settings.geurtsyLayout = settings.geurtsyLayout or playerLayout.CopyDefault(DEFAULTS.geurtsyLayout)
     if settings.groupMemberSort == "leader" then settings.groupMemberSort = "eso" end
     if not settings.geurtsyQuickslotHeightDefaultMigrated then
         if settings.geurtsyQuickslotHeightPercent == 100 then
@@ -8362,7 +8404,7 @@ local function OnLoaded(_, addonName)
         settings.targetHealthReactionMigrated = true
     end
     playerLayout.MigrateSectionOrder()
-    questTracker.MigrateView(settings)
+    questTracker.MigrateView(settings, DEFAULTS.questTrackerView)
     if settings.showCustomTravelConfirmation == nil then
         settings.showCustomTravelConfirmation = settings.showWayshrineQuestPicker
     end
