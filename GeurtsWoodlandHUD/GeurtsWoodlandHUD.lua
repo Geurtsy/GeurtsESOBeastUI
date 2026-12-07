@@ -956,7 +956,8 @@ function matrix.AnchorModeChat(system, container)
         or system:IsMinimized() or container:IsMinimizingOrMaximizing() then return end
     local window, chat = container.control, matrix.chat
     local frame = chat.active and chat.container == container and chat.body or window
-    if not window or not frame or frame:IsControlHidden() or frame:GetWidth() <= 0 then return end
+    if not window or not frame or frame:GetWidth() <= 0 then return end
+    if frame:IsControlHidden() and not GeurtsWoodlandCombatChat:IsHiding(system) then return end
     -- Align the outside of the styled frame, including its bottom and side padding.
     playerLayout:AnchorPanelAt(window, GuiRoot, {
         point = BOTTOMLEFT, x = window:GetLeft() - frame:GetLeft(), y = window:GetBottom() - frame:GetBottom(),
@@ -980,7 +981,23 @@ function matrix.VisibleChatFrame()
     local container = system and system.primaryContainer
     if not container or system:IsMinimized() then return end
     local chat = matrix.chat.active and matrix.chat.container == container and matrix.chat.body or container.control
-    if chat and not chat:IsControlHidden() then return chat end
+    if chat and (not chat:IsControlHidden() or GeurtsWoodlandCombatChat:IsHiding(system)) then return chat end
+end
+
+function matrix.UpdateCombatChat()
+    local mode, system = playerLayout.mode, KEYBOARD_CHAT_SYSTEM
+    local container = system and system.primaryContainer
+    local combatChat = GeurtsWoodlandCombatChat
+    if ticking and playerLayout:IsMode() and (mode.target == 1 or mode.progress > 0) and container
+        and (not ZO_ChatSystem_ShouldUseKeyboardChatSystem or ZO_ChatSystem_ShouldUseKeyboardChatSystem()) then
+        local chat = matrix.chat
+        local frame = chat.active and chat.container == container and chat.body or container.control
+        local receiving = mode.target == 1
+        local alpha = settings.opacity / 100 * (receiving and 1 or mode.progress)
+        combatChat:SetState(system, frame, receiving, alpha, playerLayout.panels:PanelGap())
+    else
+        combatChat:SetState(nil)
+    end
 end
 
 function matrix.UpdateChatFrame()
@@ -5507,6 +5524,7 @@ local function Refresh()
     if refreshDetails then
         nextDetailRefresh = now + 0.30
         matrix.UpdateChatFrame()
+        matrix.UpdateCombatChat()
         if settings.warnMissingFood or settings.showUpkeepFood and playerLayout:UpkeepVisible() then
             foodName, foodTime = ReadFoodStatus()
         end
@@ -5661,6 +5679,7 @@ function playerLayout:ApplyModeVisibility()
     self.lootLog.panel:SetAlpha(opacity * lootFade)
     self.lootLog:SetVisible(ticking and lootFade > 0)
     self:FadeModeCompass()
+    matrix.UpdateCombatChat()
 
     local modeScale = self.panels:ModeScale()
     if locked ~= self.panels.geurtsyMode or progress ~= self.panels.geurtsyProgress or modeScale ~= self.panels.geurtsyScale then
@@ -6054,6 +6073,10 @@ local function CreateUI()
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     }, function() playerLayout:ExpandRightPanel("loot") end)
+    GeurtsWoodlandCombatChat:Initialize(root, {
+        Control = Control, Backdrop = Backdrop, Label = Label, Anchor = AnchorControl,
+        RoundPanel = matrix.RoundPanel, Ease = alertResize.Ease, colors = COLORS,
+    })
     playerLayout:BindPanelPositions()
     root:SetHandler("OnUpdate", function()
         matrix.UpdateCompass()
