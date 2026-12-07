@@ -6,6 +6,10 @@ local INSET_X, INSET_Y = 12, 7
 function combatChat:Initialize(root, settings, style)
     self.root, self.settings, self.style = root, settings, style
     self.cards, self.free, self.hooked = {}, {}, {}
+    self.receiveStandalone = function(...)
+        if not GeurtsWoodlandChatBox:IsEditing() then self:AddMessage(...) end
+    end
+    self.clearStandalone = function() self:ClearCards() end
     local lane = style.Control(root, CT_CONTROL, 1, 1, 0, 0)
     self.lane = lane
     lane:SetMouseEnabled(false)
@@ -70,7 +74,8 @@ function combatChat:Layout()
 end
 
 function combatChat:AddMessage(message, r, g, b)
-    if not self.receiving or not self.hiddenControl or type(message) ~= "string" or not message:find("%S") then return end
+    if not self.width or not self.receiving or not (self.hiddenControl or self.standalone)
+        or type(message) ~= "string" or not message:find("%S") then return end
     if #self.cards >= self.maxCards then self:ReleaseCard(1) end
     local card = table.remove(self.free) or self:CreateCard()
     card.start, card.width = GetFrameTimeSeconds(), nil
@@ -166,16 +171,34 @@ function combatChat:HookChat(system, container)
 end
 
 function combatChat:SetState(system, frame, receiving, alpha, gap, insetX, insetY)
-    if self.system ~= system then
+    if self.system ~= system or self.standalone then
         self:RestoreNativeChat()
         self:ClearCards()
         self.width = nil
     end
+    self.standalone = false
     self.system, self.receiving = system, receiving
     self.container = system and system.primaryContainer
     if not system then return end
 
     self:HookChat(system, self.container)
+    local move = not system:IsMinimized() and not self.container:IsMinimizingOrMaximizing()
+    self:LayoutAtFrame(frame, move, alpha, gap, insetX, insetY)
+    self:SyncNativeChat()
+end
+
+function combatChat:SetStandaloneFrame(frame, receiving, alpha, gap)
+    if self.system or self.standalone ~= (frame ~= nil) then
+        self:RestoreNativeChat()
+        self:ClearCards()
+        self.width = nil
+    end
+    self.system, self.container = nil, nil
+    self.standalone, self.receiving = frame ~= nil, receiving
+    if frame then self:LayoutAtFrame(frame, true, alpha, gap) end
+end
+
+function combatChat:LayoutAtFrame(frame, move, alpha, gap, insetX, insetY)
     local settings = self.settings
     local left, top, right, bottom = frame:GetLeft(), frame:GetTop(), frame:GetRight(), frame:GetBottom()
     local width, height = right - left, bottom - top
@@ -183,8 +206,8 @@ function combatChat:SetState(system, frame, receiving, alpha, gap, insetX, inset
         width = width * settings.combatChatWidthPercent / 100
         height = height * settings.combatChatHeightPercent / 100
         gap = settings.combatChatUseHudGap and gap or settings.combatChatGap
-        local x, y = insetX, -insetY
-        if not system:IsMinimized() and not self.container:IsMinimizingOrMaximizing() then
+        local x, y = insetX or 0, -(insetY or 0)
+        if move then
             x, y = left - self.root:GetLeft(), bottom - self.root:GetBottom()
         end
         if x ~= self.x or y ~= self.y then
@@ -202,5 +225,4 @@ function combatChat:SetState(system, frame, receiving, alpha, gap, insetX, inset
         self:ClearCards()
     end
     self.lane:SetAlpha(alpha * settings.combatChatOpacity / 100)
-    self:SyncNativeChat()
 end

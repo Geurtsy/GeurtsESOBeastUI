@@ -326,7 +326,6 @@ local matrix = {
         halfSpan = 54, step = 5, headingWidth = 100, tickLabelWidth = 34,
         directions = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"},
     },
-    chat = { originalAlpha = {}, originalInheritance = {}, buffers = {}, labelFonts = {}, tabFaces = {} },
     resourcePaddingX = 18, resourcePaddingY = 8,
     skillPaddingX = 18, skillPaddingY = 12,
     panelPulseScale = 1.045,
@@ -643,500 +642,47 @@ function matrix.CreateButtonBackdrop(button, width, height, style)
     return backdrop
 end
 
-function matrix.CreateChatTabFace(tab, isAdd)
-    -- Keep the native hit target, label, layout and handlers for tab selection and management.
-    local control = WM:CreateControl(nil, tab, CT_CONTROL)
-    control:SetMouseEnabled(false)
-    control:SetHeight(20)
-    control:SetAnchor(LEFT, tab, LEFT, 2, 0)
-    control:SetAnchor(RIGHT, tab, RIGHT, -2, 0)
-    local backdrop = matrix.CreateButtonBackdrop(control, 1, 1, {stretch = true})
-    local label
-    if isAdd then
-        label = Label(control, 1, 1, 0, 0, 18, COLORS.text, TEXT_ALIGN_CENTER, true, true)
-        label:ClearAnchors()
-        label:SetAnchorFill(control)
-        label:SetDrawLayer(DL_TEXT)
-        label:SetMouseEnabled(false)
-        label:SetText("+")
-    end
-    local face = {control = control, backdrop = backdrop, label = label}
-    matrix.chat.tabFaces[tab] = face
-    return face
-end
-
-function matrix.MuteChatChrome(control)
-    local originalAlpha = matrix.chat.originalAlpha
-    if control and originalAlpha[control] == nil then
-        originalAlpha[control] = control:GetAlpha()
-        control:SetAlpha(0)
-    end
-end
-
-function matrix.UpdateChatTabFaces(container)
-    local faces = matrix.chat.tabFaces
-    local selected = container.tabGroup and container.tabGroup:GetClickedButton()
-    local addTab = container.newWindowTab
-
-    local function UpdateFace(tab, isAdd)
-        local face = faces[tab] or matrix.CreateChatTabFace(tab, isAdd)
-        face.control:SetHidden(false)
-        local disabled = isAdd and ZO_TabButton_IsDisabled(tab)
-        local clicked = tab == selected
-        local highlighted = clicked or (not disabled and not tab:IsHidden() and MouseIsOver(tab))
-        if face.clicked ~= clicked or face.highlighted ~= highlighted then
-            local colors = themedBackdrops[face.backdrop]
-            colors.center = highlighted and COLORS.primaryWeapon or COLORS.panel
-            colors.edge = clicked and COLORS.primaryWeaponEdge or COLORS.border
-            matrix.PaintPanel(face.backdrop, ThemeColor(colors.center), ThemeColor(colors.edge))
-            face.clicked, face.highlighted = clicked, highlighted
-        end
-        if isAdd then
-            matrix.MuteChatChrome(tab:GetNamedChild("Icon"))
-            matrix.MuteChatChrome(tab:GetNamedChild("Highlight"))
-            if face.disabled ~= disabled then
-                SetThemedColor(face.label, disabled and COLORS.muted or COLORS.text)
-                face.disabled = disabled
-            end
-        end
-    end
-
-    local windows = container.windows
-    for _, window in ipairs(windows) do
-        if window.tab then UpdateFace(window.tab, false) end
-    end
-    if addTab then UpdateFace(addTab, true) end
-    for tab, face in pairs(faces) do
-        local window = windows[tab.index]
-        if tab ~= addTab and (not window or window.tab ~= tab) then face.control:SetHidden(true) end
-    end
-end
-
-function matrix.UpdateChatPadding(container)
-    local chat = matrix.chat
-    local window = container.control
-    local windowTop = window:GetTop()
-    local tabTop = windowTop - 24
-    for _, item in ipairs(container.windows or {}) do
-        local tab = item.tab
-        if tab and not tab:IsHidden() then tabTop = math.min(tabTop, tab:GetTop()) end
-    end
-    local sides, top, bottom = settings.chatSidePadding, windowTop - tabTop + settings.chatTopPadding,
-        settings.chatBottomPadding
-    if sides == chat.sides and top == chat.top and bottom == chat.bottom then return end
-    chat.sides, chat.top, chat.bottom = sides, top, bottom
-
-    chat.body:ClearAnchors()
-    chat.body:SetAnchor(TOPLEFT, window, TOPLEFT, -sides, -top)
-    chat.body:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, sides, bottom)
-    -- Clamp the expanded frame to the screen without replacing the saved chat anchors.
-    local leftInset, topInset, rightInset, bottomInset = unpack(chat.originalInsets)
-    window:SetClampedToScreenInsets(math.min(leftInset, -sides), math.min(topInset, -top),
-        math.max(rightInset, sides), math.max(bottomInset, bottom))
-end
-
-function matrix.UpdateChatOpacity(container)
-    local chat = matrix.chat
-    local maximum = settings.chatOpacity / 100
-    local visibleFraction = math.max(0.22, 1 - settings.chatFadeAmount / 100)
-    local minimum = maximum * visibleFraction
-    if chat.minimumAlpha == minimum and chat.maximumAlpha == maximum and chat.contentAlpha == visibleFraction then return end
-    chat.minimumAlpha, chat.maximumAlpha, chat.contentAlpha = minimum, maximum, visibleFraction
-    for _, animation in ipairs(chat.animations) do
-        animation:Stop()
-        animation:SetMinMaxAlpha(minimum, maximum)
-        animation:GetControl():SetAlpha(chat.focused and maximum or minimum)
-    end
-    container.fadeAnim = container.fadeAnim or ZO_AlphaAnimation:New(container.control)
-    container.fadeAnim:Stop()
-    container.fadeAnim:SetMinMaxAlpha(visibleFraction, 1)
-    container.control:SetAlpha(chat.focused and 1 or visibleFraction)
-end
-
-function matrix.PlayChatFade(container, focused, delay)
-    local chat = matrix.chat
-    chat.focused = focused
-    local method = focused and "FadeIn" or "FadeOut"
-    container.fadeAnim:SetMinMaxAlpha(chat.contentAlpha, 1)
-    container.fadeAnim[method](container.fadeAnim, delay, 350)
-    for _, animation in ipairs(chat.animations) do animation[method](animation, delay, 350) end
-end
-
-function matrix.MakeChatPartInheritAlpha(control, latestNativeValue)
-    if not control or not control.GetInheritsAlpha or not control.SetInheritAlpha then return end
-    local original = matrix.chat.originalInheritance
-    if latestNativeValue or original[control] == nil then original[control] = control:GetInheritsAlpha() end
-    control:SetInheritAlpha(true)
-end
-
-function matrix.KeepChatInputVisible(entry)
-    if entry.fadeAnim then entry.fadeAnim:Stop() end
-    entry:GetControl():SetAlpha(1)
-end
-
-function matrix.RestoreChatBuffer(system, container, buffer, state)
-    buffer:SetLineFade(state.fadeBegin, state.fadeDuration)
-    buffer:SetLinesInheritAlpha(system.platformSettings.linesInheritAlpha)
-    if state.fontSize then buffer:SetFont(container:GetChatFontFormatString(state.fontSize)) end
-end
-
-function matrix.UpdateChatText(system, container, forceFont)
-    local chat = matrix.chat
-    local fontEnabled = settings.showMatrixChatFont
-    local chatSize = system:GetFontSizeFromSetting()
-    local shownBuffers, shownLabels = {}, {}
-    local function StyleLabel(label)
-        if not label or not fontEnabled then return end
-        shownLabels[label] = true
-        if chat.labelFonts[label] then return end
-        local size = label:GetFontSize()
-        if size > 0 then
-            chat.labelFonts[label] = label:GetFont()
-            label:SetFont(string.format(matrix.font, size))
-            chat.tabLayoutDirty = true
-        end
-    end
-
-    for _, window in ipairs(container.windows or {}) do
-        local buffer = window.buffer
-        if buffer then
-            shownBuffers[buffer] = true
-            local state = chat.buffers[buffer]
-            if not state then
-                local fadeBegin, fadeDuration = buffer:GetLineFade()
-                state = { fadeBegin = fadeBegin, fadeDuration = fadeDuration }
-                chat.buffers[buffer] = state
-                buffer:SetLineFade(0, 0)
-                buffer:SetLinesInheritAlpha(true)
-                buffer:ShowFadedLines()
-            end
-            local size = window.fontSize or chatSize
-            if fontEnabled and (forceFont or state.fontSize ~= size) then
-                state.fontSize = size
-                buffer:SetFont(string.format(matrix.font, size))
-            elseif not fontEnabled and state.fontSize then
-                buffer:SetFont(container:GetChatFontFormatString(size))
-                state.fontSize = nil
-            end
-        end
-        if window.tab then StyleLabel(window.tab:GetNamedChild("Text")) end
-    end
-    for buffer, state in pairs(chat.buffers) do
-        if not shownBuffers[buffer] then
-            matrix.RestoreChatBuffer(system, container, buffer, state)
-            chat.buffers[buffer] = nil
-        end
-    end
-    StyleLabel(system.friendsLabel)
-    StyleLabel(system.mailLabel)
-    StyleLabel(system.notificationsLabel)
-    for label, font in pairs(chat.labelFonts) do
-        if not shownLabels[label] then
-            label:SetFont(font)
-            chat.labelFonts[label] = nil
-            chat.tabLayoutDirty = true
-        end
-    end
-    if chat.tabLayoutDirty and not container.isDragging and not container.resizing then
-        container:PerformLayout()
-        chat.tabLayoutDirty = false
-    end
-
-    if fontEnabled and (forceFont or chat.entryFontSize ~= chatSize) then
-        chat.entryFontSize = chatSize
-        system.textEntry:SetFont(string.format(matrix.font, chatSize))
-    elseif not fontEnabled and chat.entryFontSize then
-        system.textEntry:SetFont(system:GetTextEntryFontString(chatSize))
-        chat.entryFontSize = nil
-    end
-end
-
-function matrix.RestoreChatText(system, container)
-    local chat = matrix.chat
-    for buffer, state in pairs(chat.buffers) do
-        matrix.RestoreChatBuffer(system, container, buffer, state)
-        chat.buffers[buffer] = nil
-    end
-    local hadStyledLabels = next(chat.labelFonts) ~= nil
-    for label, font in pairs(chat.labelFonts) do
-        label:SetFont(font)
-        chat.labelFonts[label] = nil
-    end
-    if hadStyledLabels then container:PerformLayout() end
-    chat.tabLayoutDirty = false
-    if chat.entryFontSize then
-        system.textEntry:SetFont(system:GetTextEntryFontString(system:GetFontSizeFromSetting()))
-        chat.entryFontSize = nil
-    end
-    for control, inherits in pairs(chat.originalInheritance) do
-        control:SetInheritAlpha(inherits)
-        chat.originalInheritance[control] = nil
-    end
-end
-
-function matrix.CreateChatFrame(system, container, editBackdrop)
-    local chat = matrix.chat
-    local window = container.control
-    chat.divider = window:GetNamedChild("Divider")
-    chat.body = Backdrop(window, 1, 1, 0, 0, {0.016, 0.042, 0.031, 1}, {0.30, 0.70, 0.48, 1})
-    chat.body:SetInheritAlpha(false)
-    matrix.RoundPanel(chat.body)
-    local panels = playerLayout.panels
-    local target = {
-        control = window,
-        move = function(dx, dy)
-            local x, y = window:GetLeft() - GuiRoot:GetLeft() + dx, window:GetTop() - GuiRoot:GetTop() + dy
-            window:ClearAnchors()
-            window:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, x, y)
-            container:OnMoveStop()
-        end,
-        reset = function() system:ResetContainerPositionAndSize(container) end,
-    }
-    panels:EnableResize(target, "chat", function()
-        matrix.ApplyChatScale(window)
-    end)
-    panels:Bind(chat.body, target)
-    panels:AddCorners(chat.body)
-
-    chat.input = Backdrop(editBackdrop, 1, 1, 0, 0, {0.022, 0.088, 0.056, 0.93}, {0.37, 0.79, 0.55, 0.92})
-    chat.input:ClearAnchors()
-    chat.input:SetAnchorFill(editBackdrop)
-    chat.input:SetInheritAlpha(false)
-    matrix.RoundPanel(chat.input, 5, false)
-    chat.animations = {ZO_AlphaAnimation:New(chat.body), ZO_AlphaAnimation:New(chat.input)}
-
-    SecurePostHook(container, "FadeIn", function(_, delay)
-        if not chat.active then return end
-        matrix.PlayChatFade(container, true, delay or 0)
-    end)
-    SecurePostHook(container, "FadeOut", function(_, delay)
-        if not chat.active or container.fadeInReferences > 0 then return end
-        if system:IsTextEntryOpen() then
-            matrix.PlayChatFade(container, true, 0)
-        else
-            matrix.PlayChatFade(container, false, delay or 3000)
-        end
-    end)
-    for _, event in ipairs({"FadeIn", "FadeOut"}) do
-        SecurePostHook(system.textEntry, event, function(entry)
-            if chat.active then matrix.KeepChatInputVisible(entry) end
-        end)
-    end
-    SecurePostHook(system, "SetupNotifications", function()
-        if not chat.active then return end
-        matrix.MakeChatPartInheritAlpha(system.notificationsButton, true)
-        matrix.MakeChatPartInheritAlpha(system.notificationsLabel, true)
-    end)
-    SecurePostHook(system, "SetFontSize", function()
-        if chat.active then matrix.UpdateChatText(system, container, true) end
-    end)
-
-    if chat.divider then
-        local rule = matrix.Solid(chat.body, DL_CONTROLS, 0.27, 0.54, 0.38, 0.82)
-        rule:SetAnchor(TOPLEFT, chat.divider, TOPLEFT, 0, 1)
-        rule:SetAnchor(BOTTOMRIGHT, chat.divider, TOPRIGHT, 0, 2)
-    end
-end
-
-function matrix.ExpandChatConstraints(container)
-    local size = matrix.chat.modeSize
-    if not size or size.container ~= container or not size.width then return end
-    local window = container.control
-    local minWidth, minHeight, maxWidth, maxHeight = window:GetDimensionConstraints()
-    window:SetDimensionConstraints(math.min(minWidth, size.width), math.min(minHeight, size.height),
-        math.max(maxWidth, size.width), math.max(maxHeight, size.height))
-end
-
-function matrix.SizeModeChat(system, container, frame)
-    local chat, window = matrix.chat, container.control
-    local size = chat.modeSize
-    if not size then
-        size = {container = container, baseWidth = window:GetWidth(), baseHeight = window:GetHeight(),
-            baseAnchor = {window:GetAnchor(0)}}
-        chat.modeSize = size
-    end
-    if chat.sizeHookSystem ~= system then
-        SecurePostHook(system, "SaveLocalContainerSettings", function(source, savedContainer)
-            local dock = chat.modeSize
-            local saved = source.sv and source.sv.containers[savedContainer.id]
-            if not dock or dock.container ~= savedContainer or not saved then return end
-            saved.width, saved.height = dock.baseWidth, dock.baseHeight
-            local anchored, point, _, relativePoint, x, y = unpack(dock.baseAnchor)
-            if anchored then saved.point, saved.relPoint, saved.x, saved.y = point, relativePoint, x, y end
-        end)
-        chat.sizeHookSystem = system
-    end
-
-    local scale = window:GetScale()
-    local extraWidth = ((frame:GetRight() - frame:GetLeft()) - (window:GetRight() - window:GetLeft())) / scale
-    local extraHeight = ((frame:GetBottom() - frame:GetTop()) - (window:GetBottom() - window:GetTop())) / scale
-    local baseOuterHeight = size.baseHeight + extraHeight
-    local heightLimit = math.max(baseOuterHeight, GuiRoot:GetHeight() * 0.5 / scale)
-    local width = math.max(1, playerLayout:SideColumnWidth() / scale - extraWidth)
-    local height = math.min(baseOuterHeight * 1.25, heightLimit) - extraHeight
-    if size.width and math.abs(size.width - width) < 0.01 and math.abs(size.height - height) < 0.01 then return end
-
-    size.width, size.height = width, height
-    matrix.ExpandChatConstraints(container)
-    window:SetDimensions(width, height)
-    container:PerformLayout()
-    if container.currentBuffer then container:SyncScrollToBuffer() end
-end
-
-function matrix.LockChatLayout(container, locked)
-    local chat = matrix.chat
-    local previous = chat.lockedContainer
-    if previous and (not locked or previous ~= container) then
-        local size = chat.modeSize
-        chat.modeSize = nil
-        if size then
-            previous:CalculateConstraints()
-            previous.control:SetDimensions(size.baseWidth, size.baseHeight)
-            previous:PerformLayout()
-            if previous.currentBuffer then previous:SyncScrollToBuffer() end
-        end
-        previous.control:SetResizeHandleSize(chat.chatResizeHandle)
-        playerLayout:AnchorPanelAt(previous.control, GuiRoot, nil, chat)
-        chat.lockedContainer = nil
-    end
-    if not locked or not container or chat.lockedContainer == container then return end
-    local window = container.control
-    if not window or not window.SetResizeHandleSize then return end
-    if container.isDragging then container:StopDraggingTab() end
-    if container.resizing then window:StopMovingOrResizing() end
-    chat.chatResizeHandle = window.GetResizeHandleSize and window:GetResizeHandleSize() or 16
-    window:SetResizeHandleSize(0)
-    chat.lockedContainer = container
-    if not chat.hookedContainers then chat.hookedContainers = {} end
-    if not chat.hookedContainers[container] then
-        ZO_PreHook(container, "StartDraggingTab", function() return playerLayout:IsMode() end)
-        SecurePostHook(container, "CalculateConstraints", matrix.ExpandChatConstraints)
-        chat.hookedContainers[container] = true
-    end
-end
-
-function matrix.AnchorModeChat(system, container)
-    if not ticking or not playerLayout:IsMode() or not container
-        or system:IsMinimized() or container:IsMinimizingOrMaximizing() then return end
-    local window, chat = container.control, matrix.chat
-    local frame = chat.active and chat.container == container and chat.body or window
-    if not window or not frame or frame:GetWidth() <= 0 then return end
-    if frame:IsControlHidden() and not GeurtsWoodlandCombatChat:IsHiding(system) then return end
-    matrix.SizeModeChat(system, container, frame)
-    local insetX, insetY = playerLayout.HudEdgeInset()
-    -- Align the outside of the styled frame, including its bottom and side padding.
-    playerLayout:AnchorPanelAt(window, GuiRoot, {
-        point = BOTTOMLEFT, x = insetX + window:GetLeft() - frame:GetLeft(), y = window:GetBottom() - frame:GetBottom() - insetY,
-    }, chat)
-end
-
-function matrix.ApplyChatScale(window)
-    if not window then return end
-    local chat, panels = matrix.chat, playerLayout.panels
-    local factor = (chat.active and panels:Scale("chat") or 1) * panels:ModeScale()
-    if not chat.defaultScale and factor == 1 then return end
-    local baseScale = chat.defaultScale or window:GetScale()
-    local scale = baseScale * factor
-    if window:GetScale() ~= scale then window:SetScale(scale) end
-    chat.defaultScale = factor ~= 1 and baseScale or nil
-end
-
 function matrix.VisibleChatFrame()
-    if ZO_ChatSystem_ShouldUseKeyboardChatSystem and not ZO_ChatSystem_ShouldUseKeyboardChatSystem() then return end
+    local chatBox = GeurtsWoodlandChatBox
+    if chatBox.active then return chatBox.control end
+    if not ZO_ChatSystem_ShouldUseKeyboardChatSystem() then return end
     local system = KEYBOARD_CHAT_SYSTEM
     local container = system and system.primaryContainer
-    if not container or system:IsMinimized() then return end
-    local chat = matrix.chat.active and matrix.chat.container == container and matrix.chat.body or container.control
-    if chat and (not chat:IsControlHidden() or GeurtsWoodlandCombatChat:IsHiding(system)) then return chat end
+    if container and not system:IsMinimized()
+        and (not container.control:IsControlHidden() or GeurtsWoodlandCombatChat:IsHiding(system)) then
+        return container.control
+    end
 end
 
 function matrix.UpdateCombatChat()
     local mode, system = playerLayout.mode, KEYBOARD_CHAT_SYSTEM
-    local container = system and system.primaryContainer
-    local combatChat = GeurtsWoodlandCombatChat
-    if ticking and settings.showCombatChatCards and playerLayout:IsMode() and (mode.target == 1 or mode.progress > 0) and container
-        and (not ZO_ChatSystem_ShouldUseKeyboardChatSystem or ZO_ChatSystem_ShouldUseKeyboardChatSystem()) then
-        local chat = matrix.chat
-        local frame = chat.active and chat.container == container and chat.body or container.control
-        local receiving = mode.target == 1
-        local alpha = settings.opacity / 100 * (receiving and 1 or mode.progress)
-        local insetX, insetY = playerLayout.HudEdgeInset()
-        combatChat:SetState(system, frame, receiving, alpha, playerLayout.panels:PanelGap(), insetX, insetY)
+    local combatChat, chatBox = GeurtsWoodlandCombatChat, GeurtsWoodlandChatBox
+    local combat = ticking and settings.showCombatChatCards and playerLayout:IsMode()
+        and (mode.target == 1 or mode.progress > 0)
+    local receiving = combat and mode.target == 1
+    local alpha = settings.opacity / 100 * (receiving and 1 or mode.progress)
+    local gap = playerLayout.panels:PanelGap()
+    if chatBox.active then
+        combatChat:SetStandaloneFrame(combat and chatBox.control or nil, receiving, alpha, gap)
+        chatBox:SetCombat(combat, combatChat.receiveStandalone, combatChat.clearStandalone)
     else
-        combatChat:SetState(nil)
+        chatBox:SetCombat(false)
+        local container = system and system.primaryContainer
+        if combat and container and ZO_ChatSystem_ShouldUseKeyboardChatSystem() then
+            local insetX, insetY = playerLayout.HudEdgeInset()
+            combatChat:SetState(system, container.control, receiving, alpha, gap, insetX, insetY)
+        else
+            combatChat:SetState(nil)
+        end
     end
 end
 
 function matrix.UpdateChatFrame()
-    local chat = matrix.chat
     local system = KEYBOARD_CHAT_SYSTEM
-    local container = system and system.primaryContainer
-    matrix.LockChatLayout(container, playerLayout:IsMode())
-    local editBackdrop = system and system.textEntry and system.textEntry.editBg
-    local keyboard = not ZO_ChatSystem_ShouldUseKeyboardChatSystem or ZO_ChatSystem_ShouldUseKeyboardChatSystem()
-    local visible = settings.enabled and settings.showMatrixChat and activePalette == THEMES.matrix
-        and keyboard and container and editBackdrop
+    local visible = ticking and settings.showMatrixChat and activePalette == THEMES.matrix
+        and ZO_ChatSystem_ShouldUseKeyboardChatSystem() and system and system.primaryContainer ~= nil
     playerLayout.trace.Sample("matrix-chat", "visible", not not visible)
-    if not visible then
-        if not chat.active then
-            matrix.ApplyChatScale(container and container.control)
-            if keyboard then matrix.AnchorModeChat(system, container) end
-            return
-        end
-        chat.active = false
-        matrix.RestoreChatText(chat.system, chat.container)
-        if chat.focused then chat.container:FadeIn(0) else chat.container:FadeOut(0) end
-        local entry = chat.system.textEntry
-        if chat.system:IsTextEntryOpen() then entry:FadeIn() else entry:FadeOut() end
-        for control, alpha in pairs(chat.originalAlpha) do
-            control:SetAlpha(alpha)
-            chat.originalAlpha[control] = nil
-        end
-        for _, face in pairs(chat.tabFaces) do face.control:SetHidden(true) end
-        chat.editBackdrop:SetCenterColor(unpack(chat.editCenter))
-        chat.editBackdrop:SetEdgeColor(unpack(chat.editEdge))
-        chat.window:SetClampedToScreenInsets(unpack(chat.originalInsets))
-        for _, animation in ipairs(chat.animations) do animation:Stop() end
-        chat.body:SetHidden(true)
-        chat.input:SetHidden(true)
-        matrix.ApplyChatScale(chat.window)
-        if keyboard then matrix.AnchorModeChat(system, container) end
-        return
-    end
-
-    if not chat.body then matrix.CreateChatFrame(system, container, editBackdrop) end
-    if not chat.active then
-        chat.system, chat.container = system, container
-        chat.window = container.control
-        chat.originalInsets = {chat.window:GetClampedToScreenInsets()}
-        chat.sides, chat.top, chat.bottom = nil, nil, nil
-        chat.minimumAlpha, chat.maximumAlpha = nil, nil
-        chat.focused = container.fadeInReferences > 0 or system:IsTextEntryOpen() or container:IsMouseInside()
-        chat.editBackdrop = editBackdrop
-        chat.editCenter = {editBackdrop:GetCenterColor()}
-        chat.editEdge = {editBackdrop:GetEdgeColor()}
-        -- The native edit box is a child of this backdrop. Keep the control visible and mute only its artwork.
-        editBackdrop:SetCenterColor(chat.editCenter[1], chat.editCenter[2], chat.editCenter[3], 0)
-        editBackdrop:SetEdgeColor(chat.editEdge[1], chat.editEdge[2], chat.editEdge[3], 0)
-        chat.body:SetHidden(false)
-        chat.input:SetHidden(false)
-        chat.active = true
-        matrix.KeepChatInputVisible(system.textEntry)
-        for _, key in ipairs({"friendsButton", "friendsLabel", "mailButton", "mailLabel",
-            "notificationsButton", "notificationsLabel", "mailGlow", "notificationsGlow"}) do
-            matrix.MakeChatPartInheritAlpha(system[key])
-        end
-    end
-    matrix.ApplyChatScale(chat.window)
-    matrix.UpdateChatPadding(container)
-    matrix.AnchorModeChat(system, container)
-    matrix.UpdateChatOpacity(container)
-    matrix.UpdateChatText(system, container)
-
-    matrix.MuteChatChrome(container.backdrop)
-    matrix.MuteChatChrome(chat.divider)
-    matrix.MuteChatChrome(BUI_Chat_Edge)
-    matrix.UpdateChatTabFaces(container)
+    GeurtsWoodlandChatBox:SetEnabled(not not visible, system, playerLayout:IsMode())
 end
 
 function playerLayout:AttributePadding()
@@ -1211,6 +757,7 @@ function cursorHotkey:Initialize(parent, anchor, onHide)
     local bind, bindLabel = CreateHudButton(panel, 54, 20, 0, 0, function()
         local layer, category, action = GetActionIndicesFromName(self.action)
         if not layer then return end
+        if GeurtsWoodlandChatBox:IsEditing() then GeurtsWoodlandChatBox:CloseInput(true) end
         if KEYBOARD_CHAT_SYSTEM and KEYBOARD_CHAT_SYSTEM:IsTextEntryOpen() then
             KEYBOARD_CHAT_SYSTEM:CloseTextEntry(true)
         end
@@ -5923,6 +5470,7 @@ end
 function playerLayout:UpdateFreeLookAlt()
     local held = self.freeLookBoundToAlt and ticking and self:IsMode() and DoesGameHaveFocus()
         and IsAltKeyDown() and IsGameCameraActive() and not IsGameCameraUIModeActive()
+        and not GeurtsWoodlandChatBox:IsEditing()
         and not (KEYBOARD_CHAT_SYSTEM and KEYBOARD_CHAT_SYSTEM:IsTextEntryOpen())
     held = not not held
     if held == self.freeLookAltHeld then return end
@@ -5964,6 +5512,7 @@ local function UpdateRunning()
     questTracker:SetHUDState(activeCharacter, shouldTick and (playerLayout:IsMode() or playerLayout:ShowsForCombat(settings.questCombatVisibility)))
     local changed = shouldTick ~= ticking
     ticking = shouldTick
+    matrix.UpdateChatFrame()
     playerLayout:SyncMode(false)
     if not changed then return end
     playerLayout.trace.Event("renderer", ticking == true)
@@ -6241,6 +5790,12 @@ local function CreateUI()
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     }, function() playerLayout:ExpandRightPanel("loot") end)
+    GeurtsWoodlandChatBox:Initialize(root, settings, {
+        Control = Control, Backdrop = Backdrop, Button = CreateHudButton, Color = SetThemedColor,
+        Anchor = AnchorControl, RoundPanel = matrix.RoundPanel, colors = COLORS, font = matrix.font,
+        panels = playerLayout.panels, Inset = playerLayout.HudEdgeInset,
+        DockWidth = function() return playerLayout:SideColumnWidth() end,
+    })
     GeurtsWoodlandCombatChat:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Anchor = AnchorControl,
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, Ease = alertResize.Ease, colors = COLORS,
@@ -7091,9 +6646,9 @@ local function RegisterSettings()
             Slider("Message text size", "combatChatFontSize", 10, 24, nil, nil, nil, CombatCardsDisabled),
             Slider("Combat card opacity (%)", "combatChatOpacity", 20, 100, nil, nil, nil, CombatCardsDisabled),
             { type = "header", name = "Chat window appearance" },
-            Checkbox("Matrix chat frame", "showMatrixChat", "Restyles the keyboard chat frame, input box, and active tab when Matrix is selected."),
+            Checkbox("Beast ChatBox", "showMatrixChat", "Uses the standalone Beast ChatBox in the Matrix HUD. Turn it off to use ESO chat."),
             Checkbox("Matrix chat font", "showMatrixChatFont", "Uses the resource panel's monospace typeface at your chosen chat text size."),
-            Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the active Matrix frame and input border."),
+            Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the Beast ChatBox frame."),
             Slider("Idle fade amount (%)", "chatFadeAmount", 0, 100,
                 "Dims the Matrix frame, messages, and buttons together when idle. A minimum brightness keeps them visible."),
         } },
