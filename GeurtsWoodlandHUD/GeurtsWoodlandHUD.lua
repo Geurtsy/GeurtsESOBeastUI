@@ -697,8 +697,22 @@ function matrix.UpdateChatFrame()
     local system = KEYBOARD_CHAT_SYSTEM
     local visible = ticking and settings.showMatrixChat and activePalette == THEMES.matrix
         and ZO_ChatSystem_ShouldUseKeyboardChatSystem() and system and system.primaryContainer ~= nil
+    local mode = playerLayout:IsMode()
     playerLayout.trace.Sample("matrix-chat", "visible", not not visible)
-    GeurtsWoodlandChatBox:SetEnabled(not not visible, system, playerLayout:IsMode())
+    GeurtsWoodlandChatBox:SetEnabled(not not visible, system, mode)
+
+    local native = ticking and mode and not visible and matrix.VisibleChatFrame() or nil
+    local dock = matrix.nativeChatDock
+    if dock and dock.control ~= native then
+        playerLayout:AnchorPanelAt(dock.control, root, nil, dock)
+        matrix.nativeChatDock, dock = nil, nil
+    end
+    if native then
+        dock = dock or {control = native}
+        matrix.nativeChatDock = dock
+        local x, y = playerLayout.HudEdgeInset()
+        playerLayout:AnchorPanelAt(native, root, {point = BOTTOMLEFT, x = x, y = -y}, dock)
+    end
 end
 
 function playerLayout:AttributePadding()
@@ -1756,12 +1770,18 @@ function playerLayout:SideColumnWidth()
     return (GROUP_CARD_WIDTH + 2 * paddingX) * (settings.groupWidth / settings.groupHeight) * groupLayout:ConfiguredScale()
 end
 
+function playerLayout:LeftColumnWidth()
+    local chat = matrix.VisibleChatFrame()
+    local width = chat and (chat:GetRight() - chat:GetLeft())
+    return width and width > 0 and width or self:SideColumnWidth()
+end
+
 function playerLayout:SizePerformanceMonitor()
     local monitor = self.performanceMonitor
     local scale = self.panels:Scale("performanceMonitor") * self.panels:ModeScale()
     local width = monitor.baseWidth
     if self:IsMode() then
-        local cardWidth = self:SideColumnWidth()
+        local cardWidth = self:LeftColumnWidth()
         -- Fit the counters and the full graph even when the group shrinks above chat.
         scale = math.min(scale, cardWidth / width)
         width = cardWidth / scale
@@ -1785,7 +1805,7 @@ function playerLayout:PositionPerformanceMonitor()
     self:SizePerformanceMonitor()
     if self:IsMode() then
         local x, y = self.HudEdgeInset()
-        AnchorControl(panel, TOPLEFT, root, x, y)
+        self:AnchorPanelAt(panel, root, {point = TOPLEFT, x = x, y = y})
     else
         AnchorControl(panel, TOPLEFT, root, position and position.x or 16, position and position.y or 24)
     end
@@ -4597,16 +4617,15 @@ function groupLayout:CreateCommands()
     self.commands, self.commandTitle, self.commandButton, self.commandLabel = panel, title, button, label
 end
 
-function groupLayout:DockedPerformance()
-    local monitor = playerLayout.performanceMonitor
-    if monitor and not monitor.control:IsHidden() then return monitor.control end
-end
-
 function groupLayout:TopOffset()
     if not playerLayout:IsMode() then return settings.groupTop end
-    local monitor = self:DockedPerformance()
-    if monitor then return monitor:GetBottom() - root:GetTop() + playerLayout.panels:PanelGap() end
     local _, insetY = playerLayout.HudEdgeInset()
+    local monitor = playerLayout.performanceMonitor.control
+    if not monitor:IsHidden() then
+        local height = monitor:GetBottom() - monitor:GetTop()
+        if height <= 0 then height = monitor:GetHeight() * monitor:GetScale() end
+        return insetY + height + playerLayout.panels:PanelGap()
+    end
     return insetY
 end
 
@@ -4620,17 +4639,14 @@ function groupLayout:ChatHeightLimit()
 end
 
 function groupLayout:AnchorWindow()
-    groupWindow:ClearAnchors()
     if playerLayout:IsMode() then
-        local monitor = self:DockedPerformance()
-        if monitor then
-            groupWindow:SetAnchor(TOPLEFT, monitor, BOTTOMLEFT, 0, playerLayout.panels:PanelGap())
-        else
-            local x, y = playerLayout.HudEdgeInset()
-            groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, x, y)
-        end
+        -- Both panels use viewport coordinates so hiding or resizing Performance cannot invalidate the Group anchor.
+        playerLayout:PositionPerformanceMonitor()
+        local x, top = playerLayout.HudEdgeInset(), self:TopOffset()
+        playerLayout:AnchorPanelAt(groupWindow, root, {point = TOPLEFT, x = x, y = top})
+        return top
     else
-        groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, settings.groupLeft, settings.groupTop)
+        playerLayout:AnchorPanelAt(groupWindow, root, {point = TOPLEFT, x = settings.groupLeft, y = settings.groupTop})
     end
 end
 
@@ -4656,25 +4672,27 @@ function groupLayout:PositionFrames()
         groupWindow:SetHidden(true)
         return
     end
-    local companionFirst = self.companionVisible and settings.companionPlacement ~= "last"
+    local companionFirst = self.companionVisible and (mode or settings.companionPlacement ~= "last")
     local companionIndex = self.companionVisible and (companionFirst and 1 or rowCount)
-    local rowsPerColumn = settings.groupRowsPerColumn
+    local rowsPerColumn = mode and rowCount or settings.groupRowsPerColumn
     local paddingX, paddingY = self.FramePadding()
     local baseWidth = GROUP_CARD_WIDTH + 2 * paddingX
     local scale = self:ConfiguredScale()
     local gap = playerLayout.panels:PanelGap()
-    local soloScale = self.size == 0 and self.companionVisible and playerLayout.panels:Scale("companion") or 1
-    local soloOffsetY = self.size == 0 and math.max(0, settings.companionOffsetY) or 0
-    local columns = math.max(1, math.ceil(rowCount / rowsPerColumn))
-    local contentTop = self.commandsHeight + headingHeight
+    local freeCompanion = not mode and self.size == 0 and self.companionVisible
+    local soloScale = freeCompanion and playerLayout.panels:Scale("companion") or 1
+    local soloOffsetY = freeCompanion and math.max(0, settings.companionOffsetY) or 0
+    local headingAfterCompanion = mode and companionFirst and self.size > 0
+    local contentTop = self.commandsHeight + (headingAfterCompanion and 0 or headingHeight)
 
     local function RowAt(index)
         if index == companionIndex then return self.companion, soloScale end
         return groupRows[index - (companionFirst and 1 or 0)], 1
     end
 
+    local top = mode and self:AnchorWindow()
     local chat = mode and matrix.VisibleChatFrame()
-    local available = chat and (chat:GetTop() - groupWindow:GetTop() - gap)
+    local available = chat and (chat:GetTop() - root:GetTop() - top - gap)
     self.noDockRoom = available and available <= math.min(rowCount, rowsPerColumn) * gap
     groupWindow:SetHidden(self.noDockRoom == true)
     if self.noDockRoom then return end
@@ -4683,6 +4701,7 @@ function groupLayout:PositionFrames()
         for index = 1, rowCount do
             local columnRow = (index - 1) % rowsPerColumn
             if columnRow == 0 then columnHeight = contentTop end
+            if headingAfterCompanion and index == 2 then columnHeight = columnHeight + headingHeight end
             local row, rowScale = RowAt(index)
             columnHeight = columnHeight + (row.cardHeight + 2 * paddingY) * rowScale
             scale = math.min(scale, (available - (columnRow + 1) * gap) / (columnHeight + soloOffsetY))
@@ -4691,8 +4710,7 @@ function groupLayout:PositionFrames()
 
     local widthRatio = settings.groupWidth / settings.groupHeight
     if mode then
-        local cardsWidth = math.max(1, playerLayout:SideColumnWidth() - (columns - 1) * gap)
-        widthRatio = cardsWidth / (columns * baseWidth * soloScale * scale)
+        widthRatio = playerLayout:LeftColumnWidth() / (baseWidth * scale)
     end
     self:SetWidthRatio(widthRatio)
     if groupWindow:GetScale() ~= scale then groupWindow:SetScale(scale) end
@@ -4701,7 +4719,6 @@ function groupLayout:PositionFrames()
     local firstY = contentTop + rowGap
     local columnGap = rowGap / widthRatio
     local headingY = self.commandsHeight + rowGap
-    if controlLayout[groupHeading].y ~= headingY then AnchorControl(groupHeading, TOPLEFT, groupWindow, 0, headingY) end
     local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, contentTop
     for index = 1, rowCount do
         if (index - 1) % rowsPerColumn == 0 then
@@ -4710,9 +4727,13 @@ function groupLayout:PositionFrames()
         end
         local row, rowScale = RowAt(index)
         if row == self.companion and row.control:GetScale() ~= rowScale then row.control:SetScale(rowScale) end
+        if headingAfterCompanion and index == 2 then
+            headingY = rowY
+            rowY = rowY + headingHeight
+        end
         local rowX, cardY = columnX + paddingX * rowScale, rowY + paddingY * rowScale
-        if row == self.companion and self.size == 0 then
-            if not mode then rowX = rowX + settings.companionOffsetX end
+        if freeCompanion then
+            rowX = rowX + settings.companionOffsetX
             cardY = cardY + soloOffsetY
         end
         if row.x ~= rowX or row.y ~= cardY then
@@ -4723,6 +4744,7 @@ function groupLayout:PositionFrames()
         columnWidth = math.max(columnWidth, baseWidth * rowScale + columnGap)
         totalHeight = math.max(totalHeight, rowY + soloOffsetY - rowGap)
     end
+    if controlLayout[groupHeading].y ~= headingY then AnchorControl(groupHeading, TOPLEFT, groupWindow, 0, headingY) end
     local width = math.max(1, columnX + columnWidth - columnGap)
     if controlLayout[self.commands].width ~= width then SetLayoutWidth(self.commands, width) end
     local contentWidth = math.max(1, width * widthRatio - self.commandInset * 2)
@@ -5584,14 +5606,14 @@ local function ApplySettings()
     if not playerLayout:IsMode() then playerLayout:AnchorPlayerWindow(-settings.playerBottom) end
     ResizeWindow(groupWindow, groupLayout, GROUP_WIDTH, scale * playerLayout.panels:Scale("group"), settings.groupWidth, settings.groupHeight)
     groupWindow:SetAlpha(opacity)
-    groupLayout:AnchorWindow()
     cursorHotkey.control:SetAlpha(opacity)
     cursorHotkey.RefreshBinding()
     indicatorLayout.target.control:SetAlpha(opacity)
     matrix.PositionIndicators()
     AnchorIndicators()
     playerLayout:ApplyPerformanceMonitorExpansion()
-    playerLayout:PositionPerformanceMonitor()
+    if not playerLayout:IsMode() then playerLayout:PositionPerformanceMonitor() end
+    groupLayout:AnchorWindow()
     matrix.UpdateCompass(true)
     matrix.UpdateChatFrame()
     playerLayout:LayoutMinimapStack()
@@ -5637,10 +5659,7 @@ function playerLayout:ApplyModeVisibility()
     monitor.control:SetAlpha(opacity)
     monitor.control:SetHidden(hidden)
     if wasHidden and not hidden then self:UpdatePerformanceMonitor(GetFrameTimeSeconds(), true) end
-    if locked and wasHidden ~= hidden then
-        groupLayout:AnchorWindow()
-        if ticking then groupLayout:PositionFrames() end
-    end
+    if locked and ticking and wasHidden ~= hidden then groupLayout:PositionFrames() end
     cursorHotkey.control:SetHidden(not ticking or not settings.showCursorHotkey or IsInGamepadPreferredMode()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
     questTracker:SetModeFade(exploration)
@@ -7161,12 +7180,13 @@ local function RegisterSettings()
         { name = "Party & Companion", controls = {
             { type = "header", name = "Party layout and labels" },
             Slider("Party cards per column", "groupRowsPerColumn", 3, 12,
-                "Choose how many cards stack before starting the next column. A companion in the stack uses one row."),
+                "Choose how many cards stack before starting the next column outside Geurtsy Mode.", nil, nil, ModeLocksLayout),
             Checkbox("Show the party count heading", "showGroupHeading"),
             Checkbox("Show player levels and Champion Points", "showGroupLevels"),
             Checkbox("Mark the party leader", "showGroupLeaderMark"),
             SettingsChoice("Companion position in the stack", "companionPlacement", {"Before party cards", "After party cards"},
-                {"first", "last"}, nil, function() return not settings.showCompanion end),
+                {"first", "last"}, "Choose the companion's position outside Geurtsy Mode.",
+                function() return ModeLocksLayout() or not settings.showCompanion end),
             { type = "header", name = "Alert details" },
             Checkbox("Alert for defeated party members", "alertDefeatedGroupMembers", nil, nil,
                 function() return not settings.groupHealthAlerts end),
@@ -7563,7 +7583,6 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_SCREEN_RESIZED, function()
         if not playerLayout:IsMode() then return end
         groupLayout:AnchorWindow()
-        playerLayout:PositionPerformanceMonitor()
         nextDetailRefresh = 0
         if ticking then Refresh() end
     end)
