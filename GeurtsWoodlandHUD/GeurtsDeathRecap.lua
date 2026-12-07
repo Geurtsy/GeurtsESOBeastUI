@@ -6,11 +6,8 @@ local LOOKBACK_MS = 10000
 local BUCKET_MS = 100
 local BUCKET_COUNT = LOOKBACK_MS / BUCKET_MS + 1
 local ATTACK_ROWS = 6
-local NATIVE_DATA_WAIT_MS = 2500
-local PANEL_WIDTH, PANEL_HEIGHT, COMPACT_HEIGHT = 912, 656, 220
+local PANEL_WIDTH, PANEL_HEIGHT = 912, 656
 local PLAYER = "player"
-
-recap.defaultSeconds, recap.minSeconds, recap.maxSeconds = 10, 1, 60
 
 local resultKinds = {
     [ACTION_RESULT_DAMAGE] = "damage",
@@ -127,15 +124,13 @@ function recap:CreateView()
 
     local title = Label(panel, "You died", 28, 18, 410, 50, 34, colors.gold, nil, true)
     style.Caption(title, "You died")
-    self.timer = Label(panel, "", 454, 23, 180, 42, 16, colors.muted, TEXT_ALIGN_RIGHT)
-    local _, toggleLabel = style.Button(panel, 224, 35, 660, 28, function() self:ToggleStats() end,
+    local _, toggleLabel = style.Button(panel, 270, 35, 614, 28, function() self:SetOpen(false) end,
         {rounded = true, text = colors.gold})
     style.SetLabelSize(toggleLabel, 16)
     self.toggleLabel = toggleLabel
     self.shade:SetMouseEnabled(true)
 
     local stats = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 442, 0, 70)
-    self.stats = stats
     style.Backdrop(stats, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
     self.statHeading = Label(stats, "", 28, 5, 856, 23, 16, colors.muted)
     self.statLabels = {}
@@ -150,7 +145,7 @@ function recap:CreateView()
     self.attackHeading = Label(stats, "Attacks leading to death", 28, 119, 535, 29, 18, colors.gold, nil, true)
     Label(stats, "Before death", 600, 119, 136, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
     Label(stats, "Damage", 756, 119, 116, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
-    self.emptyMessage = Label(stats, "", 40, 165, 820, 29, 16, colors.muted)
+    self.emptyMessage = Label(stats, "No killing attacks recorded.", 40, 165, 820, 29, 16, colors.muted)
     self.rows = {}
     for index = 1, ATTACK_ROWS do
         local fill = index % 2 == 0 and colors.panel or colors.counterBackground
@@ -188,7 +183,7 @@ function recap:CreateView()
     self.control, self.panel = root, panel
 end
 
-function recap:Render(now)
+function recap:Render()
     local style = self.style
     local totals, recorded = self:Summarize()
     self.statHeading:SetText(recorded and "Combat in the last 10 seconds" or "No recent combat events recorded")
@@ -201,10 +196,6 @@ function recap:Render(now)
     self.attackHeading:SetText(count > ATTACK_ROWS and ("Attacks leading to death  ·  %d of %d"):format(ATTACK_ROWS, count)
         or "Attacks leading to death")
     self.emptyMessage:SetHidden(count > 0)
-    if count == 0 then
-        self.emptyMessage:SetText(now < self.deathTime + NATIVE_DATA_WAIT_MS
-            and "Waiting for attack details…" or "ESO recorded no killing attacks.")
-    end
     for index, row in ipairs(self.rows) do
         local attack = attacks[index]
         row.control:SetHidden(not attack)
@@ -316,91 +307,66 @@ function recap:ActivateRespawn(index)
     end
 end
 
-function recap:SetStatsVisible(visible)
-    if visible == self.statsVisible then return end
-    self.statsVisible = visible
-    self.stats:SetHidden(not visible)
-    self.panel:SetHeight(visible and PANEL_HEIGHT or COMPACT_HEIGHT)
-end
-
 function recap:Update()
     if not IsUnitDead(PLAYER) then
         self:Reset()
         return
     end
-    local now = GetFrameTimeMilliseconds()
-    if self.remaining and not self.attacks then
-        local attacks = ReadAttacks()
-        if #attacks > 0 or now >= self.deathTime + NATIVE_DATA_WAIT_MS then self.attacks = attacks end
-    end
     local visible = (HUD_SCENE:IsShowing() or HUD_UI_SCENE:IsShowing()) and not ZO_Dialogs_IsShowingDialog()
         and (not IsSpectatorCameraActive() or IsResurrectPending())
-    if self.lastVisibleAt then self.remaining = self.remaining - (now - self.lastVisibleAt) end
-    if self.remaining and self.remaining <= 0 then self.remaining = nil end
-    self.lastVisibleAt = visible and self.remaining and self.attacks and now or nil
     self.control:SetHidden(not visible)
     if not visible then
         self:SuppressNativePrompt(nil)
         return
     end
 
-    local showStats = self.remaining ~= nil
-    self:SetStatsVisible(showStats)
-    local scale = math.min(1, (GuiRoot:GetWidth() - 32) / PANEL_WIDTH, (GuiRoot:GetHeight() - 32) / self.panel:GetHeight())
+    local scale = math.min(1, (GuiRoot:GetWidth() - 32) / PANEL_WIDTH, (GuiRoot:GetHeight() - 32) / PANEL_HEIGHT)
     if self.scale ~= scale then
         self.scale = scale
         self.panel:SetScale(scale)
     end
-    local time = showStats and self.attacks and ("Combat stats  %ds"):format(math.ceil(self.remaining / 1000)) or ""
-    if time ~= self.timer:GetText() then self.timer:SetText(time) end
     local key = ZO_Keybindings_GetHighestPriorityBindingStringFromAction("DEATH_RECAP_TOGGLE")
-    local toggleText = showStats and "Hide stats" or "Show stats"
-    if key and key ~= "" then toggleText = key .. "   " .. toggleText end
+    local toggleText = key and key ~= "" and (key .. "   Hide death screen") or "Hide death screen"
     if self.toggleLabel:GetText() ~= toggleText then self.toggleLabel:SetText(toggleText) end
     self:UpdateRespawn()
-    if showStats and (self.needsRender or self.attacks ~= self.renderedAttacks) then
-        self:Render(now)
+    if self.needsRender or self.attacks ~= self.renderedAttacks then
+        self:Render()
         self.renderedAttacks, self.needsRender = self.attacks, false
     end
 end
 
-function recap:ShowStats()
-    local seconds = tonumber(self.settings.deathRecapSeconds) or self.defaultSeconds
-    self.remaining = 1000 * math.max(self.minSeconds, math.min(self.maxSeconds, seconds))
-    self.lastVisibleAt = nil
-    self.needsRender = true
-end
-
-function recap:ToggleStats()
-    if not self.deathTime then return end
-    if self.remaining then
-        self.remaining, self.lastVisibleAt = nil, nil
+function recap:SetOpen(open)
+    if open == self.open then return end
+    self.open = open
+    if open then
+        if not self.control then self:CreateView() end
+        self.needsRender = true
+        EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end)
+        self:Update()
     else
-        self:ShowStats()
+        EVENT_MANAGER:UnregisterForUpdate(NAME)
+        if self.control then self.control:SetHidden(true) end
+        self:SuppressNativePrompt(nil)
     end
-    self:Update()
 end
 
 function recap:OnDeath()
     if self.deathTime or not IsUnitDead(PLAYER) then return end
-    if not self.control then self:CreateView() end
     self.deathTime = GetFrameTimeMilliseconds()
-    self.attacks = nil
-    self:ShowStats()
-    EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end)
-    self:Update()
+    self.attacks = ReadAttacks()
+    -- Keep the native recap button available to reopen our screen, including on deaths without attack data.
+    DEATH:SetDeathRecapToggleButtonsEnabled(true)
+    self:SetOpen(true)
 end
 
 function recap:Reset()
+    local wasDead = self.deathTime ~= nil
     self.buckets, self.deathTime, self.attacks, self.renderedAttacks = {}, nil, nil, nil
-    self.remaining, self.lastVisibleAt = nil, nil
-    EVENT_MANAGER:UnregisterForUpdate(NAME)
-    if self.control then self.control:SetHidden(true) end
-    self:SuppressNativePrompt(nil)
+    self:SetOpen(false)
+    if wasDead then DEATH:SetDeathRecapToggleButtonsEnabled(DEATH_RECAP:IsDeathRecapAvailable()) end
 end
 
 function recap:Configure(settings)
-    self.settings = settings
     local enabled = settings.enabled and settings.showDeathRecap
     if enabled == self.enabled then return end
     self.enabled = enabled
@@ -423,20 +389,21 @@ end
 function recap:Initialize(style)
     self.style = style
     self.buckets = {}
+    self.open = false
     local nativeIsOpen = DEATH_RECAP.IsWindowOpen
     DEATH_RECAP.IsWindowOpen = function(manager)
-        if self.enabled and self.deathTime then return self.remaining ~= nil end
+        if self.enabled and self.deathTime then return self.open end
         return nativeIsOpen(manager)
     end
     -- Route the existing recap button and keybind without changing ESO's saved preference.
     ZO_PreHook(DEATH_RECAP, "SetWindowOpen", function(_, open)
         if not self.enabled or not self.deathTime then return false end
-        if open ~= (self.remaining ~= nil) then self:ToggleStats() end
+        self:SetOpen(open)
         return true
     end)
     ZO_PreHook(DEATH_RECAP_TOGGLE, "Toggle", function()
-        if not self:OwnsRespawnPrompt() then return false end
-        self:ToggleStats()
+        if not self.enabled or not self.deathTime then return false end
+        self:SetOpen(not self.open)
         return true
     end)
     local nativeHide = DEATH_RECAP_TOGGLE.Hide
@@ -451,7 +418,9 @@ function recap:Initialize(style)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ALIVE, function() self:Reset() end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_DEACTIVATED, function() self:Reset() end)
     DEATH_RECAP:RegisterCallback("OnDeathRecapAvailableChanged", function(available)
-        if available and self.deathTime then self.attacks = ReadAttacks() end
+        if not self.enabled or not self.deathTime or not IsUnitDead(PLAYER) then return end
+        self.attacks = ReadAttacks()
+        if not available then DEATH:SetDeathRecapToggleButtonsEnabled(true) end
     end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ACTIVATED, function()
         if self.enabled and IsUnitDead(PLAYER) then self:OnDeath() end
