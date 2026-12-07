@@ -7,6 +7,7 @@ local WIDTH, HEIGHT = 402, 232
 local MESSAGE_LIMIT, TAB_LIMIT = 300, 16
 local TAB_HEIGHT, GAP, SMALL_BUTTON = 21, 4, 26
 local COMPOSER_INSET = 2
+local TIMESTAMP_COLOR = "|c91B6A3"
 
 local function Trim(text)
     return text:match("^%s*(.-)%s*$")
@@ -18,6 +19,18 @@ end
 
 local function IsGuildCategory(category)
     return category >= CHAT_CATEGORY_GUILD_1 and category <= CHAT_CATEGORY_OFFICER_5
+end
+
+local function IsClockText(text)
+    local clock = text:upper():gsub("%s*[AP]M$", "")
+    return clock:match("^%d%d?:%d%d$") or clock:match("^%d%d?:%d%d:%d%d%.?%d*$")
+end
+
+local function HasTimestamp(message)
+    -- pChat wraps player timestamps in a link. System timestamps can be plain or colored.
+    local prefix = message:gsub("|[cC]%x%x%x%x%x%x", ""):gsub("^%s*|[tT][^|]+|[tT]", "")
+    local label = prefix:match("^%s*%[([^%]]+)%]") or prefix:match("^%s*|H%d+:p:[^|]+|h([^|]+)|h")
+    return label and IsClockText(label:match("^%[(.+)%]$") or label)
 end
 
 local function LoadHistory()
@@ -35,7 +48,13 @@ local function LoadHistory()
                 if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
                     r, g, b = GetChatCategoryColor(entry.category)
                 end
-                messages[#messages + 1] = {text = entry.text, category = entry.category, r = r, g = g, b = b}
+                local timestamp = entry.timestamp
+                if type(timestamp) ~= "number" or not (timestamp > 0 and timestamp < 4294967296) then
+                    timestamp = nil
+                end
+                messages[#messages + 1] = {
+                    text = entry.text, timestamp = timestamp, category = entry.category, r = r, g = g, b = b,
+                }
             end
         end
     end
@@ -434,7 +453,7 @@ function chat:AddMessage(message, category, color)
     category = category or CHAT_CATEGORY_SYSTEM
     local r, g, b
     if color then r, g, b = color:UnpackRGB() else r, g, b = GetChatCategoryColor(category) end
-    local record = {text = message, category = category, r = r, g = g, b = b}
+    local record = {text = message, timestamp = GetTimeStamp(), category = category, r = r, g = g, b = b}
     local messages = self.messages
     if #messages >= MESSAGE_LIMIT then table.remove(messages, 1) end
     messages[#messages + 1] = record
@@ -445,7 +464,11 @@ function chat:AddMessage(message, category, color)
 end
 
 function chat:Append(record)
-    self.buffer:AddMessage(record.text, record.r, record.g, record.b, record.category)
+    local message = record.text
+    if record.timestamp and not HasTimestamp(message) then
+        message = TIMESTAMP_COLOR .. os.date("[%H:%M:%S]", record.timestamp) .. "|r " .. message
+    end
+    self.buffer:AddMessage(message, record.r, record.g, record.b, record.category)
 end
 
 function chat:RenderMessages()
