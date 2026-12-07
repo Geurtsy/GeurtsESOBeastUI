@@ -42,7 +42,7 @@ local RESOURCE_GAP = 8
 local PLAYER_INSET = 9
 local PLAYER_NAME_HEIGHT = 22
 local RESOURCE_PANEL_HEIGHT = 82
-local GROUP_CARD_WIDTH, GROUP_CARD_HEIGHT = 216, 75
+local GROUP_CARD_WIDTH, GROUP_CARD_HEIGHT = 216, 48
 local GROUP_COLUMN_GAP, GROUP_ROW_GAP = 6, 5
 local GROUP_HEADING_HEIGHT, GROUP_ROWS_PER_COLUMN = 24, 4
 local GROUP_WIDTH = 3 * GROUP_CARD_WIDTH + 2 * GROUP_COLUMN_GAP
@@ -163,7 +163,7 @@ local DEFAULTS = {
     hideDefaultCompanion = true, hideDefaultAttributes = true, hideDefaultBuffs = true,
     hideDefaultSkills = true, hideDefaultQuickslot = true, replaceDefaultCompass = true,
     groupHealthAlerts = true, groupHealthAlertThreshold = 40, alertDefeatedGroupMembers = true,
-    groupHealthAlertGrowth = 15, groupHealthAlertFlashSpeed = 100,
+    groupHealthAlertFlashSpeed = 100,
     groupHealthAlertColor = {r = 1, g = 0.31, b = 0.23},
     playerHealthAlerts = true, playerHealthAlertThreshold = 40,
     playerHealthAlertGrowth = 15, playerHealthAlertFlashSpeed = 100,
@@ -294,7 +294,7 @@ local playerLayout = {
 }
 local groupLayout = {
     widthRatio = 1, controls = {}, size = 0, members = {},
-    explorationHeight = 178, combatHeight = 110,
+    explorationHeight = 178, combatHeight = 110, buffSize = 23,
     roleOrder = { [LFG_ROLE_TANK] = 1, [LFG_ROLE_HEAL] = 2, [LFG_ROLE_DPS] = 3 },
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
 }
@@ -3567,19 +3567,24 @@ function groupLayout.ShieldSpace()
     return settings.showGroupShield and 22 or 0
 end
 
-function groupLayout.CardHeight(action)
-    if action and playerLayout:IsMode() then
+function groupLayout.CardHeight(mode)
+    if mode then
         return playerLayout.mode.Mix(groupLayout.explorationHeight, groupLayout.combatHeight, playerLayout.mode.progress)
     end
-    local showRoleRow = settings.showGroupRoles or action and (action.mode or action.travelTarget)
-    return GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + (showRoleRow and 16 or 0)
+    local showRoleRow = settings.showGroupRoles or settings.showGroupTravel or settings.showGroupManagement
+    local partyHeight = GROUP_CARD_HEIGHT + groupLayout.ShieldSpace() + (showRoleRow and 16 or 0)
+    return math.max(partyHeight, settings.showCompanion and settings.showCompanionShield and 74 or 52)
 end
 
-function groupLayout.PositionBuffStrip(strip, card, below)
-    if strip.height == 0 then return 0 end
-    local y = below or 22
-    if controlLayout[strip.control].y ~= y then AnchorControl(strip.control, TOPLEFT, card, 8, y) end
-    return below and strip.height + 6 or 0
+function groupLayout.PositionBuffStrip(strip, card, contentHeight, showBuffs)
+    if controlLayout[strip.control].y ~= contentHeight then
+        AnchorControl(strip.control, TOPLEFT, card, 8, contentHeight)
+    end
+    return showBuffs and groupLayout.buffSize + 6 or 0
+end
+
+function groupLayout.ShowPartyBuffRow()
+    return settings.showGroupBuffs or settings.showCompanion and settings.showCompanionBuffs
 end
 
 function groupLayout.FramePadding()
@@ -3645,7 +3650,7 @@ function groupLayout.FadeModeContent(row)
     meters:SetHidden(combatAlpha == 0)
     meters:SetAlpha(combatAlpha)
     if not row.playerDetails and combatAlpha > 0 then
-        local metersY = row.contentHeight - 52
+        local metersY = math.min(58, row.contentHeight - 52)
         if controlLayout[meters].y ~= metersY then AnchorControl(meters, TOPLEFT, row.control, 8, metersY) end
     end
     if row.playerDetails then
@@ -3733,9 +3738,9 @@ local function CreateGroupRow(parent)
     local name = Label(card, 147, 17, 8, 4, 13, COLORS.text, nil, true)
     AttachHudTooltip({ frame = name, tooltipSetting = "showGroupRoles", showInGeurtsyMode = true })
     local percent = Label(card, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT)
-    local buffs = CreateBuffs(card, 7, 23, 200, 8, 22)
-    local health = CreateMeter(card, 200, 7, 8, 49)
-    local shieldControl = Control(card, CT_CONTROL, 200, 21, 8, 58)
+    local buffs = CreateBuffs(card, 7, groupLayout.buffSize, 200, 8, height)
+    local health = CreateMeter(card, 200, 7, 8, 22)
+    local shieldControl = Control(card, CT_CONTROL, 200, 21, 8, 31)
     local shieldTitle = Label(shieldControl, 38, 14, 0, 6, 10, COLORS.muted)
     shieldTitle:SetText("Shield")
     local shield = {
@@ -3743,7 +3748,7 @@ local function CreateGroupRow(parent)
         value = Label(shieldControl, 54, 14, 146, 6, 11, COLORS.text, TEXT_ALIGN_RIGHT),
         meter = CreateMeter(shieldControl, 200, 5, 0, 0),
     }
-    local detailsY = 57 + groupLayout.ShieldSpace()
+    local detailsY = 30 + groupLayout.ShieldSpace()
     local details = Control(card, CT_CONTROL, 200, height - detailsY, 8, detailsY)
     local className = Label(details, 114, 14, 0, 0, 11, COLORS.gold, TEXT_ALIGN_LEFT, true)
     local maximum = Label(details, 82, 14, 118, 0, 11, COLORS.muted, TEXT_ALIGN_RIGHT)
@@ -4031,16 +4036,17 @@ function alertResize.UpdatePanel(view, active, now, growth, flashSpeed, color, i
     return scale
 end
 
-function groupLayout.SizePlayerCard(row, mode, scaleChanged)
-    local contentHeight = groupLayout.CardHeight(row.action)
-    local height = contentHeight + groupLayout.PositionBuffStrip(row.buffs, row.card, mode and contentHeight)
+function groupLayout.SizePlayerCard(row, mode)
+    local contentHeight = groupLayout.CardHeight(mode)
+    local height = contentHeight + groupLayout.PositionBuffStrip(row.buffs, row.card, contentHeight,
+        groupLayout.ShowPartyBuffRow())
     local contentChanged = contentHeight ~= row.contentHeight
     row.contentHeight = contentHeight
     local heightChanged = height ~= row.cardHeight
     local _, paddingY = groupLayout.FramePadding()
     groupLayout.PadFrame(row.background, row.card)
     row.background:SetHeight(height + 2 * paddingY)
-    local detailsY = mode and 25 or 57 + groupLayout.ShieldSpace()
+    local detailsY = mode and 25 or 30 + groupLayout.ShieldSpace()
     if heightChanged then
         row.cardHeight = height
         row.card:SetHeight(height)
@@ -4050,18 +4056,13 @@ function groupLayout.SizePlayerCard(row, mode, scaleChanged)
         row.details:SetHeight(contentHeight - detailsY)
         AnchorControl(row.details, TOPLEFT, row.card, 8, detailsY)
     end
-    if heightChanged or scaleChanged then row.control:SetHeight(height * row.alertScale) end
+    if heightChanged then row.control:SetHeight(height) end
 end
 
 local function UpdateGroupHealthAlert(row, lowHealth, now, instant)
-    local previousScale = row.alertScale
     local mode = row.action and playerLayout:IsMode()
-    local scale = alertResize.UpdatePanel(row, lowHealth, now,
-        mode and 0 or settings.groupHealthAlertGrowth, settings.groupHealthAlertFlashSpeed, settings.groupHealthAlertColor, instant)
-    local scaleChanged = scale ~= previousScale
-    groupLayout.SizePlayerCard(row, mode, scaleChanged)
-    if scaleChanged then SetLayoutWidth(row.control, GROUP_CARD_WIDTH * scale) end
-    return scale
+    alertResize.UpdatePanel(row, lowHealth, now, 0, settings.groupHealthAlertFlashSpeed, settings.groupHealthAlertColor, instant)
+    groupLayout.SizePlayerCard(row, mode)
 end
 
 local function UpdatePlayerAttributeAlert(view, power, now, height, instant)
@@ -4314,17 +4315,16 @@ local function UpdateGroupPreview()
     if settings.showGroupShield then SetShield(row.shield, 0, 30000) end
     SetMeter(row.health, ratio, HealthColor(ratio))
 
-    local alertScale = UpdateGroupHealthAlert(row, lowHealth, now)
+    UpdateGroupHealthAlert(row, lowHealth, now)
     local paddingX, paddingY = groupLayout.FramePadding()
     local cardWidth = (GROUP_CARD_WIDTH + 2 * paddingX) * groupLayout.widthRatio
-    local alertWidth = cardWidth * (1 + settings.groupHealthAlertGrowth / 100)
     local groupScale = settings.scale * settings.groupHeight / 10000
-    local previewScale = math.min(groupScale, math.max(1, preview.container:GetWidth() - 8) / alertWidth)
-    local height = (row.cardHeight + 2 * paddingY) * alertScale
-    AnchorControl(row.control, TOPLEFT, groupPreviewWindow, paddingX * alertScale, paddingY * alertScale)
+    local previewScale = math.min(groupScale, math.max(1, preview.container:GetWidth() - 8) / cardWidth)
+    local height = row.cardHeight + 2 * paddingY
+    AnchorControl(row.control, TOPLEFT, groupPreviewWindow, paddingX, paddingY)
     groupPreviewWindow:SetScale(previewScale)
     groupPreviewWindow:SetAlpha(settings.opacity / 100)
-    groupPreviewWindow:SetDimensions(cardWidth * alertScale, height)
+    groupPreviewWindow:SetDimensions(cardWidth, height)
     preview.container:SetHeight(height * previewScale + 8)
 end
 
@@ -4433,12 +4433,12 @@ function groupLayout.CreateCompanionRow()
         value = Label(shieldControl, 70, 14, 130, 5, 11, COLORS.text, TEXT_ALIGN_RIGHT),
     }
     local row = {
-        control = control, background = background, cardHeight = height, alertScale = 1, label = label, shield = shield,
+        control = control, background = background, cardHeight = height, label = label, shield = shield,
         name = Label(control, 147, 17, 8, 4, 13, COLORS.text, nil, true),
         percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
         health = CreateMeter(control, 200, 7, 8, 24, "flat"),
         maximum = Label(control, 82, 14, 126, 34, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true),
-        buffs = CreateBuffs(control, 7, 23, 200, 8, height),
+        buffs = CreateBuffs(control, 7, groupLayout.buffSize, 200, 8, height),
     }
     matrix.PositionCompanion(row)
     local panels = playerLayout.panels
@@ -4447,8 +4447,11 @@ function groupLayout.CreateCompanionRow()
         Redraw, groupWindow, groupLayout)
     panels:EnableResize(target, "companion", Redraw)
     target.related = groupLayout.dragTarget
-    panels:Bind(background, target)
-    panels:Bind(control, target)
+    local function MoveTarget()
+        return groupLayout.size > 0 and groupLayout.dragTarget or target
+    end
+    panels:Bind(background, MoveTarget)
+    panels:Bind(control, MoveTarget)
     panels:AddCorners(background)
     return row
 end
@@ -4457,8 +4460,11 @@ function groupLayout:SizeCompanion(row)
     local mode = playerLayout:IsMode()
     local progress = mode and playerLayout.mode.progress or 0
     local regularHeight = not mode and settings.showCompanionShield and 74 or 52
-    local contentHeight = playerLayout.mode.Mix(regularHeight, 110, progress)
-    local height = contentHeight + self.PositionBuffStrip(row.buffs, row.control, contentHeight)
+    local inParty = self.size > 0
+    local contentHeight = inParty and self.CardHeight(mode)
+        or playerLayout.mode.Mix(regularHeight, self.combatHeight, progress)
+    local showBuffs = inParty and self.ShowPartyBuffRow() or (not inParty and settings.showCompanionBuffs)
+    local height = contentHeight + self.PositionBuffStrip(row.buffs, row.control, contentHeight, showBuffs)
     row.contentHeight = contentHeight
     if height == row.cardHeight then return end
     row.cardHeight = height
@@ -4569,14 +4575,13 @@ function groupLayout:PositionFrames()
         end
         local partyIndex = index - (companionFirst and 1 or 0)
         local row = index == companionIndex and self.companion or groupRows[partyIndex]
-        local rowScale = row.alertScale
+        local rowScale = 1
         if row == self.companion then
-            local companionScale = playerLayout.panels:Scale("companion")
-            row.control:SetScale(companionScale)
-            rowScale = rowScale * companionScale
+            if self.size == 0 then rowScale = playerLayout.panels:Scale("companion") end
+            if row.control:GetScale() ~= rowScale then row.control:SetScale(rowScale) end
         end
         local rowX, cardY = columnX + paddingX * rowScale, rowY + paddingY * rowScale
-        if row == self.companion then
+        if row == self.companion and self.size == 0 then
             if not mode then rowX = rowX + settings.companionOffsetX end
             cardY = cardY + settings.companionOffsetY
         end
@@ -5155,9 +5160,6 @@ function alertResize.HasPending()
     for _, resource in ipairs(resources.primary) do
         if resource.tweenStarted or resource.damageFlashStarted then return true end
     end
-    for index = 1, groupLayout.size do
-        if groupRows[index].alertScaleStarted then return true end
-    end
     return false
 end
 
@@ -5177,17 +5179,8 @@ function alertResize.Advance()
     end
     if skillBars.active.animating and skillMotion.AdvanceRow(skillBars.active, now) then playerResized = true end
     if skillBars.back.animating and skillMotion.AdvanceRow(skillBars.back, now) then playerResized = true end
-    if playerResized then playerLayout:PositionPanels() end
-    local groupResized = false
-    for index = 1, groupLayout.size do
-        local row = groupRows[index]
-        if row.alertScaleStarted then
-            UpdateGroupHealthAlert(row, row.alertStarted ~= nil, now)
-            groupResized = true
-        end
-    end
-    if groupResized then groupLayout:PositionFrames() end
-    if playerResized or groupResized then
+    if playerResized then
+        playerLayout:PositionPanels()
         local panels = playerLayout.panels
         panels:Arrange(panels.drag and panels.drag.target)
     end
@@ -5703,6 +5696,9 @@ function playerLayout:BindPanelPositions()
     group.measure = function()
         local rows = {}
         for index = 1, groupLayout.size do rows[#rows + 1] = groupRows[index].background end
+        if groupLayout.size > 0 and groupLayout.companionVisible then
+            rows[#rows + 1] = groupLayout.companion.background
+        end
         return panels.MeasureControls(rows)
     end
     groupLayout.dragTarget = group
@@ -6555,9 +6551,9 @@ local function RegisterSettings()
             Checkbox("Companion shield bar", "showCompanionShield",
                 "Show shields on the regular companion card. Geurtsy Mode keeps its combat shield meter."),
             { type = "header", name = "Party low health alerts" },
-            Checkbox("Low health alerts", "groupHealthAlerts", "Enlarge and pulse group frames below the health threshold."),
+            Checkbox("Low health alerts", "Pulse group frames below the health threshold."),
             Slider("Low health alert threshold (%)", "groupHealthAlertThreshold", 1, 100,
-                "Group frames grow and pulse when the member's health falls below this percentage."),
+                "Group frames pulse when the member's health falls below this percentage."),
             {
                 type = "button", name = "Preview alert", reference = GROUP_PREVIEW_BUTTON,
                 tooltip = "Watch a sample party member drop below the chosen health threshold.",
@@ -6681,7 +6677,7 @@ local function RegisterSettings()
     local panelScales = {}
     for _, panel in ipairs({
         {"Player attributes", "attributes"}, {"Player buffs", "buffs"}, {"Ability bars", "abilities"},
-        {"QuickSlots", "quickslots"}, {"Party frames", "group"}, {"Companion frame", "companion"},
+        {"QuickSlots", "quickslots"}, {"Party frames", "group"}, {"Solo companion frame", "companion"},
         {"Upkeep panel", "upkeep"}, {"Interaction panel", "interaction"}, {"Cursor Key", "cursor"},
         {"Loot Log", "loot"}, {"Chat frame", "chat"}, {"Compass", "compass"},
     }) do
@@ -6689,7 +6685,8 @@ local function RegisterSettings()
         panelScales[#panelScales + 1] = {
             type = "slider", name = label .. " scale (%)", min = 65, max = 175, step = 1,
             default = math.floor((DEFAULTS.panelScales[key] or 1) * 100 + 0.5),
-            tooltip = "Set this panel's size independently of its neighbours.",
+            tooltip = key == "companion" and "Sets the companion frame size when it appears by itself."
+                or "Set this panel's size independently of its neighbours.",
             disabled = ModeLocksLayout,
             getFunc = function() return math.floor(playerLayout.panels:Scale(key) * 100 + 0.5) end,
             setFunc = function(value)
@@ -6821,8 +6818,6 @@ local function RegisterSettings()
             { type = "header", name = "Alert details" },
             Checkbox("Alert for defeated party members", "alertDefeatedGroupMembers", nil, nil,
                 function() return not settings.groupHealthAlerts end),
-            Slider("Low health frame growth (%)", "groupHealthAlertGrowth", 0, 50,
-                "Increases the frame's width and height by this percentage during an alert."),
             Slider("Low health flash speed (%)", "groupHealthAlertFlashSpeed", 0, 200,
                 "Higher values pulse faster. Zero keeps the highlight steady."),
             ColorPicker("Low health flash colour", "groupHealthAlertColor", "Sets the border colour and background tint during a low health alert."),
