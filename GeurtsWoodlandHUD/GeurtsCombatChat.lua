@@ -165,7 +165,7 @@ function combatChat:HookChat(system, container)
     self.hooked[system] = true
 end
 
-function combatChat:SetState(system, frame, receiving, alpha, gap)
+function combatChat:SetState(system, frame, receiving, alpha, gap, insetX, insetY)
     if self.system ~= system then
         self:RestoreNativeChat()
         self:ClearCards()
@@ -183,7 +183,7 @@ function combatChat:SetState(system, frame, receiving, alpha, gap)
         width = width * settings.combatChatWidthPercent / 100
         height = height * settings.combatChatHeightPercent / 100
         gap = settings.combatChatUseHudGap and gap or settings.combatChatGap
-        local x, y = 0, 0
+        local x, y = insetX, -insetY
         if not system:IsMinimized() and not self.container:IsMinimizingOrMaximizing() then
             x, y = left - self.root:GetLeft(), bottom - self.root:GetBottom()
         end

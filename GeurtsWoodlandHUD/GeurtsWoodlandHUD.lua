@@ -938,10 +938,63 @@ function matrix.CreateChatFrame(system, container, editBackdrop)
     end
 end
 
+function matrix.ExpandChatConstraints(container)
+    local size = matrix.chat.modeSize
+    if not size or size.container ~= container or not size.width then return end
+    local window = container.control
+    local minWidth, minHeight, maxWidth, maxHeight = window:GetDimensionConstraints()
+    window:SetDimensionConstraints(math.min(minWidth, size.width), math.min(minHeight, size.height),
+        math.max(maxWidth, size.width), math.max(maxHeight, size.height))
+end
+
+function matrix.SizeModeChat(system, container, frame)
+    local chat, window = matrix.chat, container.control
+    local size = chat.modeSize
+    if not size then
+        size = {container = container, baseWidth = window:GetWidth(), baseHeight = window:GetHeight(),
+            baseAnchor = {window:GetAnchor(0)}}
+        chat.modeSize = size
+    end
+    if chat.sizeHookSystem ~= system then
+        SecurePostHook(system, "SaveLocalContainerSettings", function(source, savedContainer)
+            local dock = chat.modeSize
+            local saved = source.sv and source.sv.containers[savedContainer.id]
+            if not dock or dock.container ~= savedContainer or not saved then return end
+            saved.width, saved.height = dock.baseWidth, dock.baseHeight
+            local anchored, point, _, relativePoint, x, y = unpack(dock.baseAnchor)
+            if anchored then saved.point, saved.relPoint, saved.x, saved.y = point, relativePoint, x, y end
+        end)
+        chat.sizeHookSystem = system
+    end
+
+    local scale = window:GetScale()
+    local extraWidth = ((frame:GetRight() - frame:GetLeft()) - (window:GetRight() - window:GetLeft())) / scale
+    local extraHeight = ((frame:GetBottom() - frame:GetTop()) - (window:GetBottom() - window:GetTop())) / scale
+    local baseOuterHeight = size.baseHeight + extraHeight
+    local heightLimit = math.max(baseOuterHeight, GuiRoot:GetHeight() * 0.5 / scale)
+    local width = math.max(1, playerLayout:SideColumnWidth() / scale - extraWidth)
+    local height = math.min(baseOuterHeight * 1.25, heightLimit) - extraHeight
+    if size.width and math.abs(size.width - width) < 0.01 and math.abs(size.height - height) < 0.01 then return end
+
+    size.width, size.height = width, height
+    matrix.ExpandChatConstraints(container)
+    window:SetDimensions(width, height)
+    container:PerformLayout()
+    if container.currentBuffer then container:SyncScrollToBuffer() end
+end
+
 function matrix.LockChatLayout(container, locked)
     local chat = matrix.chat
     local previous = chat.lockedContainer
     if previous and (not locked or previous ~= container) then
+        local size = chat.modeSize
+        chat.modeSize = nil
+        if size then
+            previous:CalculateConstraints()
+            previous.control:SetDimensions(size.baseWidth, size.baseHeight)
+            previous:PerformLayout()
+            if previous.currentBuffer then previous:SyncScrollToBuffer() end
+        end
         previous.control:SetResizeHandleSize(chat.chatResizeHandle)
         playerLayout:AnchorPanelAt(previous.control, GuiRoot, nil, chat)
         chat.lockedContainer = nil
@@ -957,6 +1010,7 @@ function matrix.LockChatLayout(container, locked)
     if not chat.hookedContainers then chat.hookedContainers = {} end
     if not chat.hookedContainers[container] then
         ZO_PreHook(container, "StartDraggingTab", function() return playerLayout:IsMode() end)
+        SecurePostHook(container, "CalculateConstraints", matrix.ExpandChatConstraints)
         chat.hookedContainers[container] = true
     end
 end
@@ -968,9 +1022,11 @@ function matrix.AnchorModeChat(system, container)
     local frame = chat.active and chat.container == container and chat.body or window
     if not window or not frame or frame:GetWidth() <= 0 then return end
     if frame:IsControlHidden() and not GeurtsWoodlandCombatChat:IsHiding(system) then return end
+    matrix.SizeModeChat(system, container, frame)
+    local insetX, insetY = playerLayout.HudEdgeInset()
     -- Align the outside of the styled frame, including its bottom and side padding.
     playerLayout:AnchorPanelAt(window, GuiRoot, {
-        point = BOTTOMLEFT, x = window:GetLeft() - frame:GetLeft(), y = window:GetBottom() - frame:GetBottom(),
+        point = BOTTOMLEFT, x = insetX + window:GetLeft() - frame:GetLeft(), y = window:GetBottom() - frame:GetBottom() - insetY,
     }, chat)
 end
 
@@ -1004,7 +1060,8 @@ function matrix.UpdateCombatChat()
         local frame = chat.active and chat.container == container and chat.body or container.control
         local receiving = mode.target == 1
         local alpha = settings.opacity / 100 * (receiving and 1 or mode.progress)
-        combatChat:SetState(system, frame, receiving, alpha, playerLayout.panels:PanelGap())
+        local insetX, insetY = playerLayout.HudEdgeInset()
+        combatChat:SetState(system, frame, receiving, alpha, playerLayout.panels:PanelGap(), insetX, insetY)
     else
         combatChat:SetState(nil)
     end
@@ -1688,7 +1745,8 @@ local function AnchorIndicators()
         if reference then
             playerLayout:AnchorPanelAt(panel, reference, {point = TOP, relativePoint = BOTTOM, x = 0, y = playerLayout.panels:PanelGap()})
         else
-            playerLayout:AnchorPanelAt(panel, root, compass.modePosition)
+            local _, insetY = playerLayout.HudEdgeInset()
+            playerLayout:AnchorPanelAt(panel, root, {point = TOP, x = 0, y = insetY})
         end
         return
     end
@@ -1722,7 +1780,8 @@ function matrix.AnchorCompass()
         compass.defaultScale = nil
     end
     if pin then
-        position.y = compass.active and frame:GetTop() - compass.panel:GetTop() or 0
+        local _, insetY = playerLayout.HudEdgeInset()
+        position.y = insetY + (compass.active and frame:GetTop() - compass.panel:GetTop() or 0)
     end
     playerLayout:AnchorPanelAt(frame, GuiRoot, position, compass)
 end
@@ -2126,12 +2185,21 @@ function playerLayout:ApplyPerformanceMonitorExpansion()
     if expanded then self:DrawPerformanceHistory(math.floor(now * 2)) end
 end
 
-function playerLayout.LeftHudInset()
+function playerLayout.HudEdgeInset()
     local left, top, right, bottom = GuiRoot:GetScreenRect()
     local width, height = right - left, bottom - top
-    local pixels = 5
+    local pixels = 2
     return width > 0 and pixels * GuiRoot:GetWidth() / width or pixels,
         height > 0 and pixels * GuiRoot:GetHeight() / height or pixels
+end
+
+function playerLayout:SideColumnWidth()
+    local minimap = _G.GeurtsESOBeastMinimapWindow
+    local width = minimap and (minimap:GetRight() - minimap:GetLeft())
+    if width and width > 0 then return width end
+
+    local paddingX = groupLayout.FramePadding()
+    return (GROUP_CARD_WIDTH + 2 * paddingX) * (settings.groupWidth / settings.groupHeight) * groupLayout:ConfiguredScale()
 end
 
 function playerLayout:SizePerformanceMonitor()
@@ -2139,7 +2207,7 @@ function playerLayout:SizePerformanceMonitor()
     local scale = self.panels:Scale("performanceMonitor") * self.panels:ModeScale()
     local width = monitor.baseWidth
     if self:IsMode() then
-        local cardWidth = groupLayout:DockCardWidth()
+        local cardWidth = self:SideColumnWidth()
         -- Fit the counters and the full graph even when the group shrinks above chat.
         scale = math.min(scale, cardWidth / width)
         width = cardWidth / scale
@@ -2162,7 +2230,7 @@ function playerLayout:PositionPerformanceMonitor()
     local position = settings.performanceMonitorPosition
     self:SizePerformanceMonitor()
     if self:IsMode() then
-        local x, y = self.LeftHudInset()
+        local x, y = self.HudEdgeInset()
         AnchorControl(panel, TOPLEFT, root, x, y)
     else
         AnchorControl(panel, TOPLEFT, root, position and position.x or 16, position and position.y or 24)
@@ -4051,7 +4119,8 @@ function indicatorLayout.target:ApplyLayout()
     local panel, upkeep = self.control, indicators.control
     local mode = playerLayout:IsMode()
     local combatProgress = mode and playerLayout.mode.progress or (playerLayout.inCombat and 1 or 0)
-    local combatTop = mode and 0 or self.combatTop
+    local _, insetY = playerLayout.HudEdgeInset()
+    local combatTop = mode and insetY or self.combatTop
     local upkeepGap = mode and playerLayout.panels:PanelGap() or self.upkeepGap
     local scale = upkeep:GetScale() * (1 + settings.targetCombatGrowth / 100 * combatProgress)
     if panel:GetScale() ~= scale then panel:SetScale(scale) end
@@ -4838,7 +4907,7 @@ end
 
 function groupLayout:AnchorWindow()
     groupWindow:ClearAnchors()
-    local left = playerLayout:IsMode() and playerLayout.LeftHudInset() or settings.groupLeft
+    local left = playerLayout:IsMode() and playerLayout.HudEdgeInset() or settings.groupLeft
     groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, left, settings.groupTop)
 end
 
@@ -4847,52 +4916,63 @@ function groupLayout:ConfiguredScale()
     return settings.scale * settings.groupHeight / 10000 * panels:ModeScale() * panels:Scale("group")
 end
 
-function groupLayout:DockCardWidth()
-    local paddingX = self.FramePadding()
-    local width = (GROUP_CARD_WIDTH + 2 * paddingX) * self.widthRatio
-    if self.size == 0 and self.companionVisible then
-        width = width * playerLayout.panels:Scale("companion")
-    end
-    local scale = groupWindow:IsHidden() and self:ConfiguredScale() or groupWindow:GetScale()
-    return width * scale
-end
-
-function groupLayout:FitAboveChat(scale, left, right, bottom)
-    local chat = playerLayout:IsMode() and matrix.VisibleChatFrame()
-    if not chat then return scale end
-
-    local groupLeft, groupTop = groupWindow:GetLeft(), groupWindow:GetTop()
-    if groupLeft + right * scale <= chat:GetLeft() or groupLeft + left * scale >= chat:GetRight() then return scale end
-    local available = chat:GetTop() - groupTop - playerLayout.panels:PanelGap()
-    if available <= 0 or bottom <= 0 then return scale end
-    return math.min(scale, available / bottom)
+function groupLayout:SetWidthRatio(widthRatio)
+    if self.widthRatio == widthRatio then return end
+    self.widthRatio = widthRatio
+    for control, bounds in pairs(self.controls) do ResizeControlWidth(control, bounds) end
 end
 
 function groupLayout:PositionFrames()
     local mode = playerLayout:IsMode()
     local firstY = self.size > 0 and settings.showGroupHeading and GROUP_HEADING_HEIGHT or 0
-    local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
     local rowCount = self.size + (self.companionVisible and 1 or 0)
     local companionFirst = self.companionVisible and settings.companionPlacement ~= "last"
     local companionIndex = self.companionVisible and (companionFirst and 1 or rowCount)
     local rowsPerColumn = settings.groupRowsPerColumn
     local paddingX, paddingY = self.FramePadding()
+    local baseWidth = GROUP_CARD_WIDTH + 2 * paddingX
     local scale = self:ConfiguredScale()
-    local rowGap = playerLayout.panels:PanelGap() / scale
-    local columnGap = rowGap / self.widthRatio
-    local visibleLeft, visibleRight, visibleBottom = 0, firstY > 0 and GROUP_CARD_WIDTH * self.widthRatio or 0, firstY
+    local gap = playerLayout.panels:PanelGap()
+    local soloScale = self.size == 0 and self.companionVisible and playerLayout.panels:Scale("companion") or 1
+    local columns = math.max(1, math.ceil(rowCount / rowsPerColumn))
+
+    local function RowAt(index)
+        if index == companionIndex then return self.companion, soloScale end
+        return groupRows[index - (companionFirst and 1 or 0)], 1
+    end
+
+    local chat = mode and matrix.VisibleChatFrame()
+    local available = chat and (chat:GetTop() - groupWindow:GetTop() - gap)
+    if available and available > 0 then
+        local columnHeight = firstY
+        for index = 1, rowCount do
+            local columnRow = (index - 1) % rowsPerColumn
+            if columnRow == 0 then columnHeight = firstY end
+            local row, rowScale = RowAt(index)
+            columnHeight = columnHeight + (row.cardHeight + 2 * paddingY) * rowScale
+            local offset = row == self.companion and self.size == 0 and settings.companionOffsetY or 0
+            scale = math.min(scale, math.max(1, available - columnRow * gap) / math.max(1, columnHeight + offset))
+        end
+    end
+
+    local widthRatio = settings.groupWidth / settings.groupHeight
+    if mode then
+        local cardsWidth = math.max(1, playerLayout:SideColumnWidth() - (columns - 1) * gap)
+        widthRatio = cardsWidth / (columns * baseWidth * soloScale * scale)
+    end
+    self:SetWidthRatio(widthRatio)
+    if groupWindow:GetScale() ~= scale then groupWindow:SetScale(scale) end
+
+    local rowGap = gap / scale
+    local columnGap = rowGap / widthRatio
+    local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
     for index = 1, rowCount do
         if (index - 1) % rowsPerColumn == 0 then
             columnX = columnX + columnWidth
             columnWidth, rowY = 0, firstY
         end
-        local partyIndex = index - (companionFirst and 1 or 0)
-        local row = index == companionIndex and self.companion or groupRows[partyIndex]
-        local rowScale = 1
-        if row == self.companion then
-            if self.size == 0 then rowScale = playerLayout.panels:Scale("companion") end
-            if row.control:GetScale() ~= rowScale then row.control:SetScale(rowScale) end
-        end
+        local row, rowScale = RowAt(index)
+        if row == self.companion and row.control:GetScale() ~= rowScale then row.control:SetScale(rowScale) end
         local rowX, cardY = columnX + paddingX * rowScale, rowY + paddingY * rowScale
         if row == self.companion and self.size == 0 then
             if not mode then rowX = rowX + settings.companionOffsetX end
@@ -4902,21 +4982,12 @@ function groupLayout:PositionFrames()
             AnchorControl(row.control, TOPLEFT, groupWindow, rowX, cardY)
             row.x, row.y = rowX, cardY
         end
-        local frameWidth = (GROUP_CARD_WIDTH + 2 * paddingX) * rowScale
-        local frameHeight = (row.cardHeight + 2 * paddingY) * rowScale
-        local frameLeft = rowX - paddingX * rowScale
-        visibleLeft = math.min(visibleLeft, frameLeft * self.widthRatio)
-        visibleRight = math.max(visibleRight, (frameLeft + frameWidth) * self.widthRatio)
-        visibleBottom = math.max(visibleBottom, cardY + (row.cardHeight + paddingY) * rowScale)
-        rowY = rowY + frameHeight + rowGap
-        columnWidth = math.max(columnWidth, frameWidth + columnGap)
+        rowY = rowY + (row.cardHeight + 2 * paddingY) * rowScale + rowGap
+        columnWidth = math.max(columnWidth, baseWidth * rowScale + columnGap)
         totalHeight = math.max(totalHeight, rowY)
     end
-    groupWindow:SetWidth(math.max(1, columnX + columnWidth - columnGap) * self.widthRatio)
+    groupWindow:SetWidth(math.max(1, columnX + columnWidth - columnGap) * widthRatio)
     groupWindow:SetHeight(totalHeight)
-    local fittedScale = self:FitAboveChat(scale, visibleLeft, visibleRight, visibleBottom)
-    if groupWindow:GetScale() ~= fittedScale then groupWindow:SetScale(fittedScale) end
-    if mode then playerLayout:SizePerformanceMonitor() end
 end
 
 function groupLayout:ReadMembers(rosterSize, ownTag)
@@ -5039,10 +5110,7 @@ local function UpdateGroup(now, refreshBuffs)
     playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
     local visible = size > 0 or groupLayout.companionVisible
     groupWindow:SetHidden(not visible)
-    if not visible then
-        if mode then playerLayout:SizePerformanceMonitor() end
-        return
-    end
+    if not visible then return end
     groupHeading:SetHidden(size == 0 or not settings.showGroupHeading)
     local countFormat = mode and "GROUP   %d OF %d" or "GROUP   %d / %d"
     groupHeading:SetText(size < rosterSize and string.format(countFormat, size, rosterSize) or string.format("GROUP   %d", size))
@@ -5287,7 +5355,8 @@ function playerLayout:PositionModePanels()
     local quickTop = dockHeight + gap + quickHeight * quickScale
     local accessoriesHeight = buffHeight > 0 and gap + buffHeight or 0
     local bottom = quickTop + accessoriesHeight
-    self:AnchorPlayerWindow(0)
+    local _, insetY = self.HudEdgeInset()
+    self:AnchorPlayerWindow(-insetY)
     if playerWindow:GetScale() ~= baseScale then playerWindow:SetScale(baseScale) end
     local dockWidth = math.max(explorationWidth * fit, (attributesWidth + 2 * paddingX) * meterScale, skillWidth * abilityScale)
     playerWindow:SetWidth(math.max(dockWidth, quickWidth * quickScale, buffWidth * buffScale) * self.widthRatio)
@@ -5666,7 +5735,12 @@ function playerLayout:LayoutMinimapStack()
     local width = minimap and (minimap:GetRight() - minimap:GetLeft())
     local lootLog = self.lootLog
     local gap = self.panels:PanelGap()
-    local available = width and root:GetBottom() - minimap:GetBottom() - 2 * gap
+    local insetX, insetY = self.HudEdgeInset()
+    if minimap then
+        self:AnchorPanelAt(minimap, GuiRoot, {point = TOPRIGHT, x = -insetX, y = insetY})
+    end
+    if self:IsMode() then self:SizePerformanceMonitor() end
+    local available = width and root:GetBottom() - insetY - minimap:GetBottom() - 2 * gap
     if not width or width <= 0 or available <= 0 then
         lootLog:DockTo()
         questTracker:DockTo()
@@ -7578,6 +7652,8 @@ local function OnLoaded(_, addonName)
         if not playerLayout:IsMode() then return end
         groupLayout:AnchorWindow()
         playerLayout:PositionPerformanceMonitor()
+        nextDetailRefresh = 0
+        if ticking then Refresh() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_ACTIVATED, playerLayout.ResumeAfterTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEACTIVATED, playerLayout.SuspendForTransition)
