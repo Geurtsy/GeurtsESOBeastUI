@@ -1,5 +1,6 @@
-GeurtsWoodlandDeathRecap = {}
-local recap = GeurtsWoodlandDeathRecap
+local hud = GeurtsWoodlandHUD
+hud.deathRecap = {}
+local recap = hud.deathRecap
 
 local NAME = "GeurtsWoodlandDeathRecap"
 local MIN_LOOKBACK, MAX_LOOKBACK = 1, 60
@@ -587,7 +588,7 @@ end
 
 function recap:UpdateRespawn()
     local style = self.style
-    local prompt = GeurtsWoodlandInteractionPanel:ReadDeathPrompt()
+    local prompt = hud.interactionPanel:ReadDeathPrompt()
     local title, detail = "Respawn", "Waiting for respawn options…"
     local options = prompt and prompt.options or {}
     self:SuppressNativePrompt(prompt and prompt.source)
@@ -702,7 +703,7 @@ end
 function recap:ActivateRespawn(index)
     if not self.open or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
     local shown = self.respawnButtons[index].option
-    local prompt = GeurtsWoodlandInteractionPanel:ReadDeathPrompt()
+    local prompt = hud.interactionPanel:ReadDeathPrompt()
     local current = prompt and prompt.options[index]
     if current and shown and current.button == shown.button and current.enabled
         and (prompt.kind == "Resurrect") == IsResurrectPending()
@@ -795,16 +796,15 @@ function recap:SetOpen(open, immediate)
         local function MarkInventoryDirty() self.soulGemsDirty, self.equipmentDirty = true, true end
         MarkInventoryDirty()
         EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, MarkInventoryDirty)
-        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, function(_, bag)
-            if bag == BAG_BACKPACK then self.soulGemsDirty = true end
-            if bag == BAG_WORN then self.equipmentDirty = true end
-        end)
+        hud.RegisterInventoryEvent(NAME, BAG_BACKPACK, function() self.soulGemsDirty = true end)
+        hud.RegisterInventoryEvent(NAME, BAG_WORN, function() self.equipmentDirty = true end)
         EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_DEATH_INFO_UPDATE, function() self.equipmentDirty = true end)
         if not reversing then EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end) end
         self:Update()
     else
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE)
-        EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE)
+        hud.UnregisterInventoryEvent(NAME, BAG_BACKPACK)
+        hud.UnregisterInventoryEvent(NAME, BAG_WORN)
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_PLAYER_DEATH_INFO_UPDATE)
         self.fadePending = nil
         if not immediate and self.settings.deathRecapAnimate and self.control

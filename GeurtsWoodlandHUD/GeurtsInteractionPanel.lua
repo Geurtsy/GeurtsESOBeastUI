@@ -1,6 +1,7 @@
+local hud = GeurtsWoodlandHUD
 local trace = GeurtsESOBeastLog.For("HUD", "Interaction")
-GeurtsWoodlandInteractionPanel = {}
-local panel = GeurtsWoodlandInteractionPanel
+hud.interactionPanel = {}
+local panel = hud.interactionPanel
 
 local TRAVEL_UPDATE = "GeurtsWoodlandHUDTravelPrompt"
 local TRAVEL_DIALOGS = {"FAST_TRAVEL_CONFIRM", "RECALL_CONFIRM", "TRAVEL_TO_HOUSE_CONFIRM"}
@@ -58,7 +59,7 @@ function panel:ReadDeathPrompt(includeRecap)
 end
 
 function panel:ReadHudPrompt()
-    if ZO_Dialogs_IsShowingDialog() or GeurtsWoodlandDeathRecap:OwnsRespawnPrompt() then return end
+    if ZO_Dialogs_IsShowingDialog() or hud.deathRecap:OwnsRespawnPrompt() then return end
     local death = self:ReadDeathPrompt(true)
     if death then
         -- Native waiting states can contain a message without any actions.
@@ -416,6 +417,7 @@ local function CollectPlayerActions(manager)
             end
         end,
     }
+    -- ESO owns this method and can change what it expects from the radial menu. On failure, use the native interaction.
     if pcall(manager.ShowPlayerInteractMenu, collector, PLAYER_UNIT_TAG) and #actions > 0 then return actions end
 end
 
@@ -495,7 +497,7 @@ function panel:HookPlayerInteraction()
     local manager = PLAYER_TO_PLAYER
     if self.playerHooked or not manager or not manager.StartInteraction or not manager.ShowPlayerInteractMenu then return end
     ZO_PreHook(manager, "StartInteraction", function(owner)
-        if not self.settings.useHudPlayerActions or not IsPlayerActivated()
+        if not self.settings.useHudPlayerActions or not IsPlayerActivated() or owner.targetUnitTag ~= PLAYER_UNIT_TAG
             or SCENE_MANAGER:IsInUIMode() or SCENE_MANAGER.isLoadingScreenShown then return end
         local prompt = self:ReadPlayerPrompt()
         if not prompt then return end

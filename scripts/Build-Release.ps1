@@ -6,6 +6,7 @@ $artifacts = Join-Path $root 'artifacts'
 $publish = Join-Path $artifacts 'publish'
 New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+$addonNotice = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ESO-Addon-Notice.txt') -Raw).TrimEnd()
 
 function Get-AddonVersion([string]$Folder) {
     $manifest = Join-Path $root "$Folder/$Folder.addon"
@@ -25,12 +26,13 @@ function New-AddonArchive([string]$Folder, [string]$ArchiveName, [string[]]$File
             foreach ($name in $Files) {
                 [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $source $name), "$Folder/$name") | Out-Null
             }
-            if ($Readme) {
-                $entry = $zip.CreateEntry("$Folder/README.txt")
-                $writer = [IO.StreamWriter]::new($entry.Open())
-                try { foreach ($line in $Readme) { $writer.WriteLine($line) } }
-                finally { $writer.Dispose() }
-            }
+            $entry = $zip.CreateEntry("$Folder/README.txt")
+            $writer = [IO.StreamWriter]::new($entry.Open())
+            try {
+                foreach ($line in $Readme) { $writer.WriteLine($line) }
+                if ($Readme) { $writer.WriteLine() }
+                $writer.WriteLine($addonNotice)
+            } finally { $writer.Dispose() }
         } finally { $zip.Dispose() }
         Move-Item -LiteralPath $temporaryArchive -Destination $output -Force
     } finally {
@@ -46,7 +48,7 @@ $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" 
     'GeurtsDeathRecap.lua', 'GeurtsEquipmentRepair.lua', 'GeurtsESOBeastLog.lua',
     'GeurtsHeavyAttack.lua', 'GeurtsInteractionPanel.lua', 'GeurtsLootLog.lua', 'GeurtsPanelLayout.lua',
     'GeurtsQuestTracker.lua', 'GeurtsQuestTravel.lua', 'GeurtsQuickslots.lua', 'GeurtsSettingsMenu.lua',
-    'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
+    'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'GeurtsWoodlandHUDNamespace.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
     'HeavyAttackRing.dds', 'MatrixPanel.dds'
 ) @(
     "Geurts ESO Beast UI $version"

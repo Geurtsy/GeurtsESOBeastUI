@@ -1,7 +1,7 @@
+local hud = GeurtsWoodlandHUD
 local ADDON = "GeurtsWoodlandHUD"
 local DISPLAY_NAME = "Geurts ESO Beast UI"
 local HUD_CLICK_SOUND = SOUNDS.GAMEPAD_MENU_FORWARD or SOUNDS.DEFAULT_CLICK or "Click"
-local questTracker = GeurtsWoodlandQuestTracker
 local ATTRIBUTE_TEXTURE = "/GeurtsWoodlandHUD/AttributeBars.dds"
 local PLAYER = "player"
 local ESO_PLUS_BUFF = 63601
@@ -212,7 +212,7 @@ local DEFAULTS = {
     primaryStat = "magicka",
     showSkills = true, bothSkills = true, showQuickslots = true,
     interactionPlacement = "standalone", showCursorHotkey = false,
-    showDeathRecap = true, deathRecapLookbackSeconds = GeurtsWoodlandDeathRecap.defaultLookbackSeconds,
+    showDeathRecap = true, deathRecapLookbackSeconds = hud.deathRecap.defaultLookbackSeconds,
     deathRecapOpenAutomatically = true, deathRecapEventFilter = "all", deathRecapEventOrder = "newest",
     deathRecapShowEquipment = true, deathRecapShowEquipmentPieces = true, deathRecapShowSoulGems = true,
     deathRecapShowSource = true, deathRecapShowHealth = true, deathRecapShowShield = true, deathRecapShowIcons = true,
@@ -223,7 +223,7 @@ local DEFAULTS = {
     useHudPlayerActions = true, showInteractionDetail = true, showInteractionKeyBadges = true, animateInteractionPrompts = true,
     showCursorSetupHint = true, showCursorHideButton = true, showCursorBindWhenBound = false,
     interactionOffsetX = 0, interactionOffsetY = 52,
-    showLootLog = true, recordLoot = true, lootLogLimit = GeurtsWoodlandLootLog.defaultLimit, lootLogEntries = {},
+    showLootLog = true, recordLoot = true, lootLogLimit = hud.lootLog.defaultLimit, lootLogEntries = {},
     recordLootItems = true, recordLootQuestItems = true, recordLootCurrency = true,
     recordLootPlayerXP = true, recordLootCompanionXP = true, recordLootLeads = true, recordLootCollectibles = true,
     lootLogPulse = true, lootLogHighlightSeconds = 12,
@@ -332,12 +332,12 @@ local nativePanels = { controls = {}, unitFrames = {} }
 local controlLayout = {}
 local playerLayout = {
     trace = GeurtsESOBeastLog.For("HUD", "HUD"),
-    editor = GeurtsWoodlandModeLayout,
+    editor = hud.modeLayout,
     widthRatio = 1, controls = {},
     attributeHeightScale = 0.75,
-    interaction = GeurtsWoodlandInteractionPanel,
-    lootLog = GeurtsWoodlandLootLog,
-    panels = GeurtsWoodlandPanelLayout,
+    interaction = hud.interactionPanel,
+    lootLog = hud.lootLog,
+    panels = hud.panelLayout,
     mode = {progress = 0, target = 0, updateName = ADDON .. "GeurtsyMode"},
     transition = {updateName = ADDON .. "ResumeAfterLoading", settleMs = 600},
     hotkeys = {
@@ -506,7 +506,7 @@ local function ApplyTheme()
         matrix.PaintPanel(backdrop, ThemeColor(colors.center), ThemeColor(colors.edge))
     end
     matrix.Apply()
-    GeurtsWoodlandDeathRecap:ApplyTheme()
+    hud.deathRecap:ApplyTheme()
 end
 
 local function AnchorControl(control, point, parent, x, y)
@@ -704,7 +704,7 @@ function matrix.CreateButtonBackdrop(button, width, height, style)
     if style and style.rounded then
         matrix.RoundPanel(backdrop, 4, false)
     else
-        local bevel = GeurtsSettingsMenu.BevelButton(button, ADDON, true)
+        local bevel = hud.settingsMenu.BevelButton(button, ADDON, true)
         SetThemedColor(bevel, COLORS.bevel)
     end
     if style and style.stretch then
@@ -715,20 +715,20 @@ function matrix.CreateButtonBackdrop(button, width, height, style)
 end
 
 function matrix.VisibleChatFrame()
-    local chatBox = GeurtsWoodlandChatBox
+    local chatBox = hud.chatBox
     if chatBox.active then return chatBox.control end
     if not ZO_ChatSystem_ShouldUseKeyboardChatSystem() then return end
     local system = KEYBOARD_CHAT_SYSTEM
     local container = system and system.primaryContainer
     if container and not system:IsMinimized()
-        and (not container.control:IsControlHidden() or GeurtsWoodlandCombatChat:IsHiding(system)) then
+        and (not container.control:IsControlHidden() or hud.combatChat:IsHiding(system)) then
         return container.control
     end
 end
 
 function matrix.UpdateCombatChat()
     local mode, system = playerLayout.mode, KEYBOARD_CHAT_SYSTEM
-    local combatChat, chatBox = GeurtsWoodlandCombatChat, GeurtsWoodlandChatBox
+    local combatChat, chatBox = hud.combatChat, hud.chatBox
     local combat = ticking and not playerLayout.editor.active and settings.showCombatChatCards and playerLayout:IsMode()
         and not playerLayout:PanelHidden("chat") and (mode.target == 1 or mode.progress > 0)
     local receiving = combat and mode.target == 1
@@ -755,7 +755,7 @@ function matrix.UpdateChatFrame()
         and ZO_ChatSystem_ShouldUseKeyboardChatSystem() and system and system.primaryContainer ~= nil
     local mode = playerLayout:IsMode()
     playerLayout.trace.Sample("matrix-chat", "visible", not not visible)
-    GeurtsWoodlandChatBox:SetEnabled(not not visible, system, mode)
+    hud.chatBox:SetEnabled(not not visible, system, mode)
 
     local native = ticking and mode and not visible and matrix.VisibleChatFrame() or nil
     local dock = matrix.nativeChatDock
@@ -908,7 +908,7 @@ function cursorHotkey:Initialize(parent, anchor, onHide)
     local bind, bindLabel = CreateHudButton(panel, bindWidth, 26, 0, 0, function()
         local layer, category, action = GetActionIndicesFromName(self.action)
         if not layer then return end
-        GeurtsWoodlandChatBox:FinishRename(false)
+        hud.chatBox:FinishRename(false)
         if KEYBOARD_CHAT_SYSTEM and KEYBOARD_CHAT_SYSTEM:IsTextEntryOpen() then
             KEYBOARD_CHAT_SYSTEM:CloseTextEntry(true)
         end
@@ -1703,8 +1703,8 @@ function matrix.UpdateCompass(refreshLayout)
 end
 
 function indicatorLayout.CloseShortcuts()
-    GeurtsWoodlandConsumables:Close()
-    GeurtsWoodlandEquipmentRepair:Close()
+    hud.consumables:Close()
+    hud.equipmentRepair:Close()
 end
 
 function playerLayout:CreatePerformanceMonitor()
@@ -2047,11 +2047,11 @@ local function CreateIndicators()
     }) do
         local button, label = CreateHudButton(panel, buttonWidth, buttonHeight, 0, 65, function()
             if shortcut.consumable then
-                GeurtsWoodlandEquipmentRepair:Close()
-                GeurtsWoodlandConsumables:Open(shortcut.consumable)
+                hud.equipmentRepair:Close()
+                hud.consumables:Open(shortcut.consumable)
             else
-                GeurtsWoodlandConsumables:Close()
-                GeurtsWoodlandEquipmentRepair:Toggle()
+                hud.consumables:Close()
+                hud.equipmentRepair:Toggle()
             end
         end, buttonStyle)
         matrix.Caption(label, shortcut.text)
@@ -2168,8 +2168,8 @@ local function RefreshHoveredTooltip(now)
 
     if hasItem then
         tooltip:SetLink(link)
-        if ZO_ItemTooltip_ClearCondition then ZO_ItemTooltip_ClearCondition(tooltip) end
-        if ZO_ItemTooltip_ClearCharges then ZO_ItemTooltip_ClearCharges(tooltip) end
+        ZO_ItemTooltip_ClearCondition(tooltip)
+        ZO_ItemTooltip_ClearCharges(tooltip)
     elseif skillTooltip then
         actionData:SetKeyboardTooltip(tooltip)
     elseif actionTooltip then
@@ -2225,7 +2225,7 @@ local function CreateIcon(parent, size, x, y, border, customCounters)
     local icon = Control(art, CT_TEXTURE, size - 4, size - 4, 2, 2)
     icon:SetDrawLayer(DL_CONTROLS)
     icon:SetDrawLevel(1)
-    local bevel = GeurtsSettingsMenu.BevelButton(art, ADDON)
+    local bevel = hud.settingsMenu.BevelButton(art, ADDON)
     bevel:SetDrawLayer(DL_CONTROLS)
     bevel:SetDrawLevel(0)
     SetThemedColor(bevel, COLORS.bevel)
@@ -2257,7 +2257,7 @@ local function CreateBuffs(parent, columns, size, width, x, y, isPlayerStrip, ro
                 if button == MOUSE_BUTTON_INDEX_LEFT and upInside and slot.effect and slot.effect.boon then
                     CloseHoveredTooltip()
                     hoveredSlot = nil
-                    GeurtsWoodlandBoons.Open()
+                    hud.boons.Open()
                 end
             end)
         end
@@ -2350,7 +2350,7 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
 
     if isPlayerStrip then
         if settings.showPlayerBeneficialBuffs and settings.showMundusBuffs and IsPlayerActivated() and not next(mundus) then
-            count = AddBuff(effects, count, "No Mundus Boon", 0, 0, 0, GeurtsWoodlandBoons.warningIcon, 1, now, true)
+            count = AddBuff(effects, count, "No Mundus Boon", 0, 0, 0, hud.boons.warningIcon, 1, now, true)
             effects[count].boon, effects[count].missingBoon = true, true
         end
         if settings.showArtificialPlayerEffects then
@@ -2953,7 +2953,7 @@ function skillMotion.CreateFloat()
     local background = Backdrop(frame, floats.width, floats.height, 0, 0, COLORS.panel, COLORS.border)
     local art = Control(frame, CT_CONTROL, 34, 34, 7, 8)
     local icon = Control(art, CT_TEXTURE, 32, 32, 1, 1)
-    SetThemedColor(GeurtsSettingsMenu.BevelButton(art, ADDON), COLORS.bevel)
+    SetThemedColor(hud.settingsMenu.BevelButton(art, ADDON), COLORS.bevel)
     local keyBadge = Backdrop(frame, 76, 27, floats.width - 83, 4, COLORS.floatHotkeyBackground, COLORS.border)
     keyBadge:SetDrawLayer(DL_CONTROLS)
     local key = Label(keyBadge, 62, 27, 7, 0, 22, COLORS.floatHotkey, TEXT_ALIGN_CENTER, true)
@@ -3207,7 +3207,7 @@ local function UpdateSkillRow(row, category, activeBar, keyHeight, now)
     skillMotion.AdvanceRow(row, now)
 end
 
-function GeurtsWoodlandHUD_SelectQuickslot(index)
+function hud.SelectQuickslot(index)
     if not ticking or not (settings.showQuickslots or playerLayout:IsMode())
         or not IsSlotUsed(index, QUICKSLOT_CATEGORY) then return end
     if GetCurrentQuickslot() ~= index then SetCurrentQuickslot(index) end
@@ -3250,17 +3250,17 @@ local function CreateQuickslots(parent)
                 if settings.lockQuickslotAssignments then return end
                 CloseHoveredTooltip()
                 hoveredSlot = nil
-                GeurtsWoodlandQuickslotPicker:Open(wheelSlot, QUICKSLOT_BINDING_PREFIX .. wheelSlot)
+                hud.quickslotPicker:Open(wheelSlot, QUICKSLOT_BINDING_PREFIX .. wheelSlot)
             elseif button == MOUSE_BUTTON_INDEX_LEFT then
-                GeurtsWoodlandHUD_SelectQuickslot(wheelSlot)
+                hud.SelectQuickslot(wheelSlot)
             end
         end)
         slots[index] = slot
     end
-    GeurtsWoodlandQuickslotDrag:Attach(control, slots, function()
+    hud.quickslotDrag:Attach(control, slots, function()
         CloseHoveredTooltip()
         hoveredSlot = nil
-        GeurtsWoodlandQuickslotPicker:Close()
+        hud.quickslotPicker:Close()
     end, function() return not settings.lockQuickslotAssignments and settings.allowQuickslotDrag end)
     local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
@@ -3277,7 +3277,7 @@ local function CreateQuickslots(parent)
             (button == MOUSE_BUTTON_INDEX_LEFT and not IsSlotUsed(wheelSlot, QUICKSLOT_CATEGORY))) then
             CloseHoveredTooltip()
             hoveredSlot = nil
-            GeurtsWoodlandQuickslotPicker:Open(wheelSlot, QUICKSLOT_BINDING_PREFIX .. wheelSlot)
+            hud.quickslotPicker:Open(wheelSlot, QUICKSLOT_BINDING_PREFIX .. wheelSlot)
         end
     end)
     return { control = control, slots = slots, active = active, height = activeSize, wheelWidth = quickWidth }
@@ -3299,9 +3299,9 @@ local function RefreshQuickslotBindings()
     playerLayout.trace.Sample("quickslot-bindings", "bandits-order", useBanditsOrder, "show-hotkeys", settings.showQuickslotHotkeys)
     for index, slot in ipairs(quickslots.slots) do
         local wheelSlot = useBanditsOrder and BANDITS_QUICKSLOT_ORDER[index] or index
-        local binding, full = GeurtsWoodlandQuickslotPicker:GetTileBinding(QUICKSLOT_BINDING_PREFIX .. wheelSlot)
+        local binding, full = hud.quickslotPicker:GetTileBinding(QUICKSLOT_BINDING_PREFIX .. wheelSlot)
         if not binding and banditsBindings[index] then
-            binding, full = GeurtsWoodlandQuickslotPicker:GetTileBinding("BUI_QUICKSLOT_" .. index)
+            binding, full = hud.quickslotPicker:GetTileBinding("BUI_QUICKSLOT_" .. index)
         end
         slot.wheelSlot = wheelSlot
         slot.binding = full
@@ -5795,7 +5795,7 @@ local function UpdatePlayer(now, refreshDetails)
     if quickslotsVisible then
         UpdateQuickslots(refreshDetails)
     else
-        GeurtsWoodlandQuickslotPicker:Close()
+        hud.quickslotPicker:Close()
     end
     skillPanel:SetHidden(hideAbilities)
     if shownBackup then
@@ -5866,8 +5866,8 @@ function alertResize.Start()
     EVENT_MANAGER:RegisterForUpdate(alertResize.updateName, 0, alertResize.Advance)
 end
 
-function alertResize.OnPowerUpdate(_, unit, _, power, current, maximum, effective)
-    if unit ~= PLAYER or not ticking or not (settings.showAttributes or playerLayout:IsMode()) then return end
+function alertResize.OnPowerUpdate(_, _, _, power, current, maximum, effective)
+    if not ticking or not (settings.showAttributes or playerLayout:IsMode()) then return end
     if power == POWER_MOUNT and resources.showingMount then power = POWER_STAMINA
     elseif power == POWER_STAMINA and resources.showingMount then return end
     for _, resource in ipairs(resources.primary) do
@@ -6026,7 +6026,7 @@ function playerLayout:LayoutMinimapStack()
     if not self:IsMode() then
         if minimap and minimap.SetGeurtsyDock then minimap:SetGeurtsyDock() end
         lootLog:DockTo()
-        questTracker:DockTo()
+        hud.questTracker:DockTo()
         return
     end
     local insetX, insetY = self.HudEdgeInset()
@@ -6051,16 +6051,16 @@ function playerLayout:LayoutMinimapStack()
         journalHeight = available - logHeight
     end
     lootLog:DockTo(root, width, logHeight, expanded ~= "journal", -insetX, insetY)
-    questTracker:DockTo(lootLog.panel, width, journalHeight, expanded == "journal", insetY)
+    hud.questTracker:DockTo(lootLog.panel, width, journalHeight, expanded == "journal", insetY)
     self:SizePerformanceMonitor()
 end
 
 local function ApplySettings()
     playerLayout.trace.Event("apply-settings", "enabled", settings.enabled, "scale", settings.scale, "opacity", settings.opacity)
-    GeurtsWoodlandDeathRecap:Configure(settings)
+    hud.deathRecap:Configure(settings)
     ApplyTheme()
-    if not playerLayout:QuickslotsVisible() then GeurtsWoodlandQuickslotPicker:Close() end
-    GeurtsWoodlandQuickslotPicker:ApplySettings()
+    if not playerLayout:QuickslotsVisible() then hud.quickslotPicker:Close() end
+    hud.quickslotPicker:ApplySettings()
     if not settings.showSkillExpiryAlerts then skillMotion.StopFloats() end
     skillMotion.PositionFloatLane()
     resources.background:SetHidden(not resources.alertStarted and activePalette == THEMES.woodland)
@@ -6091,7 +6091,7 @@ local function ApplySettings()
     matrix.UpdateCompass(true)
     matrix.UpdateChatFrame()
     playerLayout:LayoutMinimapStack()
-    questTracker:Refresh()
+    hud.questTracker:Refresh()
     playerLayout.lootLog:ApplyAppearance()
     cursorHotkey:Anchor()
     nextDetailRefresh = 0
@@ -6138,7 +6138,7 @@ function playerLayout:ApplyModeVisibility()
     if locked and ticking and wasHidden ~= hidden then groupLayout:PositionFrames() end
     cursorHotkey.control:SetHidden(not ticking or not settings.showCursorHotkey or IsInGamepadPreferredMode()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
-    questTracker:SetModeFade(self:PanelHidden("journal") and 0 or exploration)
+    hud.questTracker:SetModeFade(self:PanelHidden("journal") and 0 or exploration)
     local lootFade = 0
     if locked then
         lootFade = exploration
@@ -6229,7 +6229,7 @@ end
 function playerLayout:UpdateFreeLookAlt()
     local held = self.freeLookBoundToAlt and ticking and self:IsMode() and DoesGameHaveFocus()
         and IsAltKeyDown() and IsGameCameraActive() and not IsGameCameraUIModeActive()
-        and not GeurtsWoodlandChatBox:IsEditing()
+        and not hud.chatBox:IsEditing()
         and not (KEYBOARD_CHAT_SYSTEM and KEYBOARD_CHAT_SYSTEM:IsTextEntryOpen())
     held = not not held
     if held == self.freeLookAltHeld then return end
@@ -6271,7 +6271,7 @@ local function UpdateRunning()
     end
     playerLayout.interaction:ConfigureTravel(settings.enabled and activeCharacter and (settings.showSkills or playerLayout:IsMode())
         and settings.showCustomTravelConfirmation and settings.interactionPlacement ~= "off")
-    questTracker:SetHUDState(activeCharacter, shouldTick and (playerLayout:IsMode() or playerLayout:ShowsForCombat(settings.questCombatVisibility)))
+    hud.questTracker:SetHUDState(activeCharacter, shouldTick and (playerLayout:IsMode() or playerLayout:ShowsForCombat(settings.questCombatVisibility)))
     local changed = shouldTick ~= ticking
     ticking = shouldTick
     matrix.UpdateChatFrame()
@@ -6284,7 +6284,7 @@ local function UpdateRunning()
         EVENT_MANAGER:RegisterForUpdate(ADDON, 125, Refresh)
     else
         EVENT_MANAGER:UnregisterForUpdate(ADDON)
-        GeurtsWoodlandQuickslotPicker:Close()
+        hud.quickslotPicker:Close()
         playerLayout.interaction:UpdateHud(false)
         nativePanels:Update()
         matrix.UpdateCompass()
@@ -6309,7 +6309,7 @@ function playerLayout.SuspendForTransition(event)
     playerLayout.mode.debugCombat = nil
     playerLayout.interaction:ClosePlayerDialog()
     indicatorLayout.target:Forget()
-    GeurtsWoodlandQuestTravel.Suspend()
+    hud.questTravel.Suspend()
     UpdateRunning()
     StopGroupPreview()
     StopSkillPreview()
@@ -6424,14 +6424,14 @@ function playerLayout:BindPanelPositions()
     panels:Bind(cursorHotkey.control, cursor)
     panels:AddCorners(cursorHotkey.control)
 
-    local tracker = panels:PositionTarget(questTracker.panel, "questTrackerPosition",
-        function() questTracker:Anchor() end, function(position) questTracker:SetPosition(position) end)
+    local tracker = panels:PositionTarget(hud.questTracker.panel, "questTrackerPosition",
+        function() hud.questTracker:Anchor() end, function(position) hud.questTracker:SetPosition(position) end)
     tracker.resetSize = function()
         settings.questTrackerDimensions = self.CopyDefault(DEFAULTS.questTrackerDimensions)
-        questTracker:Refresh()
+        hud.questTracker:Refresh()
     end
-    questTracker.layoutTarget = tracker
-    panels:Bind(questTracker.panel, tracker)
+    hud.questTracker.layoutTarget = tracker
+    panels:Bind(hud.questTracker.panel, tracker)
 
     local monitor = self.performanceMonitor.control
     local function AnchorMonitor() self:PositionPerformanceMonitor() end
@@ -6454,7 +6454,7 @@ function playerLayout:EditGeurtsyLayout(preview)
     else
         self.editor:SetActive(not self.editor.active, self.mode.target == 1)
     end
-    GeurtsWoodlandQuickslotPicker:Close()
+    hud.quickslotPicker:Close()
     self:SyncMode(false)
     ApplySettings()
     self.editor:UpdateHandles()
@@ -6479,7 +6479,7 @@ function playerLayout:CreateLayoutEditor()
     end
     local function ReadMap() return not self:PanelHidden("minimap") and _G.GeurtsESOBeastMinimapWindow end
     local function ReadLoot() return self.lootLog.panel end
-    local function ReadJournal() return questTracker.panel end
+    local function ReadJournal() return hud.questTracker.panel end
     local function ReadCommands() return groupLayout.commands end
     local function ReadPerformance() return not self:PanelHidden("performance") and self.performanceMonitor.control end
     local function ReadCompanion()
@@ -6608,21 +6608,21 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
     }
     playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle, settings)
-    GeurtsWoodlandDeathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition)
-    GeurtsWoodlandBoons.Initialize(panelStyle)
-    GeurtsWoodlandQuestTravel.Initialize(panelStyle, function()
+    hud.deathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition)
+    hud.boons.Initialize(panelStyle)
+    hud.questTravel.Initialize(panelStyle, function()
         return settings.enabled and settings.showWayshrineQuestPicker
     end)
     quickslots = CreateQuickslots(playerWindow)
-    GeurtsWoodlandQuickslotPicker:Initialize(root, {
+    hud.quickslotPicker:Initialize(root, {
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, colors = COLORS,
     }, settings)
-    GeurtsWoodlandConsumables:Initialize(root, panelStyle)
-    GeurtsWoodlandEquipmentRepair:Initialize(root, panelStyle, ReadEquipmentCondition)
+    hud.consumables:Initialize(root, panelStyle)
+    hud.equipmentRepair:Initialize(root, panelStyle, ReadEquipmentCondition)
     HUD_UI_SCENE:RegisterCallback("StateChange", function(_, newState)
         if newState == SCENE_HIDING then
-            GeurtsWoodlandQuickslotPicker:Close()
+            hud.quickslotPicker:Close()
             indicatorLayout.CloseShortcuts()
         end
     end)
@@ -6630,7 +6630,7 @@ local function CreateUI()
         KEYBINDINGS_MANAGER:RegisterCallback(callback, function()
             playerLayout:RefreshFreeLookBinding(false)
             RefreshQuickslotBindings()
-            GeurtsWoodlandQuickslotPicker:UpdateBinding()
+            hud.quickslotPicker:UpdateBinding()
             for _, refresh in pairs(playerLayout.refreshHotkeyLabels or {}) do refresh() end
         end)
     end
@@ -6667,7 +6667,7 @@ local function CreateUI()
         settings.showCursorHotkey = false
         UpdateRunning()
     end)
-    questTracker:Initialize(root, settings, {
+    hud.questTracker:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
     }, function() playerLayout:ExpandRightPanel("journal") end)
@@ -6679,7 +6679,7 @@ local function CreateUI()
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
     }, function() playerLayout:ExpandRightPanel("loot") end)
-    GeurtsWoodlandChatBox:Initialize(root, settings, {
+    hud.chatBox:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Button = CreateHudButton, Label = Label, Color = SetThemedColor,
         Hover = matrix.AddButtonHover,
         Anchor = AnchorControl, RoundPanel = matrix.RoundPanel, colors = COLORS, font = matrix.font,
@@ -6689,7 +6689,7 @@ local function CreateUI()
         DockHeight = function(height) return math.max(65, playerLayout.editor:Get("chatHeight", false, height)) end,
         DockHeightLimit = function() return groupLayout:ChatHeightLimit() end,
     })
-    GeurtsWoodlandCombatChat:Initialize(root, settings, {
+    hud.combatChat:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Anchor = AnchorControl,
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize, Ease = alertResize.Ease, colors = COLORS,
     })
@@ -6730,7 +6730,7 @@ local function SetOption(key, value)
     if (key == "lockHudLayout" and value) or (key == "geurtsyMode" or key == "enabled") and playerLayout:IsMode() then
         playerLayout.panels:FinishDrag(false)
         playerLayout.panels:CloseMenu()
-        questTracker:FinishResize(false)
+        hud.questTracker:FinishResize(false)
     end
     UpdateRunning()
     ApplySettings()
@@ -6739,7 +6739,7 @@ local function SetOption(key, value)
     UpdatePlayerAlertPreview()
 end
 
-function GeurtsWoodlandHUD_RunHotkey(id, held)
+function hud.RunHotkey(id, held)
     if id == "FREELOOK_FOV" then
         playerLayout.freeLookShortcutHeld = held and ticking and playerLayout:IsMode()
         playerLayout:SetFreeLookFov(playerLayout.freeLookShortcutHeld or playerLayout.freeLookAltHeld)
@@ -6788,7 +6788,7 @@ function playerLayout:ReadCompanionAddons()
     local addons = {
         {name = "Geurts Tools", title = "Geurts Build Snapshot", id = "GeurtsBuildSnapshot", bundled = true,
             openStandalone = SLASH_COMMANDS["/geurtsbuild"] and function()
-                GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
+                hud.settingsMenu.Open("GeurtsBuildSnapshot")
             end},
         {name = "Minimap", title = "Geurts ESOBeast Minimap", id = "GeurtsESOBeastMinimap", bundled = true,
             openStandalone = SLASH_COMMANDS["/beastmapsettings"]},
@@ -6829,7 +6829,7 @@ function playerLayout:ReadCompanionAddons()
                 addon.installed, addon.enabled, addon.state = true, enabled, state
                 addon.description = description or addon.description
                 if id == "GeurtsXPChat" then
-                    addon.openStandalone = function() GeurtsSettingsMenu.Open(id) end
+                    addon.openStandalone = function() hud.settingsMenu.Open(id) end
                 end
                 provider = type(provider) == "table" and provider or _G[id .. "Settings"]
                 if type(provider) == "table" and enabled ~= false then
@@ -7473,7 +7473,7 @@ local function RegisterSettings()
             setFunc = function(value) SetOption(key, value) end,
         }
     end
-    local pickerChoices, pickerValues = GeurtsWoodlandQuickslotPicker.FilterChoices()
+    local pickerChoices, pickerValues = hud.quickslotPicker.FilterChoices()
     local lootChoices, lootValues = playerLayout.lootLog.HistoryChoices()
     local function CombatCardsDisabled() return not settings.showCombatChatCards end
     local features = {
@@ -7605,7 +7605,7 @@ local function RegisterSettings()
             Checkbox("Open the recap automatically on death", "deathRecapOpenAutomatically",
                 "Turn off to open the recap manually using ESO's death recap key or button."),
             Slider("Combat history to show (seconds)", "deathRecapLookbackSeconds",
-                GeurtsWoodlandDeathRecap.minimumLookbackSeconds, GeurtsWoodlandDeathRecap.maximumLookbackSeconds,
+                hud.deathRecap.minimumLookbackSeconds, hud.deathRecap.maximumLookbackSeconds,
                     "Choose how far back the recap looks before your defeat."),
             SettingsChoice("Combat events to show", "deathRecapEventFilter",
                 {"All events", "Damage taken", "Healing and absorption"}, {"all", "damage", "recovery"},
@@ -7798,7 +7798,7 @@ local function RegisterSettings()
                 type = "button", name = "Reset quest tracker layout",
                     tooltip = "Restore the tracker to its default size and position.", disabled = ModeLocksLayout,
                 func = function()
-                    playerLayout.panels:ResetTarget(questTracker.layoutTarget)
+                    playerLayout.panels:ResetTarget(hud.questTracker.layoutTarget)
                 end,
             },
             { type = "header", name = "Navigation markers" },
@@ -7872,7 +7872,7 @@ local function RegisterSettings()
                     ResetLootLayout()
                     settings.showCompanion, settings.showCompanionPercent, settings.showCompanionMaxHealth = true, true, false
                     settings.interactionPosition, settings.cursorKeyPosition, settings.compassPosition = nil, nil, nil
-                    questTracker:Anchor()
+                    hud.questTracker:Anchor()
                     SetOption("enabled", DEFAULTS.enabled)
                 end,
             },
@@ -8171,11 +8171,11 @@ local function RegisterSettings()
         } },
         { name = "Quest marker colours", controls = {
             ColorPicker("Tracked quest marker colour", "trackedQuestMarkerColor",
-                "Changes tracked quest colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+                "Changes tracked quest colours when the ESOBeast Minimap is disabled.", hud.questTracker.UsesFixedQuestReticles),
             ColorPicker("Untracked quest marker colour", "untrackedQuestMarkerColor",
-                "Changes untracked turn-in colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+                "Changes untracked turn-in colours when the ESOBeast Minimap is disabled.", hud.questTracker.UsesFixedQuestReticles),
             ColorPicker("Unfinished quest marker colour", "unfinishedQuestMarkerColor",
-                "Changes untracked objective colours when the ESOBeast Minimap is disabled.", questTracker.UsesFixedQuestReticles),
+                "Changes untracked objective colours when the ESOBeast Minimap is disabled.", hud.questTracker.UsesFixedQuestReticles),
         } },
         { name = "Interaction & Cursor", controls = {
             { type = "header", name = "Prompt details" },
@@ -8332,7 +8332,7 @@ local function RegisterSettings()
         keywords = "Geurts ESO Beast UI Matrix Woodland HUD settings",
     })
     menu:RegisterOptionControls(panelName, {shortcut})
-    GeurtsSettingsMenu.Register(ADDON, {{
+    hud.settingsMenu.Register(ADDON, {{
         type = shortcut.type, name = shortcut.name, tooltip = shortcut.tooltip, func = shortcut.func,
     }})
 end
@@ -8399,6 +8399,8 @@ local function OnLoaded(_, addonName)
         showGroupBuffStacks = "showBuffStacks", groupBuffTooltips = "buffTooltips",
     }
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
+    -- Layout and display preferences are shared deliberately across megaservers.
+    -- Loot history is account-wide by design and uses character IDs for character filtering.
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
     -- The editor owns the whole table so existing layouts keep their own sizes and profiles.
     settings.geurtsyLayout = settings.geurtsyLayout or playerLayout.CopyDefault(DEFAULTS.geurtsyLayout)
@@ -8422,7 +8424,7 @@ local function OnLoaded(_, addonName)
         settings.targetHealthReactionMigrated = true
     end
     playerLayout.MigrateSectionOrder()
-    questTracker.MigrateView(settings, DEFAULTS.questTrackerView)
+    hud.questTracker.MigrateView(settings, DEFAULTS.questTrackerView)
     if settings.showCustomTravelConfirmation == nil then
         settings.showCustomTravelConfirmation = settings.showWayshrineQuestPicker
     end
@@ -8484,8 +8486,12 @@ local function OnLoaded(_, addonName)
             if ticking then Refresh() end
         end
     end)
-    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
-    EVENT_MANAGER:AddFilterForEvent(ADDON, EVENT_POWER_UPDATE, REGISTER_FILTER_UNIT_TAG, PLAYER)
+    for _, power in ipairs({POWER_HEALTH, POWER_MAGICKA, POWER_STAMINA, POWER_MOUNT}) do
+        local namespace = ADDON .. "Power" .. power
+        EVENT_MANAGER:RegisterForEvent(namespace, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
+        EVENT_MANAGER:AddFilterForEvent(namespace, EVENT_POWER_UPDATE,
+            REGISTER_FILTER_UNIT_TAG, PLAYER, REGISTER_FILTER_POWER_TYPE, power)
+    end
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_RETICLE_TARGET_CHANGED, function()
         indicatorLayout.target:Refresh(GetFrameTimeSeconds(), true)
     end)

@@ -1,10 +1,10 @@
+local minimap = GeurtsESOBeastMinimap
 local addonName = "GeurtsESOBeastMinimap"
 local trace = GeurtsESOBeastLog.For("Minimap", "Map")
-local questMarkersStyle = GeurtsESOBeastQuestMarkers
-local questOffers = GeurtsESOBeastQuestOffers
-local walkingRoutes = GeurtsESOBeastWalkableRoutes
-local worldGuide = GeurtsESOBeastWorldGuide
-local frame = GeurtsESOBeastMinimapFrame
+local questOffers = minimap.questOffers
+local walkingRoutes = minimap.walkingRoutes
+local worldGuide = minimap.worldGuide
+local frame = minimap.frame
 local clickSound = SOUNDS.GAMEPAD_MENU_FORWARD or SOUNDS.DEFAULT_CLICK or "Click"
 local closeSound = SOUNDS.GAMEPAD_MENU_BACK or SOUNDS.DEFAULT_CLICK or "Click"
 local sliderUpSound = SOUNDS.CHAMPION_SPINNER_UP or clickSound
@@ -969,7 +969,7 @@ local function CreateUI()
     applyLayout(settings.mapSize)
     PositionPanel(settings.position)
     questWorldGuides[1] = worldGuide.Create(root,
-        "GeurtsESOBeastQuestWorldGuide", questMarkersStyle.Icon(TRACKING_LEVEL_ASSISTED), nil, settings)
+        "GeurtsESOBeastQuestWorldGuide", minimap.questMarkers.Icon(TRACKING_LEVEL_ASSISTED), nil, settings)
     if questWorldGuides[1] then
         readWorldCamera = worldGuide.CreateCameraReader(root, addonName .. "WorldCamera")
         updateWorldPinLabel = worldGuide.CreateHoverLabel(root, addonName .. "WorldPinLabel", colors.text)
@@ -1113,7 +1113,7 @@ local function ReadQuestLocations(questIndex, previous, ping)
     local selectedStep = ping and ping.questIndex == questIndex and ping.stepIndex
     local selectedCondition = selectedStep and ping.conditionIndex
     local zoneName, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
-    local destination = questMarkersStyle.DestinationZoneName(zoneIndex, zoneName, GetUnitZoneIndex("player") or map.zone)
+    local destination = minimap.questMarkers.DestinationZoneName(zoneIndex, zoneName, GetUnitZoneIndex("player") or map.zone)
     local objectives = {}
     for stepIndex, conditions in pairs(steps or {}) do
         local stepPriority = stepIndex == (selectedStep or QUEST_MAIN_STEP_INDEX) and 0 or 1
@@ -1212,7 +1212,7 @@ local function ReadData()
                 if previous and previous.id ~= id then previous = nil end
                 local objectives = ReadQuestLocations(index, previous, ping)
                 local primary = objectives and objectives[1]
-                local category = questMarkersStyle.Category(level, ending, primary and primary.pinType)
+                local category = minimap.questMarkers.Category(level, ending, primary and primary.pinType)
                 if includeWorldUntracked or category == "quest" or settings.pinFilters[category] then
                     primary = primary or {}
                     local title = step and step ~= "" and step or name
@@ -1506,7 +1506,7 @@ local function UpdateQuestDirection(marker, pin, x, y)
     local distance = math.sqrt(x * x + y * y)
     Position(arrow, CENTER, marker, CENTER, -x * inset / distance, -y * inset / distance)
     arrow:SetDimensions(size, size)
-    arrow:SetColor(questMarkersStyle.Color(pin.quest.level, pin.quest.category))
+    arrow:SetColor(minimap.questMarkers.Color(pin.quest.level, pin.quest.category))
     -- Use the real bearing even when collision handling shifts the pin along the edge.
     arrow:SetTextureRotation(math.atan2(-pin.x, -pin.y))
     arrow:SetHidden(false)
@@ -1606,7 +1606,7 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
     local pins, target, edgeCount = CollectQuestNavigation(px, py, starter, starterX, starterY, sameStarterMap, browsing)
     if starter and not sameStarterMap and pins[1] and pins[1].quest == starter then
         local _, _, _, zoneIndex = GetMapInfoById(starterMapId)
-        pins[1].destination = questMarkersStyle.DestinationZoneName(zoneIndex, nil, GetUnitZoneIndex("player") or map.zone)
+        pins[1].destination = minimap.questMarkers.DestinationZoneName(zoneIndex, nil, GetUnitZoneIndex("player") or map.zone)
     end
     local wx, wy, waypointAtEdge
     if waypoint and settings.pinFilters.waypoint then
@@ -1628,7 +1628,7 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
         questMarkers[index] = marker
         if marker.questIndex ~= quest.index or marker.questId ~= quest.id then ClearOwnedTooltip(marker) end
         marker.questIndex, marker.questId, marker.questOfferName = quest.index, quest.id, quest.name
-        local icon = questMarkersStyle.Icon(quest.level, quest.category, quest.repeatable)
+        local icon = minimap.questMarkers.Icon(quest.level, quest.category, quest.repeatable)
         if marker.icon ~= icon then
             marker.icon = icon
             marker:SetTexture(icon)
@@ -1646,7 +1646,7 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
     markerCount = #pins
 
     local countDots = 0
-    local red, green, blue, alpha = questMarkersStyle.Color(starter and TRACKING_LEVEL_ASSISTED or target and target.level)
+    local red, green, blue, alpha = minimap.questMarkers.Color(starter and TRACKING_LEVEL_ASSISTED or target and target.level)
     local playerInView = not IsAtEdge(playerX, playerY, false, edge)
     if settings.showWaypointRoute and playerInView and waypointX and waypointY then
         countDots = DrawRoute(playerX, playerY, waypointX, waypointY, countDots, unpack(colors.blue))
@@ -1695,7 +1695,7 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
     elseif target then
         objective = QuestReadout(target)
         if settings.showObjectiveDistance then
-            meters = questMarkersStyle.GetFocusedCompassDistance(target)
+            meters = minimap.questMarkers.GetFocusedCompassDistance(target)
             if not meters and measureDistance and target.exact then
                 meters = measureDistance(target)
                 approximate = true
@@ -1827,7 +1827,7 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
         if not column[target.y] then
             column[target.y] = true
             count = count + 1
-            local icon = questMarkersStyle.Icon(quest.level, quest.category, quest.repeatable)
+            local icon = minimap.questMarkers.Icon(quest.level, quest.category, quest.repeatable)
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, icon, nil, settings)
             local title = target.title or quest.name or quest.title
@@ -1872,8 +1872,15 @@ local function Update()
     end
     SetRenderingReady(true)
     local worldReady = IsWorldReady()
-    if worldReady then questMarkersStyle.ApplyNativeStyles() end
+    if worldReady then minimap.questMarkers.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
+    if IsUnitInDungeon("player") or (project and GetMapContentType() == MAP_CONTENT_DUNGEON) then
+        HideExtraWorldGuides(1, true)
+        if updateWaypointWorldGuide then updateWaypointWorldGuide(nil, nil, nil, true) end
+        if updateWorldPinLabel then updateWorldPinLabel() end
+        if readWorldCamera then readWorldCamera(true) end
+        return
+    end
     local camera = settings.enabled and project and ShowsForCombat(settings.worldCombatVisibility)
         and readWorldCamera and readWorldCamera()
     local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(settings.showWorldPinHover and camera or nil)
@@ -1918,11 +1925,14 @@ local function ResumeRendering()
     end
 end
 
-function GeurtsESOBeastMinimap_ToggleVisibility()
+function minimap.ToggleVisibility()
     if not settings then return end
     settings.enabled = not settings.enabled
     ResumeRendering()
 end
+
+-- Earlier HUD versions use this entry point for the minimap hotkey.
+GeurtsESOBeastMinimap_ToggleVisibility = minimap.ToggleVisibility
 
 local function CreateSettingsOptions()
     local function Layout()
@@ -2206,7 +2216,7 @@ local function OnLoad(_, name)
     end
     settings.zoomStep = SliderStep(tonumber(settings.zoomStep) or defaultZoomStep, 0)
     SetPinSizeStep(tonumber(settings.pinSizeStep) or defaultPinSizeStep)
-    questMarkersStyle.Initialize()
+    minimap.questMarkers.Initialize()
     walkingRoutes.Initialize(settings)
     questOffers.InitializeWorldMap(settings.pinFilters.questAvailable)
     CreateUI()

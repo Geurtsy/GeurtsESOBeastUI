@@ -1,6 +1,7 @@
-GeurtsWoodlandModeLayout = {}
+local hud = GeurtsWoodlandHUD
+hud.modeLayout = {}
 
-local editor = GeurtsWoodlandModeLayout
+local editor = hud.modeLayout
 local NAME = "GeurtsWoodlandModeLayout"
 local gamePanels = {buffs = true, quickslots = true, abilities = true, attributes = true}
 

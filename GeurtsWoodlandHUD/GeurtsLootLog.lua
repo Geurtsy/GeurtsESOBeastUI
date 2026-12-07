@@ -1,5 +1,6 @@
-GeurtsWoodlandLootLog = {}
-local log = GeurtsWoodlandLootLog
+local hud = GeurtsWoodlandHUD
+hud.lootLog = {}
+local log = hud.lootLog
 
 local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
@@ -324,15 +325,17 @@ function log:RegisterEvents()
     UpdateCombatState(nil, IsUnitInCombat("player"))
 
     -- Use ESO's loot-history acquisition event once for items, including stacked harvests in the craft bag.
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, function(_, bag, slot, isNew, _, _, change)
-        if not isNew or change <= 0 or (bag ~= BAG_BACKPACK and bag ~= BAG_VIRTUAL) then return end
+    local function RecordItem(_, bag, slot, _, _, _, change)
+        if change <= 0 then return end
         local link = GetItemLink(bag, slot)
         if not link or link == "" then return end
         local detail = bag == BAG_VIRTUAL and "Craft Bag" or "Backpack"
         if IsItemStolen(bag, slot) then detail = detail .. "  ·  Stolen" end
         self:Record("Item", zo_strformat(SI_TOOLTIP_ITEM_NAME, GetItemLinkName(link)), change,
             GetItemLinkInfo(link), detail, link)
-    end)
+    end
+    hud.RegisterInventoryEvent(NAME, BAG_BACKPACK, RecordItem, true)
+    hud.RegisterInventoryEvent(NAME, BAG_VIRTUAL, RecordItem, true)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_QUEST_TOOL_UPDATED, function(_, _, quest, change, icon, _, name)
         self:Record("Quest item", name, change, icon, quest)
     end)
@@ -490,7 +493,7 @@ function log:Anchor()
     local panel, parent = self.panel, self.parent
     local position = self.settings.lootLogPosition
     local minimap = _G.GeurtsESOBeastMinimapWindow
-    local layout = GeurtsWoodlandPanelLayout
+    local layout = hud.panelLayout
     local scale = layout:Scale("loot") * layout:ModeScale()
     local dockWidth = self.dockWidth
     if dockWidth then scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH, self.dockHeight / MIN_HEIGHT) end

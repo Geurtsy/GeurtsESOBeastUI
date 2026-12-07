@@ -1,6 +1,8 @@
 # Geurts ESO Beast UI
 
-An Elder Scrolls Online HUD with player and party frames, companion health, weapon-coloured skill bars, floating effect expiry alerts, and food and repair reminders. Developed with AI assistance.
+Developed with AI assistance.
+
+An Elder Scrolls Online HUD with player and party frames, companion health, weapon-coloured skill bars, floating effect expiry alerts, and food and repair reminders.
 
 ## Windows
 
@@ -89,6 +91,8 @@ Drag **Move** on the left side of the QuickSlot frame to reposition the whole ba
 Open **QuickSlots & Potions** for the assignment lock, low-stock warning, starting picker category and layout reset. **Advanced > QuickSlots** holds picker sizing, sorting, search behavior and tile display details.
 
 ## Publishing an update
+
+Follow the ESOUI coding and release rules in [AGENTS.md](AGENTS.md). The HUD loads without optional libraries. Install LibAddonMenu-2.0 for settings, LibFoodDrinkBuff by Baertram for food and drink data, CQuestTracker by Calamath for quest tooltips, or LibDebugLogger for diagnostics. The HUD and Minimap include IBM Plex Mono under the SIL Open Font License.
 
 Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.addon**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow verifies all three add-on ZIPs with the Windows installer before publishing them with the installer and its version metadata.
 

@@ -1,5 +1,6 @@
-GeurtsWoodlandBoons = {}
-local boons = GeurtsWoodlandBoons
+local hud = GeurtsWoodlandHUD
+hud.boons = {}
+local boons = hud.boons
 local dialogName = "GEURTS_WOODLAND_MUNDUS_BOONS"
 local stoneIcon = "/esoui/art/icons/poi/poi_mundus_complete.dds"
 

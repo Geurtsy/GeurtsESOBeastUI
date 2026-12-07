@@ -1,6 +1,9 @@
+local hud = GeurtsWoodlandHUD
 local trace = GeurtsESOBeastLog.For("HUD", "QuestTravel")
-GeurtsWoodlandQuestTravel = {}
-local travel = GeurtsWoodlandQuestTravel
+hud.questTravel = {}
+-- Older separately installed Minimap releases still read this export.
+GeurtsWoodlandQuestTravel = hud.questTravel
+local travel = hud.questTravel
 
 local LOOKUP_TIMEOUT_MS, LOOKUP_INTERVAL_MS = 3000, 100
 local NAME = "GeurtsWoodlandQuestTravel"

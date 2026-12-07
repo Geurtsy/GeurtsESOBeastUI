@@ -1,6 +1,7 @@
-GeurtsWoodlandChatBox = {}
+local hud = GeurtsWoodlandHUD
+hud.chatBox = {}
 
-local chat = GeurtsWoodlandChatBox
+local chat = hud.chatBox
 local NAME = "GeurtsWoodlandChatBox"
 local NEW_TAB_DIALOG = NAME .. "CreateTab"
 local EMOTE_DIALOG = NAME .. "Emotes"
@@ -1337,7 +1338,7 @@ function chat:MountComposer()
     end
     self.mounted = state
 
-    -- Move the whole native input group so its EditBox keeps its game-owned event handlers.
+    -- Move the native input group to keep ESO’s send handler. If ESO rejects the reparent or anchors, roll back.
     local ok = pcall(function()
         control:SetParent(self.composer)
         if control:GetParent() ~= self.composer then return end

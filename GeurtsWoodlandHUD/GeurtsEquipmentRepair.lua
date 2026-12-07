@@ -1,3 +1,4 @@
+local hud = GeurtsWoodlandHUD
 local NAME = "GeurtsWoodlandEquipmentRepair"
 local HOVER_ALPHA, PRESS_ALPHA = 0.17, 0.32
 local repair = {}
@@ -374,12 +375,17 @@ function repair:Initialize(parent, ui, readCondition)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_SCREEN_RESIZED, FitToScreen)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_COMBAT_STATE, function() self:Refresh() end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, function() self:Refresh() end)
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, function(_, bag)
-        if self.open and (bag == BAG_WORN or IsKitBag(bag)) then self:Refresh() end
+    local function RefreshOpenPanel()
+        if self.open then self:Refresh() end
+    end
+    hud.RegisterInventoryEvent(NAME, BAG_WORN, RefreshOpenPanel)
+    hud.RegisterInventoryEvent(NAME, BAG_BACKPACK, RefreshOpenPanel)
+    hud.RegisterInventoryEvent(NAME, BAG_VENGEANCE, function()
+        if IsCurrentCampaignVengeanceRuleset() then RefreshOpenPanel() end
     end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_ITEM_REPAIR_FAILURE, function(_, reason)
         if self.pending then self:Finish(GetString("SI_ITEMREPAIRREASON", reason)) end
     end)
 end
 
-GeurtsWoodlandEquipmentRepair = repair
+hud.equipmentRepair = repair

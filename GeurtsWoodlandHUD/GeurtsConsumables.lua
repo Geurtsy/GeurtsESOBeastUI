@@ -1,3 +1,4 @@
+local hud = GeurtsWoodlandHUD
 local NAME = "GeurtsWoodlandConsumables"
 local ROWS_PER_PAGE = 7
 local LIST_TOP, ROW_STEP, INSET = 48, 38, 14
@@ -206,9 +207,10 @@ function picker:Initialize(parent, ui)
     FitToScreen()
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_SCREEN_RESIZED, FitToScreen)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, function() self:Refresh() end)
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, function(_, bag)
-        if self.category and IsInventoryBag(bag) then self:Refresh() end
+    hud.RegisterInventoryEvent(NAME, BAG_BACKPACK, function() self:Refresh() end)
+    hud.RegisterInventoryEvent(NAME, BAG_VENGEANCE, function()
+        if IsCurrentCampaignVengeanceRuleset() then self:Refresh() end
     end)
 end
 
-GeurtsWoodlandConsumables = picker
+hud.consumables = picker

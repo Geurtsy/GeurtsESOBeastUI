@@ -1,13 +1,14 @@
-GeurtsWoodlandCombatChat = {}
+local hud = GeurtsWoodlandHUD
+hud.combatChat = {}
 
-local combatChat = GeurtsWoodlandCombatChat
+local combatChat = hud.combatChat
 local INSET_X, INSET_Y = 12, 7
 
 function combatChat:Initialize(root, settings, style)
     self.root, self.settings, self.style = root, settings, style
     self.cards, self.free, self.hooked = {}, {}, {}
     self.receiveStandalone = function(...)
-        if not GeurtsWoodlandChatBox:IsEditing() then self:AddMessage(...) end
+        if not hud.chatBox:IsEditing() then self:AddMessage(...) end
     end
     self.clearStandalone = function() self:ClearCards() end
     local lane = style.Control(root, CT_CONTROL, 1, 1, 0, 0)

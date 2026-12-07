@@ -58,9 +58,11 @@ try {
         if ($declaredVersion -ne $version) { throw "$($asset.name) does not match its manifest version." }
         $apiLine = [regex]::Match($manifestText, '(?m)^## APIVersion:[ \t]*(.+)\r?$').Groups[1].Value
         $apiVersions = $apiLine.Trim() -split '\s+'
-        if ($apiVersions[0] -notmatch '^\d{6}$') { throw "$($asset.name) has no valid APIVersion." }
+        if ($apiVersions.Count -gt 2 -or @($apiVersions | Where-Object { $_ -notmatch '^\d{6}$' }).Count) {
+            throw "$($asset.name) must declare one or two six-digit API versions."
+        }
 
-        $notice = 'This Add-on is not created by, affiliated with or sponsored by ZeniMax Media Inc. or its affiliates. The Elder Scrolls® and related logos are registered trademarks or trademarks of ZeniMax Media Inc. in the United States and/or other countries. All rights reserved.'
+        $notice = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ESO-Addon-Notice.txt') -Raw).TrimEnd()
         $readmePath = "$AddonFolder/README.txt"
         $readme = $archive.GetEntry($readmePath)
         $readmeText = "$($current.UIName) $version"

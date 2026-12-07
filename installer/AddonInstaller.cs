@@ -30,7 +30,8 @@ internal sealed class AddonInstaller(GitHubReleases releases)
         "GeurtsBoons.lua", "GeurtsChatBox.lua", "GeurtsCombatChat.lua", "GeurtsConsumables.lua", "GeurtsDeathRecap.lua", "GeurtsEquipmentRepair.lua", "GeurtsModeLayout.lua",
         "GeurtsHeavyAttack.lua", "GeurtsInteractionPanel.lua", "GeurtsLootLog.lua", "GeurtsPanelLayout.lua",
         "GeurtsQuestTracker.lua", "GeurtsQuestTravel.lua", "GeurtsQuickslots.lua",
-        "HeavyAttackRing.dds", MatrixFont, "IBMPlexMono-OFL.txt", MatrixTexture, "README.txt", DiagnosticsFile,
+        "GeurtsWoodlandHUDNamespace.lua", "HeavyAttackRing.dds", MatrixFont, "IBMPlexMono-OFL.txt",
+        MatrixTexture, "README.txt", DiagnosticsFile,
     ];
     private static readonly string[] MinimapFiles =
     [
@@ -45,7 +46,7 @@ internal sealed class AddonInstaller(GitHubReleases releases)
     [
         BuildSnapshot + ".addon", BuildSnapshot + ".lua", "GeurtsSettingsMenu.lua",
     ];
-    private static readonly string[] CompanionAdditionalFiles = [DiagnosticsFile];
+    private static readonly string[] CompanionAdditionalFiles = [DiagnosticsFile, "README.txt"];
     private static readonly string[] MinimapAdditionalFiles = [.. CompanionAdditionalFiles, "WalkableRoutes.lua"];
     private static readonly string[] LibraryFiles =
     [

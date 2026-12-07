@@ -1,6 +1,7 @@
+local hud = GeurtsWoodlandHUD
 local trace = GeurtsESOBeastLog.For("HUD", "QuestTracker")
-GeurtsWoodlandQuestTracker = {}
-local tracker = GeurtsWoodlandQuestTracker
+hud.questTracker = {}
+local tracker = hud.questTracker
 local NAME = "GeurtsWoodlandHUDQuestTracker"
 local ABANDON_DIALOG = NAME .. "Abandon"
 local DEFAULT_WIDTH, MIN_WIDTH, INSET = 340, 280, 20
@@ -134,7 +135,7 @@ function tracker:SyncAcceptedPins(quests, enabled, global, rebuildVisible)
             if previouslyHidden ~= quest.index or self.rebuiltAll or self.rebuiltQuest[quest.index] then
                 -- The native compass uses these pins. World map breadcrumbs have their own controls.
                 RemoveMapQuestPins(quest.index)
-                if COMPASS and COMPASS.RemoveAreaPinsByQuest then COMPASS:RemoveAreaPinsByQuest(quest.index) end
+                COMPASS:RemoveAreaPinsByQuest(quest.index)
             end
             applied[quest.id] = quest.index
         elseif previouslyHidden or rebuildVisible then
@@ -313,7 +314,7 @@ function tracker:Anchor(position)
     position = position or self.settings.questTrackerPosition
     panel:ClearAnchors()
     if self.dock then
-        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, self.dockGap or GeurtsWoodlandPanelLayout:PanelGap())
+        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, self.dockGap or hud.panelLayout:PanelGap())
     elseif position then
         panel:SetAnchor(TOPLEFT, self.parent, TOPLEFT, position.x, position.y)
     else
@@ -354,7 +355,7 @@ function tracker:UpdateResize()
     self:Render(self.quests, true, self.filterWorldMap)
     self:Anchor(drag.position)
     if self.layoutTarget then
-        GeurtsWoodlandPanelLayout:Arrange(self.layoutTarget)
+        hud.panelLayout:Arrange(self.layoutTarget)
         drag.position = {x = self.panel:GetLeft() - self.parent:GetLeft(), y = self.panel:GetTop() - self.parent:GetTop()}
     end
 end
@@ -383,7 +384,7 @@ end
 
 function tracker:StartResize(horizontal, vertical)
     trace.Event("resize-started", horizontal, vertical)
-    if GeurtsWoodlandPanelLayout:IsLocked() or self.resizeDrag then return end
+    if hud.panelLayout:IsLocked() or self.resizeDrag then return end
     local left, top, right, bottom = self.panel:GetScreenRect()
     local parentLeft, parentTop, parentRight, parentBottom = self.parent:GetScreenRect()
     local parentWidth, parentHeight = self.parent:GetWidth(), self.parent:GetHeight()
@@ -511,7 +512,7 @@ function tracker:TravelToQuest(quest)
     local index = FindQuest(quest.id)
     if not index then return end
     self:HideQuestTooltip()
-    GeurtsWoodlandQuestTravel.Open(index, quest.id)
+    hud.questTravel.Open(index, quest.id)
 end
 
 local function HookJournalLocation()
@@ -598,7 +599,7 @@ local function FooterHeight(markerToggle, viewToggle, hasPages, showExpand)
 end
 
 function tracker:DockScale(width)
-    local scale = self.settings.questTrackerScale / 100 * GeurtsWoodlandPanelLayout:ModeScale()
+    local scale = self.settings.questTrackerScale / 100 * hud.panelLayout:ModeScale()
     return width and math.min(scale, width / MIN_WIDTH) or scale
 end
 
@@ -824,7 +825,7 @@ function tracker:Render(quests, visible, global)
     self.renderVisible = visible
     visible = visible and self.modeFade ~= 0
     panel:SetAlpha(settings.opacity / 100 * (self.modeFade or 1))
-    for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible or GeurtsWoodlandPanelLayout:IsLocked()) end
+    for _, grip in ipairs(self.resizeGrips) do grip:SetHidden(not visible or hud.panelLayout:IsLocked()) end
     panel:SetHidden(not visible)
     if tooltipRow and self.tooltipRow == tooltipRow then
         if settings.showQuestHoverDetails and visible and tooltipRow.quest and tooltipRow.quest.id == tooltipQuestId
@@ -883,10 +884,8 @@ function tracker:Refresh()
     self:SyncCompassMarkerColors(quests)
     self:SyncWorldMap()
     self:Render(quests, (enabled or mode) and self.hudVisible, global)
-    if FOCUSED_QUEST_TRACKER_FRAGMENT then
-        FOCUSED_QUEST_TRACKER_FRAGMENT:SetHiddenForReason(NAME,
-            mode or enabled and #quests > 0 and self.settings.hideStockQuestTracker, 0, 0)
-    end
+    FOCUSED_QUEST_TRACKER_FRAGMENT:SetHiddenForReason(NAME,
+        mode or enabled and #quests > 0 and self.settings.hideStockQuestTracker, 0, 0)
 end
 
 function tracker:SetHUDState(hasCharacter, visible)
@@ -928,13 +927,14 @@ function tracker:RegisterEvents()
         self:QueueRefresh()
     end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INTERFACE_SETTING_CHANGED, function(_, settingType, settingId)
-        if not self.hasCharacter or not self.settings.enabled or settingType ~= SETTING_TYPE_UI then return end
+        if not self.hasCharacter or not self.settings.enabled then return end
         local questModeChanged = settingId == UI_SETTING_COMPASS_ACTIVE_QUESTS
             and tonumber(GetSetting(SETTING_TYPE_UI, UI_SETTING_COMPASS_ACTIVE_QUESTS)) ~= COMPASS_ACTIVE_QUESTS_CHOICE_ON
         local offersReenabled = settingId == UI_SETTING_COMPASS_QUEST_GIVERS and self.filterWorldMap
             and GetSetting_Bool(settingType, settingId)
         if questModeChanged or offersReenabled then self:QueueRefresh() end
     end)
+    EVENT_MANAGER:AddFilterForEvent(NAME, EVENT_INTERFACE_SETTING_CHANGED, REGISTER_FILTER_SETTING_SYSTEM_TYPE, SETTING_TYPE_UI)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerAssistStateChanged", function() self:QueueRefresh() end)
     FOCUSED_QUEST_TRACKER:RegisterCallback("QuestTrackerTrackingStateChanged", function() self:QueueRefresh() end)
     C_MAP_HANDLERS:RegisterCallback("RefreshedSingleQuestPins", function(index)
@@ -957,12 +957,8 @@ function tracker:RegisterEvents()
         local pinType, tag = pin:GetPinTypeAndTag()
         self:SyncWorldMapPinVisibility(pin, pinType, tag)
     end)
-    if WORLD_MAP_QUEST_BREADCRUMBS then
-        WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() self:QueueRefresh() end)
-    end
-    if WORLD_MAP_MANAGER then
-        SecurePostHook(WORLD_MAP_MANAGER, "RefreshSuggestionPins", function() self:SyncWorldMap() end)
-    end
+    WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() self:QueueRefresh() end)
+    SecurePostHook(WORLD_MAP_MANAGER, "RefreshSuggestionPins", function() self:SyncWorldMap() end)
 end
 
 function tracker:Initialize(parent, settings, style, expand)

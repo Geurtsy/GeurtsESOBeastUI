@@ -1,5 +1,7 @@
-GeurtsESOBeastWalkableRoutes = {}
-local routes = GeurtsESOBeastWalkableRoutes
+GeurtsESOBeastMinimap = {}
+local minimap = GeurtsESOBeastMinimap
+minimap.walkingRoutes = {}
+local routes = minimap.walkingRoutes
 routes.color = {0.25, 1, 0.42, 1}
 
 -- Raw world positions use centimeters. Keep traces local to a map and floor.

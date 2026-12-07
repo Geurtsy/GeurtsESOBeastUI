@@ -1,5 +1,8 @@
-GeurtsESOBeastQuestMarkers = {}
-local markers = GeurtsESOBeastQuestMarkers
+local minimap = GeurtsESOBeastMinimap
+minimap.questMarkers = {}
+-- Earlier HUD versions use this flag to select the correct native quest-pin styling.
+GeurtsESOBeastQuestMarkers = minimap.questMarkers
+local markers = minimap.questMarkers
 local trace = GeurtsESOBeastLog.For("Minimap", "QuestMarkers")
 local assetRoot = "/GeurtsESOBeastMinimap/"
 local compassMarkerSize = 32
@@ -277,7 +280,7 @@ end
 
 local function InitializeWorldMapQuestOverlays()
     local updateName = "GeurtsESOBeastWorldMapQuestLine"
-    local routes = GeurtsESOBeastWalkableRoutes
+    local routes = minimap.walkingRoutes
     local route, routeArrow, directLine, destinationLabel, lastPlayer, lastTarget
     local lastPath, lastWidth, lastHeight, lastDX, lastDY
     local questPins, areaReticles, routeDashes = {}, {}, {}
@@ -461,7 +464,7 @@ local function InitializeWorldMapQuestOverlays()
             return
         end
 
-        local offers = GeurtsESOBeastQuestOffers
+        local offers = minimap.questOffers
         local target = offers and offers.GetSelectedWorldMapControl()
         local questIndex
         if not target then
