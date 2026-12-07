@@ -498,7 +498,8 @@ function log:Anchor()
     self:LayoutHeight()
     panel:ClearAnchors()
     if self.dock then
-        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, layout:PanelGap())
+        panel:SetAnchor(TOPRIGHT, self.dock, self.dockTop and TOPRIGHT or BOTTOMRIGHT,
+            self.dockInsetX or 0, self.dockTop or layout:PanelGap())
     elseif position then
         panel:SetAnchor(TOPLEFT, parent, TOPLEFT, position.x, position.y)
     elseif minimap then
@@ -508,14 +509,15 @@ function log:Anchor()
     end
 end
 
-function log:DockTo(anchor, width, height, expanded)
+function log:DockTo(anchor, width, height, expanded, insetX, top)
     if anchor and self.dock == anchor and self.dockWidth == width and self.dockHeight == height
-        and self.dockExpanded == expanded then return end
+        and self.dockExpanded == expanded and self.dockInsetX == insetX and self.dockTop == top then return end
     if self.dock ~= anchor then
         self.face:SetScale(1)
         self.panel:SetClampedToScreen(not anchor)
     end
     self.dock, self.dockWidth, self.dockHeight, self.dockExpanded = anchor, width, height, expanded
+    self.dockInsetX, self.dockTop = insetX, top
     self.expand:SetHidden(not anchor)
     self.expand:SetEnabled(not expanded)
     self.expandLabel:SetText(expanded and "Expanded" or "Expand")

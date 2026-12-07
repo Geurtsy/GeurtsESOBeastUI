@@ -306,7 +306,8 @@ function chat:ApplyAppearance()
         scale = math.min(scale, column / 240)
         width = column / scale
         local defaultHeight = math.min(HEIGHT * 1.25, math.max(HEIGHT, self.root:GetHeight() * 0.5 / scale)) * 1.25
-        height = math.min(defaultHeight * settings.geurtsyChatHeightPercent / 100, self.style.DockHeightLimit() / scale)
+        local preferredHeight = defaultHeight * settings.geurtsyChatHeightPercent / 100 * scale
+        height = math.min(self.style.DockHeight(preferredHeight), self.style.DockHeightLimit()) / scale
     end
     local fontSize = self.native:GetFontSizeFromSetting()
     local font = settings.showMatrixChatFont

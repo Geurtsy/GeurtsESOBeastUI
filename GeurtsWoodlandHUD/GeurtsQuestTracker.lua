@@ -313,7 +313,7 @@ function tracker:Anchor(position)
     position = position or self.settings.questTrackerPosition
     panel:ClearAnchors()
     if self.dock then
-        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, GeurtsWoodlandPanelLayout:PanelGap())
+        panel:SetAnchor(TOPRIGHT, self.dock, BOTTOMRIGHT, 0, self.dockGap or GeurtsWoodlandPanelLayout:PanelGap())
     elseif position then
         panel:SetAnchor(TOPLEFT, self.parent, TOPLEFT, position.x, position.y)
     else
@@ -597,10 +597,11 @@ function tracker:DockScale(width)
     return width and math.min(scale, width / MIN_WIDTH) or scale
 end
 
-function tracker:DockTo(anchor, width, height, expanded)
+function tracker:DockTo(anchor, width, height, expanded, gap)
     if self.dock == anchor and self.dockWidth == width and self.dockHeight == height
-        and self.dockExpanded == expanded then return end
+        and self.dockExpanded == expanded and self.dockGap == gap then return end
     self.dock, self.dockWidth, self.dockHeight, self.dockExpanded = anchor, width, height, expanded
+    self.dockGap = gap
     self.expand:SetHidden(not anchor)
     self.expand:SetEnabled(not expanded)
     self.expandLabel:SetText(expanded and "Expanded" or "Expand")

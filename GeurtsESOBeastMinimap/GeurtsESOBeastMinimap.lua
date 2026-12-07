@@ -196,8 +196,9 @@ local function SetHeaderText(title, zone)
         headerHeight = rowHeight + 2 * padding
     end
 
-    Position(viewport, TOPLEFT, root, TOPLEFT, padding, headerHeight)
-    root:SetHeight(size + headerHeight + footerHeight)
+    local mapX = mode.dockWidth and (panelWidth - size - (settings.showZoomControls and sliderRailWidth or 0)) / 2 or padding
+    Position(viewport, TOPLEFT, root, TOPLEFT, mapX, headerHeight)
+    root:SetHeight(mode.localDockHeight or (size + headerHeight + footerHeight))
 end
 
 local function FrameCorners(panel)
@@ -225,7 +226,7 @@ local function LayoutFooter(textHeight)
         -padding - math.floor((rowHeight - textHeight) / 2))
     Position(mapButton, BOTTOMRIGHT, root, BOTTOMRIGHT, -contentInset,
         -padding - math.floor((rowHeight - 21) / 2))
-    root:SetHeight(size + headerHeight + footerHeight)
+    root:SetHeight(mode.localDockHeight or (size + headerHeight + footerHeight))
 end
 
 local function SetObjectiveText(text)
@@ -257,7 +258,9 @@ local function PositionPanel(savedPosition)
     local hasPosition = type(savedPosition) == "table"
     local maxTop = math.max(0, GuiRoot:GetHeight() - root:GetHeight())
     local top = mode.active and 0 or (hasPosition and ClampInteger(savedPosition.y, 0, maxTop, 0) or 13)
-    if mode.active or not hasPosition then
+    if mode.dockWidth then
+        Position(root, BOTTOMRIGHT, GuiRoot, BOTTOMRIGHT, -mode.dockX, -mode.dockY)
+    elseif mode.active or not hasPosition then
         Position(root, TOPRIGHT, GuiRoot, TOPRIGHT, mode.active and 0 or -5, top)
     else
         local maxLeft = math.max(0, GuiRoot:GetWidth() - root:GetWidth())
@@ -598,7 +601,14 @@ applyLayout = function(requestedSize)
         GuiRoot:GetHeight() - 4 * padding - 64))
     size = ClampInteger(requestedSize, math.min(minSize, limit), limit, math.min(defaultSize, limit))
     panelWidth = size + 2 * padding + railWidth
-    if mode.active then
+    if mode.dockWidth then
+        local scale = math.min(mode.scale, mode.dockWidth / 230, mode.dockHeight / 150)
+        root:SetScale(scale)
+        mode.localDockHeight = mode.dockHeight / scale
+        panelWidth = mode.dockWidth / scale
+        size = math.max(1, math.min(panelWidth - 2 * padding - railWidth,
+            mode.localDockHeight - math.max(headerHeight, 4 * padding + 34) - footerHeight))
+    elseif mode.active then
         panelWidth = panelWidth * 0.85
         local maxViewportHeight = GuiRoot:GetHeight() * 0.70 / root:GetScale() - 4 * padding - 64
         size = math.max(1, math.min(panelWidth - 2 * padding - railWidth, maxViewportHeight))
@@ -860,6 +870,19 @@ end
 
 local function CreateUI()
     root = wm:CreateTopLevelWindow(addonName .. "Window")
+    root.SetGeurtsyDock = function(_, width, height, x, y)
+        if width == mode.dockWidth and height == mode.dockHeight and x == mode.dockX and y == mode.dockY then return end
+        mode.dockWidth, mode.dockHeight, mode.dockX, mode.dockY = width, height, x, y
+        if not width then
+            mode.localDockHeight = nil
+            root:SetScale(mode.scale)
+        end
+        applyLayout(settings.mapSize)
+        if width then
+            Position(root, BOTTOMRIGHT, GuiRoot, BOTTOMRIGHT, -x, -y)
+            if anchorOptions then anchorOptions() end
+        end
+    end
     root:SetDrawLayer(DL_CONTROLS)
     root:SetMouseEnabled(true)
     root:SetClampedToScreen(true)
@@ -2040,6 +2063,7 @@ function mode.Apply(active, progress, scale)
     scale = active and scale or 1
     local changed = active ~= mode.active
     mode.active, mode.progress = active, progress
+    if not active and mode.dockWidth then root:SetGeurtsyDock() end
     if changed then
         for _, grip in ipairs(mode.grips) do grip:SetHidden(active) end
         if active then
