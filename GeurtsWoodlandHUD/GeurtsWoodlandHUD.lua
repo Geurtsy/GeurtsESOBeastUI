@@ -152,7 +152,7 @@ local THEMES = {
 local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
-    geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyChatHeightPercent = 100, geurtsyExpandedRightPanel = "loot",
+    geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyChatHeightPercent = 150, geurtsyExpandedRightPanel = "loot",
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -6747,7 +6747,7 @@ local function RegisterSettings()
             { type = "header", name = "Chat window appearance" },
             Checkbox("Beast ChatBox", "showMatrixChat", "Uses the Beast ChatBox in the Matrix HUD with ESO's built-in typing field."),
             Slider("Geurtsy Mode ChatBox height (%)", "geurtsyChatHeightPercent", 50, 150,
-                "100% is the default height. The ChatBox stays anchored at the bottom and reserves room for the Group panel.",
+                "150% is the default height. The ChatBox stays anchored at the bottom and reserves room for the Group panel.",
                 5, nil, function() return not playerLayout:IsMode() or not settings.showMatrixChat end),
             Checkbox("Matrix chat font", "showMatrixChatFont", "Uses the resource panel's monospace typeface at your chosen chat text size."),
             Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the Beast ChatBox frame."),
@@ -7231,6 +7231,12 @@ local function OnLoaded(_, addonName)
     }
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    if not settings.geurtsyChatHeightDefaultMigrated then
+        if settings.geurtsyChatHeightPercent == 100 then
+            settings.geurtsyChatHeightPercent = DEFAULTS.geurtsyChatHeightPercent
+        end
+        settings.geurtsyChatHeightDefaultMigrated = true
+    end
     if not settings.targetHealthReactionMigrated then
         settings.targetUseReactionHealthColor = DEFAULTS.targetUseReactionHealthColor
         settings.targetHealthReactionMigrated = true
