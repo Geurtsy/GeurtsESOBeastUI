@@ -118,7 +118,8 @@ function chat:ApplyAppearance()
         local column = self.style.DockWidth()
         scale = math.min(scale, column / 240)
         width = column / scale
-        height = math.min(HEIGHT * 1.25, math.max(HEIGHT, self.root:GetHeight() * 0.5 / scale))
+        local previousHeight = math.min(HEIGHT * 1.25, math.max(HEIGHT, self.root:GetHeight() * 0.5 / scale))
+        height = previousHeight * 1.25
     end
     local fontSize = self.native:GetFontSizeFromSetting()
     local font = settings.showMatrixChatFont
