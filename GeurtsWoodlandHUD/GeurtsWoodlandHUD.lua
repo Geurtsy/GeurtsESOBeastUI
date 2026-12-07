@@ -757,7 +757,7 @@ function cursorHotkey:Initialize(parent, anchor, onHide)
     local bind, bindLabel = CreateHudButton(panel, 54, 20, 0, 0, function()
         local layer, category, action = GetActionIndicesFromName(self.action)
         if not layer then return end
-        if GeurtsWoodlandChatBox:IsEditing() then GeurtsWoodlandChatBox:CloseInput(true) end
+        GeurtsWoodlandChatBox:FinishRename(false)
         if KEYBOARD_CHAT_SYSTEM and KEYBOARD_CHAT_SYSTEM:IsTextEntryOpen() then
             KEYBOARD_CHAT_SYSTEM:CloseTextEntry(true)
         end
@@ -6696,7 +6696,7 @@ local function RegisterSettings()
             Slider("Message text size", "combatChatFontSize", 10, 24, nil, nil, nil, CombatCardsDisabled),
             Slider("Combat card opacity (%)", "combatChatOpacity", 20, 100, nil, nil, nil, CombatCardsDisabled),
             { type = "header", name = "Chat window appearance" },
-            Checkbox("Beast ChatBox", "showMatrixChat", "Uses the standalone Beast ChatBox in the Matrix HUD. Turn it off to use ESO chat."),
+            Checkbox("Beast ChatBox", "showMatrixChat", "Uses the Beast ChatBox in the Matrix HUD and opens ESO's composer to send messages."),
             Checkbox("Matrix chat font", "showMatrixChatFont", "Uses the resource panel's monospace typeface at your chosen chat text size."),
             Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the Beast ChatBox frame."),
             Slider("Idle fade amount (%)", "chatFadeAmount", 0, 100,

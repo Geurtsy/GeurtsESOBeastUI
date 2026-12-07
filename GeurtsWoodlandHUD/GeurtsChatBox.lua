@@ -3,7 +3,7 @@ GeurtsWoodlandChatBox = {}
 local chat = GeurtsWoodlandChatBox
 local NAME = "GeurtsWoodlandChatBox"
 local WIDTH, HEIGHT = 402, 232
-local MESSAGE_LIMIT, TAB_LIMIT, COMMAND_LIMIT = 300, 16, 50
+local MESSAGE_LIMIT, TAB_LIMIT = 300, 16
 local TAB_HEIGHT, GAP, SMALL_BUTTON = 21, 4, 26
 
 local function Trim(text)
@@ -16,7 +16,7 @@ end
 
 function chat:Initialize(root, settings, style)
     self.root, self.settings, self.style = root, settings, style
-    self.messages, self.buttons, self.commands, self.hiddenContainers = {}, {}, {}, {}
+    self.messages, self.buttons, self.hiddenContainers = {}, {}, {}
     settings.chatBox = settings.chatBox or {}
     self.saved = settings.chatBox
 
@@ -55,23 +55,13 @@ function chat:Initialize(root, settings, style)
 
     local composer = style.Backdrop(window, 1, 24, 0, 0, colors.panel, colors.border)
     self.composer = composer
-    self.channel, self.channelLabel = style.Button(composer, 91, 20, 2, 2, function()
-        self:OpenChannels()
-    end)
-    self.edit = self:CreateEdit(composer, "Input")
-    self.edit:SetHandler("OnMouseDown", function(_, button)
-        if button == MOUSE_BUTTON_INDEX_LEFT then self:OpenInput() end
-    end)
-    self.edit:SetHandler("OnEnter", function() self.session:SubmitTextEntry() end)
-    self.edit:SetHandler("OnEscape", function() self:CloseInput(false) end)
-    self.edit:SetHandler("OnUpArrow", function() self:RecallCommand(-1) end)
-    self.edit:SetHandler("OnDownArrow", function() self:RecallCommand(1) end)
-    self.edit:SetHandler("OnTextChanged", function(edit)
-        if self.session and edit:HasFocus() then self.session:OnTextEntryChanged(edit:GetText()) end
-    end)
-    for _, event in ipairs({"OnFocusGained", "OnFocusLost"}) do
-        self.edit:SetHandler(event, function() self:RefreshVisibility() end)
-    end
+    self.write, self.writeLabel = style.Button(composer, 1, 20, 0, 0, function()
+        StartChatInput()
+    end, {stretch = true})
+    self.write:ClearAnchors()
+    self.write:SetAnchor(TOPLEFT, composer, TOPLEFT, 2, 2)
+    self.write:SetAnchor(BOTTOMRIGHT, composer, BOTTOMRIGHT, -2, -2)
+    self.writeLabel:SetText("Type a message")
 
     self.rename = self:CreateEdit(composer, "TabName")
     self.rename:SetMaxInputChars(28)
@@ -136,7 +126,6 @@ function chat:ApplyAppearance()
     if self.font ~= font then
         self.font = font
         self.buffer:SetFont(font)
-        self.edit:SetFont(font)
         self.rename:SetFont(font)
     end
     local sides, top, bottom = settings.chatSidePadding, settings.chatTopPadding, settings.chatBottomPadding
@@ -155,9 +144,6 @@ function chat:ApplyAppearance()
         self.buffer:ClearAnchors()
         self.buffer:SetAnchor(TOPLEFT, self.tabBar, BOTTOMLEFT, 1, 5)
         self.buffer:SetAnchor(BOTTOMRIGHT, self.composer, TOPRIGHT, -1, -5)
-        self.edit:ClearAnchors()
-        self.edit:SetAnchor(TOPLEFT, self.composer, TOPLEFT, 98, 3)
-        self.edit:SetAnchor(BOTTOMRIGHT, self.composer, BOTTOMRIGHT, -4, -3)
         self.rename:ClearAnchors()
         self.rename:SetAnchor(TOPLEFT, self.composer, TOPLEFT, 6, 3)
         self.rename:SetAnchor(BOTTOMRIGHT, self.composer, BOTTOMRIGHT, -4, -3)
@@ -294,10 +280,8 @@ function chat:OpenFilters(button, tab)
 end
 
 function chat:BeginRename(index)
-    self:CloseInput(true)
     self.renaming = index or 0
-    self.edit:SetHidden(true)
-    self.channel:SetHidden(true)
+    self.write:SetHidden(true)
     local name = index and self.saved.tabs[index].name or GetString(SI_CHAT_DIALOG_NEW_TAB)
     self.rename:SetText(name)
     self.rename:SetHidden(false)
@@ -312,8 +296,7 @@ function chat:FinishRename(accept)
     self.renaming = nil
     self.rename:LoseFocus()
     self.rename:SetHidden(true)
-    self.edit:SetHidden(false)
-    self.channel:SetHidden(false)
+    self.write:SetHidden(false)
     if accept and name ~= "" then
         if index == 0 then
             index = #self.saved.tabs + 1
@@ -353,132 +336,30 @@ function chat:RenderMessages()
     self.buffer:SetScrollPosition(0)
 end
 
-function chat:OpenChannels()
-    ClearMenu()
-    local session = self.session
-    local switches = {}
-    for channel in pairs(session.channelData) do
-        local switch = session.switchLookup[channel]
-        if switch then switches[#switches + 1] = switch end
-    end
-    table.sort(switches)
-    for _, switch in ipairs(switches) do
-        local data = session.switchLookup[switch]
-        if data and (not data.requires or data.requires(data.id))
-            and not IsChannelCategoryCommunicationRestricted(GetChannelCategoryFromChannel(data.id)) then
-            AddMenuItem(switch, function()
-                if data.target then self:OpenInput(switch .. " ") else self:OpenInput(nil, data.id) end
-            end)
-        end
-    end
-    ShowMenu(self.channel)
-end
-
-function chat:UpdateChannel(data, target)
-    local label = GetChannelName(data.id) or data.name
-    if target then label = target end
-    self.channelLabel:SetText(label)
-    local r, g, b = ZO_ChatSystem_GetCategoryColorFromChannel(data.id)
-    self.edit:SetColor(r, g, b, 1)
-end
-
-function chat:CreateSession(native)
-    local session = setmetatable({
-        channelData = native.channelData, switchLookup = native.switchLookup,
-        targets = native.targets, commandPrefixes = native.commandPrefixes,
-    }, {__index = SharedChatSystem})
-    local edit = self.edit
-    -- Run ESO's channel switch and slash-command dispatcher against the Beast composer.
-    session.textEntry = {
-        GetText = function() return edit:GetText() end,
-        SetText = function(_, text) edit:SetText(text) end,
-        GetCursorPosition = function() return edit:GetCursorPosition() end,
-        SetCursorPosition = function(_, position) edit:SetCursorPosition(math.max(0, position)) end,
-        Close = function() self:CloseInput(false) end,
-        CloseAutoComplete = function() end,
-        AutoCompleteTarget = function() end,
-        SetChannel = function(_, data, target) self:UpdateChannel(data, target) end,
-        AddCommandHistory = function(_, text)
-            if self.commands[#self.commands] ~= text then
-                if #self.commands >= COMMAND_LIMIT then table.remove(self.commands, 1) end
-                self.commands[#self.commands + 1] = text
-            end
-        end,
-    }
-    function session:SetChannel(channel, target)
-        local data = self.channelData[channel]
-        if not data or (target and IsCommunicationRestricted() and not CanCommunicateWith(target)) then return end
-        if channel ~= self.currentChannel or target ~= self.currentTarget then
-            self.lastValidChannel, self.lastValidTarget = self.currentChannel, self.currentTarget
-            self.currentChannel, self.currentTarget = channel, target
-            self.channelRequirement = data.requires
-        end
-        self.textEntry:SetChannel(data, target)
-        GetTrialChatIsRestrictedAndWarn(channel, target)
-    end
-    self.session = session
-    local data, target = native:GetCurrentChannelData()
-    session:SetChannel(data and data.id or native:GetDefaultChatChannel(), target)
-end
-
-function chat:RecallCommand(direction)
-    local oldIndex = self.commandIndex or (#self.commands + 1)
-    if oldIndex > #self.commands then self.commandDraft = self.edit:GetText() end
-    local index = math.max(1, math.min(#self.commands + 1, oldIndex + direction))
-    self.commandIndex = index
-    local text = self.commands[index] or self.commandDraft or ""
-    self.edit:SetText(text, true)
-    self.edit:SetCursorPosition(zo_strlen(text))
-end
-
-function chat:CloseInput(keepText)
-    self.edit:LoseFocus()
-    if not keepText then self.edit:SetText("", true) end
-    self.commandIndex, self.commandDraft = nil, nil
-end
-
-function chat:OpenInput(text, channel, target)
-    if not self.active or self.native:ShouldTextEntryBeBlocked() or GetGuiHidden("ingame")
-        or not DoesGameHaveFocus() or not IsPlayerActivated() then return false end
-    if target and IsCommunicationRestricted() and not CanCommunicateWith(target) then return true end
-    self:FinishRename(false)
-    if channel then self.session:SetChannel(channel, target) end
-    self.control:SetHidden(false)
-    self.edit:TakeFocus()
-    if text ~= nil then
-        self.edit:SetText(text)
-        self.edit:SetCursorPosition(zo_strlen(self.edit:GetText()))
-    end
-    self:RefreshVisibility()
-    return true
-end
-
 function chat:IsEditing()
-    return self.active and (self.edit:HasFocus() or self.renaming ~= nil)
+    return self.active and (self.renaming ~= nil or self.native:IsTextEntryOpen())
+end
+
+function chat:RestoreNative()
+    if not self.hidingNative then return end
+    self.hidingNative = nil
+    self.native.control:SetHidden(self.native:IsHidden())
 end
 
 function chat:HookNative(native)
-    local nativeHidden = native.IsHidden
-    native.IsHidden = function(system)
-        return self.active or nativeHidden(system)
-    end
-    ZO_PreHook(native, "StartTextEntry", function(_, text, channel, target, dontShowHUDWindow)
-        return not dontShowHUDWindow and not self.nativeAutoSend and self:OpenInput(text, channel, target)
+    -- Reveal ESO's own composer before it takes focus. ESO handles the user's send event.
+    ZO_PreHook(native.textEntry, "Open", function()
+        if not self.active then return end
+        self.openingNative = true
+        self:FinishRename(false)
+        self:RestoreNative()
+        self.control:SetHidden(true)
     end)
-    local autoSend = native.AutoSendTextEntry
-    native.AutoSendTextEntry = function(system, ...)
-        self.nativeAutoSend = true
-        autoSend(system, ...)
-        self.nativeAutoSend = false
-    end
-    local nativeInsert = native.HandleTryInsertLink
-    native.HandleTryInsertLink = function(system, link)
-        if self:OpenInput() then
-            self.edit:InsertText(link)
-            return true
-        end
-        return nativeInsert(system, link)
-    end
+    SecurePostHook(native.textEntry, "Open", function()
+        self.openingNative = nil
+        self:RefreshVisibility()
+    end)
+    SecurePostHook(native, "RefreshVisibility", function() self:RefreshVisibility() end)
 end
 
 function chat:SetEnabled(enabled, native, locked)
@@ -486,18 +367,16 @@ function chat:SetEnabled(enabled, native, locked)
     if enabled and not self.native then
         self.native = native
         self:LoadTabs(native)
-        self:CreateSession(native)
         self:HookNative(native)
         self.selected = math.max(1, math.min(self.saved.selected or 1, #self.saved.tabs))
     end
     if enabled ~= self.active then
         self.active = enabled
-        if self.native then self.native:RefreshVisibility() end
         if enabled then
             self:RenderMessages()
         else
             self:FinishRename(false)
-            self:CloseInput(true)
+            self:RestoreNative()
             for control, hidden in pairs(self.hiddenContainers) do control:SetHidden(hidden) end
             self.hiddenContainers = {}
             self.control:SetHidden(true)
@@ -525,8 +404,15 @@ end
 
 function chat:RefreshVisibility()
     if not self.active then return end
-    local editing = self:IsEditing()
-    self.control:SetHidden(self.combat and not editing)
+    local nativeEditing = self.openingNative or self.native:IsTextEntryOpen()
+    if nativeEditing then
+        self:RestoreNative()
+    elseif not self.native.control:IsHidden() then
+        self.hidingNative = true
+        self.native.control:SetHidden(true)
+    end
+    local editing = nativeEditing or self.renaming ~= nil
+    self.control:SetHidden(nativeEditing or (self.combat and not editing))
     if editing and not self.wasEditing and self.onCombatOpen then self.onCombatOpen() end
     self.wasEditing = editing
     local mouse = not self.control:IsHidden() and MouseIsOver(self.control)
