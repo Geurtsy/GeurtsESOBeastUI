@@ -4816,11 +4816,29 @@ function groupLayout:UpdateQueueCommand()
     if timer and self.commandWait:GetText() ~= timer then self.commandWait:SetText(timer) end
 end
 
+function groupLayout.ShareTrackedQuest()
+    if not IsUnitGrouped(PLAYER) then
+        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "Join a group to share a quest.")
+        return
+    end
+    local questIndex = QUEST_JOURNAL_MANAGER:GetFocusedQuestIndex()
+    if not questIndex or not IsValidQuestIndex(questIndex) then
+        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "Track a quest to share it with your group.")
+        return
+    end
+    if not GetIsQuestSharable(questIndex) then
+        ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, "Your tracked quest can't be shared.")
+        return
+    end
+    QUEST_JOURNAL_MANAGER:ShareQuest(questIndex)
+end
+
 function groupLayout:CreateCommands()
     local paddingY, spacing = 10, 6
     local titleHeight, buttonHeight = 15, 21
+    local buttonY = paddingY + titleHeight + spacing
     self.commandGap = 10
-    self.commandsHeight = paddingY * 2 + titleHeight + spacing + buttonHeight
+    self.commandsHeight = buttonY + buttonHeight * 2 + spacing + paddingY
     local panel = Backdrop(groupWindow, GROUP_CARD_WIDTH, self.commandsHeight, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(panel)
     -- Keep the insets and button clear of the group grid's horizontal scaling.
@@ -4828,7 +4846,7 @@ function groupLayout:CreateCommands()
     content:SetAnchorFill(panel)
     local title = Label(content, 200, titleHeight, self.commandInset, paddingY, 12, COLORS.gold, nil, true, true)
     matrix.Caption(title, "Group Commands")
-    local button, label = CreateHudButton(content, 208, buttonHeight, self.commandInset, paddingY + titleHeight + spacing,
+    local button, label = CreateHudButton(content, 208, buttonHeight, self.commandInset, buttonY,
         function() self:ActivateQueueCommand() end, {stretch = true})
     label:SetText("Queue Random Normal Dungeon")
     local decline, declineLabel = CreateHudButton(content, 70, buttonHeight, 0, 0,
@@ -4839,22 +4857,28 @@ function groupLayout:CreateCommands()
     decline:SetHidden(true)
     local wait = Label(content, 100, buttonHeight, 0, 0, 11, COLORS.text, nil, true, true)
     wait:SetHidden(true)
+    local share, shareLabel = CreateHudButton(content, 150, buttonHeight, self.commandInset, buttonY + buttonHeight + spacing,
+        self.ShareTrackedQuest, {stretch = true})
+    shareLabel:SetText("Share Tracked Quest")
     self.commands, self.commandContent, self.commandTitle, self.commandButton, self.commandLabel = panel, content, title, button, label
     self.commandWait, self.commandDecline = wait, decline
+    self.commandShare, self.commandShareLabel = share, shareLabel
     self.groupBounds = WM:CreateControl(nil, groupWindow, CT_CONTROL)
     self.groupBounds:SetHidden(true)
 end
 
 function groupLayout:LayoutCommands(width, height)
     local buttonWidth = math.ceil(self.commandLabel:GetTextWidth()) + 20
+    local shareWidth = math.ceil(self.commandShareLabel:GetTextWidth()) + 20
     local showTimer = self.waitingForQueue or self.dungeonReadyCheck
     local waitWidth = showTimer and (math.ceil(self.commandWait:GetTextWidth()) + 2) or 0
     local rowWidth = buttonWidth + (showTimer and self.commandGap + waitWidth or 0)
     if self.dungeonReadyCheck then rowWidth = rowWidth + self.commandGap + self.commandDecline:GetWidth() end
-    local scale = math.min(1, height / self.commandsHeight, width / (rowWidth + self.commandInset * 2))
+    local scale = math.min(1, height / self.commandsHeight, width / (math.max(rowWidth, shareWidth) + self.commandInset * 2))
     self.commandContent:SetScale(scale)
     self.commandTitle:SetWidth(width / scale - self.commandInset * 2)
     self.commandButton:SetWidth(buttonWidth)
+    self.commandShare:SetWidth(shareWidth)
     if showTimer then self.commandWait:SetWidth(waitWidth) end
 end
 
