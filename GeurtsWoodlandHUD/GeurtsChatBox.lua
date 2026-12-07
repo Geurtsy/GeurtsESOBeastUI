@@ -5,6 +5,7 @@ local NAME = "GeurtsWoodlandChatBox"
 local WIDTH, HEIGHT = 402, 232
 local MESSAGE_LIMIT, TAB_LIMIT = 300, 16
 local TAB_HEIGHT, GAP, SMALL_BUTTON = 21, 4, 26
+local COMPOSER_INSET = 2
 
 local function Trim(text)
     return text:match("^%s*(.-)%s*$")
@@ -55,14 +56,6 @@ function chat:Initialize(root, settings, style)
 
     local composer = style.Backdrop(window, 1, 24, 0, 0, colors.panel, colors.border)
     self.composer = composer
-    self.write, self.writeLabel = style.Button(composer, 1, 20, 0, 0, function()
-        StartChatInput()
-    end, {stretch = true})
-    self.write:ClearAnchors()
-    self.write:SetAnchor(TOPLEFT, composer, TOPLEFT, 2, 2)
-    self.write:SetAnchor(BOTTOMRIGHT, composer, BOTTOMRIGHT, -2, -2)
-    self.writeLabel:SetText("Type a message")
-
     self.rename = self:CreateEdit(composer, "TabName")
     self.rename:SetMaxInputChars(28)
     self.rename:SetHidden(true)
@@ -129,6 +122,8 @@ function chat:ApplyAppearance()
         self.buffer:SetFont(font)
         self.rename:SetFont(font)
     end
+    local composerHeight = math.max(24, self.mounted.control:GetHeight() + 2 * COMPOSER_INSET)
+    if self.composer:GetHeight() ~= composerHeight then self.composer:SetHeight(composerHeight) end
     local sides, top, bottom = settings.chatSidePadding, settings.chatTopPadding, settings.chatBottomPadding
     if scale ~= self.scale or width ~= self.width or height ~= self.height
         or sides ~= self.sides or top ~= self.top or bottom ~= self.bottom then
@@ -281,8 +276,9 @@ function chat:OpenFilters(button, tab)
 end
 
 function chat:BeginRename(index)
+    if self.native:IsTextEntryOpen() then self.native:CloseTextEntry(true) end
     self.renaming = index or 0
-    self.write:SetHidden(true)
+    self.mounted.control:SetHidden(true)
     local name = index and self.saved.tabs[index].name or GetString(SI_CHAT_DIALOG_NEW_TAB)
     self.rename:SetText(name)
     self.rename:SetHidden(false)
@@ -297,7 +293,7 @@ function chat:FinishRename(accept)
     self.renaming = nil
     self.rename:LoseFocus()
     self.rename:SetHidden(true)
-    self.write:SetHidden(false)
+    self.mounted.control:SetHidden(false)
     if accept and name ~= "" then
         if index == 0 then
             index = #self.saved.tabs + 1
@@ -347,14 +343,49 @@ function chat:RestoreNative()
     self.native.control:SetHidden(self.native:IsHidden())
 end
 
+function chat:MountComposer()
+    local control = self.native.textEntry:GetControl()
+    local state = {control = control, parent = control:GetParent(), hidden = control:IsHidden(), anchors = {}}
+    for index = 0, control:GetNumAnchors() - 1 do
+        local anchor = {control:GetAnchor(index)}
+        if anchor[1] then state.anchors[#state.anchors + 1] = anchor end
+    end
+    self.mounted = state
+
+    -- Move the whole native input group so its EditBox keeps its game-owned event handlers.
+    local ok = pcall(function()
+        control:SetParent(self.composer)
+        if control:GetParent() ~= self.composer then return end
+        control:ClearAnchors()
+        control:SetAnchor(TOPLEFT, self.composer, TOPLEFT, COMPOSER_INSET, COMPOSER_INSET)
+        control:SetAnchor(TOPRIGHT, self.composer, TOPRIGHT, -COMPOSER_INSET, COMPOSER_INSET)
+        control:SetHidden(false)
+    end)
+    if ok and control:GetParent() == self.composer then return true end
+    self:RestoreComposer()
+    return false
+end
+
+function chat:RestoreComposer()
+    local state = self.mounted
+    if not state then return end
+    self.mounted = nil
+    local control = state.control
+    if control:GetParent() == self.composer then
+        control:SetParent(state.parent)
+        control:ClearAnchors()
+        for _, anchor in ipairs(state.anchors) do control:SetAnchor(unpack(anchor, 2, 7)) end
+        control:SetHidden(state.hidden)
+    end
+end
+
 function chat:HookNative(native)
-    -- Reveal ESO's own composer before it takes focus. ESO handles the user's send event.
+    -- In combat the Beast window may be hidden until the native input is about to take focus.
     ZO_PreHook(native.textEntry, "Open", function()
         if not self.active then return end
         self.openingNative = true
         self:FinishRename(false)
-        self:RestoreNative()
-        self.control:SetHidden(true)
+        self:RefreshVisibility()
     end)
     SecurePostHook(native.textEntry, "Open", function()
         self.openingNative = nil
@@ -365,6 +396,7 @@ end
 
 function chat:SetEnabled(enabled, native, locked)
     self.locked = locked
+    enabled = enabled and not self.composerUnavailable
     if enabled and not self.native then
         self.native = native
         self:LoadTabs(native)
@@ -372,12 +404,17 @@ function chat:SetEnabled(enabled, native, locked)
         self.selected = math.max(1, math.min(self.saved.selected or 1, #self.saved.tabs))
     end
     if enabled ~= self.active then
+        if enabled and not self:MountComposer() then
+            self.composerUnavailable = true
+            enabled = false
+        end
         self.active = enabled
         if enabled then
             self:RenderMessages()
         else
             self:FinishRename(false)
             self:RestoreNative()
+            self:RestoreComposer()
             for control, hidden in pairs(self.hiddenContainers) do control:SetHidden(hidden) end
             self.hiddenContainers = {}
             self.control:SetHidden(true)
@@ -406,14 +443,12 @@ end
 function chat:RefreshVisibility()
     if not self.active then return end
     local nativeEditing = self.openingNative or self.native:IsTextEntryOpen()
-    if nativeEditing then
-        self:RestoreNative()
-    elseif not self.native.control:IsHidden() then
+    if not self.native.control:IsHidden() then
         self.hidingNative = true
         self.native.control:SetHidden(true)
     end
     local editing = nativeEditing or self.renaming ~= nil
-    self.control:SetHidden(nativeEditing or (self.combat and not editing))
+    self.control:SetHidden(self.combat and not editing)
     if editing and not self.wasEditing and self.onCombatOpen then self.onCombatOpen() end
     self.wasEditing = editing
     local mouse = not self.control:IsHidden() and MouseIsOver(self.control)

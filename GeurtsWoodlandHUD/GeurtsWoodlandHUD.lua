@@ -6696,7 +6696,7 @@ local function RegisterSettings()
             Slider("Message text size", "combatChatFontSize", 10, 24, nil, nil, nil, CombatCardsDisabled),
             Slider("Combat card opacity (%)", "combatChatOpacity", 20, 100, nil, nil, nil, CombatCardsDisabled),
             { type = "header", name = "Chat window appearance" },
-            Checkbox("Beast ChatBox", "showMatrixChat", "Uses the Beast ChatBox in the Matrix HUD and opens ESO's composer to send messages."),
+            Checkbox("Beast ChatBox", "showMatrixChat", "Uses the Beast ChatBox in the Matrix HUD with ESO's built-in typing field."),
             Checkbox("Matrix chat font", "showMatrixChatFont", "Uses the resource panel's monospace typeface at your chosen chat text size."),
             Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the Beast ChatBox frame."),
             Slider("Idle fade amount (%)", "chatFadeAmount", 0, 100,
