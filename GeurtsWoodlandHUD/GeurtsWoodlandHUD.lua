@@ -5301,9 +5301,8 @@ function playerLayout:LayoutMinimapStack()
         return
     end
 
-    local questReserve = math.min(available / 2, questTracker:MinimumDockHeight(width))
-    lootLog:DockTo(minimap, width, available - questReserve)
-    local lootHeight = lootLog.panel:GetBottom() - lootLog.panel:GetTop()
+    local lootHeight = available * 0.75
+    lootLog:DockTo(minimap, width, lootHeight)
     questTracker:DockTo(lootLog.panel, width, available - lootHeight)
 end
 
