@@ -10,6 +10,7 @@ local PANEL_WIDTH, PANEL_HEIGHT = 912, 724
 local VIEWPORT_FRACTION, MAX_WIDTH_RATIO = 0.88, 2
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PLAYER = "player"
+local FILLED_SOUL_GEM_ID, CROWN_SOUL_GEM_ID = 33271, 61080
 local EVENT_COLUMNS = {
     {key = "time", title = "Before death", x = 385, width = 106, color = "muted"},
     {key = "amount", title = "Amount", x = 501, width = 76, bold = true},
@@ -250,7 +251,9 @@ function recap:CreateView()
     local footer = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 128, 0, 0)
     style.Anchor(footer, BOTTOM, panel, 0, -14)
     Backdrop(footer, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
-    self.respawnTitle = Label(footer, "", 28, 6, 856, 28, 18, colors.gold, nil, true)
+    self.respawnTitle = Label(footer, "", 28, 6, 432, 28, 18, colors.gold, nil, true)
+    self.soulGemLabel = Label(footer, "", 473, 6, 181, 28, 15, colors.text, TEXT_ALIGN_RIGHT)
+    self.crownSoulGemLabel = Label(footer, "", 669, 6, 215, 28, 15, colors.gold, TEXT_ALIGN_RIGHT, true)
     self.respawnDetail = Label(footer, "", 28, 34, 856, 32, 15, colors.muted)
     self.respawnButtons = {}
     for index = 1, 3 do
@@ -428,6 +431,21 @@ function recap:UpdateRespawn()
     if self.respawnDetail:GetText() ~= detail then self.respawnDetail:SetText(detail) end
 end
 
+function recap:UpdateSoulGemCounts()
+    if not self.soulGemsDirty then return end
+    self.soulGemsDirty = false
+
+    local counts = {[FILLED_SOUL_GEM_ID] = 0, [CROWN_SOUL_GEM_ID] = 0}
+    for slot = 0, GetBagSize(BAG_BACKPACK) - 1 do
+        local itemId = GetItemId(BAG_BACKPACK, slot)
+        if counts[itemId] then
+            counts[itemId] = counts[itemId] + GetSlotStackSize(BAG_BACKPACK, slot)
+        end
+    end
+    self.soulGemLabel:SetText("Soul Gems  " .. Amount(counts[FILLED_SOUL_GEM_ID]))
+    self.crownSoulGemLabel:SetText("Crown Soul Gems  " .. Amount(counts[CROWN_SOUL_GEM_ID]))
+end
+
 function recap:ActivateRespawn(index)
     if not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
     local shown = self.respawnButtons[index].option
@@ -458,6 +476,7 @@ function recap:Update()
     local toggleText = key and key ~= "" and (key .. "   Hide death screen") or "Hide death screen"
     if self.toggleLabel:GetText() ~= toggleText then self.toggleLabel:SetText(toggleText) end
     self:UpdateRespawn()
+    self:UpdateSoulGemCounts()
     if self.needsRender or self.attacks ~= self.renderedAttacks then
         self:Render()
     end
@@ -475,10 +494,17 @@ function recap:SetOpen(open)
     if open then
         if not self.control then self:CreateView() end
         self.needsRender, self.fadePending = true, true
+        local function MarkSoulGemsDirty() self.soulGemsDirty = true end
+        MarkSoulGemsDirty()
+        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, MarkSoulGemsDirty)
+        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, MarkSoulGemsDirty)
+        EVENT_MANAGER:AddFilterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, REGISTER_FILTER_BAG_ID, BAG_BACKPACK)
         EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end)
         self:Update()
     else
         EVENT_MANAGER:UnregisterForUpdate(NAME)
+        EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE)
+        EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE)
         self.fadePending = nil
         if self.control then
             self.control:SetHidden(true)
