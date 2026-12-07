@@ -7284,7 +7284,8 @@ local function RegisterSettings()
             Slider("Group frame height (%)", "groupHeight", 100, 150),
             { type = "header", name = "HUD placement" },
             Slider("Player distance from bottom", "playerBottom", DEFAULTS.playerBottom, 380),
-            Slider("Group distance from left", "groupLeft", 0, 550), Slider("Group distance from top", "groupTop", 35, 360),
+            Slider("Group distance from left", "groupLeft", 0, 550, "Applies when Geurtsy Mode is off."),
+            Slider("Group distance from top", "groupTop", 35, 360, "Applies when Geurtsy Mode is off."),
             spacing,
             { type = "header", name = "Section offsets" },
             {
