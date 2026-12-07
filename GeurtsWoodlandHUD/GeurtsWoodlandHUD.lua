@@ -151,7 +151,7 @@ local THEMES = {
 local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
-    geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyExpandedRightPanel = "loot",
+    geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyChatHeightPercent = 100, geurtsyExpandedRightPanel = "loot",
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -4460,10 +4460,22 @@ function groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     end
 end
 
+function groupLayout:TopOffset()
+    return playerLayout:IsMode() and math.min(settings.groupTop, root:GetHeight() * 0.5) or settings.groupTop
+end
+
+function groupLayout:ChatHeightLimit()
+    local _, insetY = playerLayout.HudEdgeInset()
+    local _, paddingY = self.FramePadding()
+    local gap = playerLayout.panels:PanelGap()
+    local groupSpace = GROUP_HEADING_HEIGHT + GROUP_CARD_HEIGHT + 2 * paddingY + (GROUP_ROWS_PER_COLUMN - 1) * gap
+    return math.max(1, root:GetHeight() - self:TopOffset() - groupSpace - gap - insetY)
+end
+
 function groupLayout:AnchorWindow()
     groupWindow:ClearAnchors()
     local left = playerLayout:IsMode() and playerLayout.HudEdgeInset() or settings.groupLeft
-    groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, left, settings.groupTop)
+    groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, left, self:TopOffset())
 end
 
 function groupLayout:ConfiguredScale()
@@ -5803,6 +5815,7 @@ local function CreateUI()
         Anchor = AnchorControl, RoundPanel = matrix.RoundPanel, colors = COLORS, font = matrix.font,
         panels = playerLayout.panels, Inset = playerLayout.HudEdgeInset,
         DockWidth = function() return playerLayout:SideColumnWidth() end,
+        DockHeightLimit = function() return groupLayout:ChatHeightLimit() end,
     })
     GeurtsWoodlandCombatChat:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Label = Label, Anchor = AnchorControl,
@@ -6705,6 +6718,9 @@ local function RegisterSettings()
             Slider("Combat card opacity (%)", "combatChatOpacity", 20, 100, nil, nil, nil, CombatCardsDisabled),
             { type = "header", name = "Chat window appearance" },
             Checkbox("Beast ChatBox", "showMatrixChat", "Uses the Beast ChatBox in the Matrix HUD with ESO's built-in typing field."),
+            Slider("Geurtsy Mode ChatBox height (%)", "geurtsyChatHeightPercent", 50, 150,
+                "100% is the default height. The ChatBox stays anchored at the bottom and reserves room for the Group panel.",
+                5, nil, function() return not playerLayout:IsMode() or not settings.showMatrixChat end),
             Checkbox("Matrix chat font", "showMatrixChatFont", "Uses the resource panel's monospace typeface at your chosen chat text size."),
             Slider("Frame opacity (%)", "chatOpacity", 0, 100, "Sets the opacity of the Beast ChatBox frame."),
             Slider("Idle fade amount (%)", "chatFadeAmount", 0, 100,
