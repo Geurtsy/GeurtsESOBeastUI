@@ -153,6 +153,7 @@ local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyChatHeightPercent = 150, geurtsyExpandedRightPanel = "loot",
+    geurtsyAbilityAttributeHeightPercent = 100, geurtsyQuickslotHeightPercent = 100, geurtsyBuffHeightPercent = 100,
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -2252,6 +2253,10 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     end
     local shown = math.min(count, limit, #strip.slots)
     local height = shown > 0 and math.ceil(shown / columns) * step - BUFF_GAP or 0
+    if isPlayerStrip then
+        strip.visibleWidth = shown > 0 and alignment == "center" and (math.min(shown, columns) * step - BUFF_GAP)
+            or strip.width
+    end
     if strip.height ~= height then strip.control:SetHeight(math.max(1, height)) end
     strip.height = height
     local hasEffects = shown > 0
@@ -5048,8 +5053,9 @@ function playerLayout:QuickslotMetrics()
     return width, height, paddingY, gutter
 end
 
-function playerLayout:PlaceQuickslots(x, top, scale, paddingY, gutter)
-    quickslots.background:SetScale(scale)
+function playerLayout:PlaceQuickslots(x, top, scale, paddingY, gutter, frameScale, frameHeight)
+    quickslots.background:SetScale(frameScale or scale)
+    if frameHeight then quickslots.background:SetHeight(frameHeight / frameScale) end
     quickslots.control:SetScale(scale)
     AnchorControl(quickslots.background, TOP, playerWindow, x, top)
     AnchorControl(quickslots.control, TOP, playerWindow, x + gutter * scale / 2, top + paddingY * scale)
@@ -5100,28 +5106,40 @@ function playerLayout:PositionModePanels()
     if buffContentHeight > 0 then
         buffScale = math.min(buffScale, (heightLimit - gaps) / (2 * buffContentHeight))
     end
-    local buffHeight = buffContentHeight * buffScale
-    local available = heightLimit - gaps - buffHeight
+    local available = heightLimit - gaps - buffContentHeight * buffScale
     local rows = 1 + stack
     -- Quick Slots can use up to 60% of a main row's height. Use the bound for the
     -- case that runs out of room first, whether that is its width or its height.
     local maximumFrameHeight = math.max((available - quickHeight * preferredQuickScale) / rows, available / (rows + 0.6))
     local preferredFrameHeight = math.max(skillHeight * skillPreferred, attributeHeight * attributePreferred)
-    local frameHeight = mix(math.min(preferredFrameHeight, maximumFrameHeight), maximumFrameHeight, progress)
-    local quickScale = math.min(preferredQuickScale, 0.6 * frameHeight / quickHeight)
-    local skillScale = math.min(skillPreferred, frameWidth / skillWidth, frameHeight / skillHeight)
-    local attributeScale = math.min(attributePreferred, frameWidth / attributeWidth, frameHeight / attributeHeight)
+    local referenceFrameHeight = mix(math.min(preferredFrameHeight, maximumFrameHeight), maximumFrameHeight, progress)
+    local quickFrameScale = math.min(preferredQuickScale, 0.6 * referenceFrameHeight / quickHeight)
+    local mainHeightScale = settings.geurtsyAbilityAttributeHeightPercent / 100
+    local frameHeight = referenceFrameHeight * mainHeightScale
+    local quickFrameHeight = math.min(quickHeight * quickFrameScale * settings.geurtsyQuickslotHeightPercent / 100,
+        0.9 * frameHeight)
+    local quickScale = math.min(quickFrameScale, quickFrameHeight / quickHeight)
+    local quickInset = (quickFrameHeight / quickScale - quickHeight) / 2
+    local skillScale = math.min(skillPreferred * mainHeightScale, frameWidth / skillWidth, frameHeight / skillHeight)
+    local attributeScale = math.min(attributePreferred * mainHeightScale, frameWidth / attributeWidth, frameHeight / attributeHeight)
+
+    local nameScale = buffScale
+    local nameFrameHeight = nameHeight * nameScale
+    local visibleBuffWidth = playerBuffs.visibleWidth or buffWidth
+    buffScale = math.min(buffScale * settings.geurtsyBuffHeightPercent / 100, widthLimit / visibleBuffWidth)
+    local buffHeight = playerBuffs.height * buffScale + nameFrameHeight
 
     local attributesBottom = (frameHeight + gapY) * stack
     local quickBottom = attributesBottom + frameHeight + gapY
-    local quickTop = quickBottom + quickHeight * quickScale
+    local quickTop = quickBottom + quickFrameHeight
     local totalHeight = quickTop + (buffHeight > 0 and gapY + buffHeight or 0)
     local frameX = (frameWidth + gapX) * (1 - center) / 2
     local dockWidth = frameWidth + 2 * frameX
 
     self:AnchorPlayerWindow(-insetY)
     if playerWindow:GetScale() ~= baseScale then playerWindow:SetScale(baseScale) end
-    playerWindow:SetWidth(math.max(dockWidth, buffWidth * buffScale) * self.widthRatio)
+    local accessoryWidth = math.max(buffWidth * nameScale, visibleBuffWidth * buffScale)
+    playerWindow:SetWidth(math.max(dockWidth, accessoryWidth) * self.widthRatio)
     playerWindow:SetHeight(totalHeight)
 
     local skillFrameWidth = frameWidth / skillScale
@@ -5150,11 +5168,12 @@ function playerLayout:PositionModePanels()
         resource.control:SetHidden(restoredAlpha == 0)
     end
 
-    self:PlaceQuickslots(0, totalHeight - quickTop, quickScale, quickPadding, gutter)
-    playerName:SetScale(buffScale)
+    self:PlaceQuickslots(0, totalHeight - quickTop, quickScale, quickPadding + quickInset, gutter,
+        quickFrameScale, quickFrameHeight)
+    playerName:SetScale(nameScale)
     playerBuffs.control:SetScale(buffScale)
     AnchorControl(playerName, TOP, playerWindow, 0, 0)
-    AnchorControl(playerBuffs.control, TOP, playerWindow, 0, nameHeight * buffScale)
+    AnchorControl(playerBuffs.control, TOP, playerWindow, 0, nameFrameHeight)
     if self.interaction.active then self:PositionStandaloneInteraction() end
 end
 
@@ -6678,6 +6697,14 @@ local function RegisterSettings()
     local function CombatCardsDisabled() return not settings.showCombatChatCards end
     local features = {
         combatDisplay, hotkeys, nativeUI,
+        { name = "Game Panel", controls = {
+            Slider("Abilities and Attributes height (%)", "geurtsyAbilityAttributeHeightPercent", 50, 150,
+                "Sets the shared height of the Ability Bar and Attributes Panel in Geurtsy Mode.", 5),
+            Slider("Quick Slot Bar height (%)", "geurtsyQuickslotHeightPercent", 50, 150,
+                "Sets the Quick Slot Bar height in Geurtsy Mode. It stays shorter than Abilities and Attributes.", 5),
+            Slider("Buff Bar height (%)", "geurtsyBuffHeightPercent", 50, 150,
+                "Changes the height of player buff icons in Geurtsy Mode. Icons stay within the Game Panel width.", 5),
+        } },
         { name = "Player Attributes", controls = {
             Checkbox("Player attributes", "showAttributes", "Magicka, Health, Stamina, and their secondary meters."),
             { type = "header", name = "Resource values" },
