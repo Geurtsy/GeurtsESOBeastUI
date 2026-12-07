@@ -845,15 +845,15 @@ local function CreateCapsule(parent, width, height, x, y, fill)
     return capsule
 end
 
-local function CreateMeter(parent, width, height, x, y, matrixStyle, matrixHeight)
+local function CreateMeter(parent, width, height, x, y, matrixStyle, matrixHeight, gradientAllThemes)
     local frame = CreateCapsule(parent, width, height, x, y)
     local fill = CreateCapsule(frame.control, width - 2, height - 2, 1, 1, true)
     fill.track = frame
     fill.maxWidth = width - 2
     local bounds = controlLayout[fill.control]
     fill.widthRatio = bounds and bounds.layout.widthRatio or 1
-    if matrixStyle then
-        local flat = { gradient = matrixStyle == "gradient" }
+    if matrixStyle or gradientAllThemes then
+        local flat = { gradient = gradientAllThemes or matrixStyle == "gradient", allThemes = gradientAllThemes }
         flat.track = matrix.Solid(frame.control, DL_BACKGROUND, 0.09, 0.20, 0.14, 1)
         flat.track:SetHeight(matrixHeight or height)
         flat.track:SetAnchor(TOPLEFT, frame.control, TOPLEFT, 0, 0)
@@ -878,12 +878,12 @@ local function SetMeter(meter, ratio, red, green, blue, alpha)
     end
     local flat = meter.flat
     if flat then
-        local isMatrix = activePalette == THEMES.matrix
-        flat.track:SetHidden(not isMatrix)
-        meter.track.left:SetHidden(isMatrix)
-        meter.track.middle:SetHidden(isMatrix)
-        meter.track.right:SetHidden(isMatrix)
-        if isMatrix then
+        local useFlat = flat.allThemes or activePalette == THEMES.matrix
+        flat.track:SetHidden(not useFlat)
+        meter.track.left:SetHidden(useFlat)
+        meter.track.middle:SetHidden(useFlat)
+        meter.track.right:SetHidden(useFlat)
+        if useFlat then
             meter.control:SetHidden(true)
             local width = math.max(0, (meter.maxWidth + 2) * widthRatio - 2)
             flat.fill:SetHidden(ratio <= 0)
@@ -3455,10 +3455,18 @@ function groupLayout.PadFrame(background, card)
     if bounds.x ~= -x or bounds.y ~= -y then AnchorControl(background, TOPLEFT, card, -x, -y) end
 end
 
+function groupLayout.CreateMeter(parent, height, x, y, isShield)
+    local meter = CreateMeter(parent, 200, height, x, y, nil, nil, true)
+    if isShield then meter.flat.track:SetCenterColor(0.14, 0.22, 0.32, 1) end
+    return meter
+end
+
+function groupLayout.SetHealth(meter, ratio)
+    SetMeter(meter, ratio, unpack(ThemeColor(COLORS.green)))
+end
+
 function groupLayout.CreateCombatMeters(card)
     local control = Control(card, CT_CONTROL, 200, 47, 8, 58)
-    local shield = CreateMeter(control, 200, 10, 0, 37, "gradient")
-    shield.flat.track:SetCenterColor(0.14, 0.22, 0.32, 1)
     local healthTitle = Label(control, 70, 13, 0, 0, 12, COLORS.green, nil, true)
     healthTitle:SetText("Health")
     local shieldTitle = Label(control, 70, 13, 0, 24, 12, COLORS.shield, nil, true)
@@ -3468,8 +3476,8 @@ function groupLayout.CreateCombatMeters(card)
     control:SetHidden(true)
     return {
         control = control, healthValue = healthValue,
-        health = CreateMeter(control, 200, 11, 0, 13, "gradient"),
-        shield = {value = shieldValue, meter = shield},
+        health = groupLayout.CreateMeter(control, 11, 0, 13),
+        shield = {value = shieldValue, meter = groupLayout.CreateMeter(control, 10, 0, 37, true)},
     }
 end
 
@@ -3538,7 +3546,7 @@ function groupLayout.UpdateCombatMeters(row, unit, current, maximum, status)
     local ratio = Ratio(current, maximum)
     local percent = NumberText(math.floor(ratio * 100 + 0.5)) .. " percent"
     meters.healthValue:SetText(unit and (NumberText(current) .. "  " .. percent) or status)
-    SetMeter(meters.health, ratio, HealthColor(ratio))
+    groupLayout.SetHealth(meters.health, ratio)
     SetShield(meters.shield, unit and ReadShield(unit) or nil, maximum)
     if not unit then meters.shield.value:SetText("Unavailable") end
     groupLayout.FadeModeContent(row)
@@ -3594,14 +3602,14 @@ local function CreateGroupRow(parent)
     AttachHudTooltip({ frame = name, tooltipSetting = "showGroupRoles", showInGeurtsyMode = true })
     local percent = Label(card, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT)
     local buffs = CreateBuffs(card, 7, groupLayout.buffSize, 200, 8, height)
-    local health = CreateMeter(card, 200, 7, 8, 22)
+    local health = groupLayout.CreateMeter(card, 7, 8, 22)
     local shieldControl = Control(card, CT_CONTROL, 200, 21, 8, 31)
     local shieldTitle = Label(shieldControl, 38, 14, 0, 6, 10, COLORS.muted)
     shieldTitle:SetText("Shield")
     local shield = {
         control = shieldControl,
         value = Label(shieldControl, 54, 14, 146, 6, 11, COLORS.text, TEXT_ALIGN_RIGHT),
-        meter = CreateMeter(shieldControl, 200, 5, 0, 0),
+        meter = groupLayout.CreateMeter(shieldControl, 5, 0, 0, true),
     }
     local detailsY = 30 + groupLayout.ShieldSpace()
     local details = Control(card, CT_CONTROL, 200, height - detailsY, 8, detailsY)
@@ -4232,7 +4240,7 @@ local function UpdateGroupPreview()
     row.maximum:SetText(settings.groupMax and "Max " .. NumberText(30000) or "")
     row.shield.control:SetHidden(not settings.showGroupShield)
     if settings.showGroupShield then SetShield(row.shield, 0, 30000) end
-    SetMeter(row.health, ratio, HealthColor(ratio))
+    groupLayout.SetHealth(row.health, ratio)
 
     UpdateGroupHealthAlert(row, lowHealth, now)
     local paddingX, paddingY = groupLayout.FramePadding()
@@ -4348,14 +4356,14 @@ function groupLayout.CreateCompanionRow()
     shieldControl:SetHidden(true)
     local shield = {
         control = shieldControl,
-        meter = CreateMeter(shieldControl, 200, 5, 0, 0),
+        meter = groupLayout.CreateMeter(shieldControl, 5, 0, 0, true),
         value = Label(shieldControl, 70, 14, 130, 5, 11, COLORS.text, TEXT_ALIGN_RIGHT),
     }
     local row = {
         control = control, background = background, cardHeight = height, label = label, shield = shield,
         name = Label(control, 147, 17, 8, 4, 13, COLORS.text, nil, true),
         percent = Label(control, 54, 17, 154, 4, 11, COLORS.text, TEXT_ALIGN_RIGHT, false, true),
-        health = CreateMeter(control, 200, 7, 8, 24, "flat"),
+        health = groupLayout.CreateMeter(control, 7, 8, 24),
         maximum = Label(control, 82, 14, 126, 34, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true),
         buffs = CreateBuffs(control, 7, groupLayout.buffSize, 200, 8, height),
     }
@@ -4445,7 +4453,7 @@ function groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
         self.UpdateCombatMeters(row, maximum > 0 and unit, current, maximum, "Away")
     else
         if row.combatMeters then row.combatMeters.control:SetHidden(true) end
-        SetMeter(row.health, ratio, HealthColor(ratio))
+        self.SetHealth(row.health, ratio)
         if settings.showCompanionShield then
             SetShield(row.shield, maximum > 0 and ReadShield(unit) or nil, maximum)
         end
@@ -4717,7 +4725,7 @@ local function UpdateGroup(now, refreshBuffs)
             row.percent:SetHidden(false)
             row.percent:SetText(hasHealth and (settings.groupPercent and PercentText(ratio) or "") or (online and "Away" or "Offline"))
             row.maximum:SetText(settings.groupMax and hasHealth and "Max " .. NumberText(maximum) or "")
-            SetMeter(row.health, ratio, HealthColor(ratio))
+            groupLayout.SetHealth(row.health, ratio)
             row.shield.control:SetHidden(not settings.showGroupShield)
             if settings.showGroupShield then SetShield(row.shield, hasHealth and ReadShield(unit) or nil, maximum) end
         end
