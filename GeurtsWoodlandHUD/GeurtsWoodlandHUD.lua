@@ -3014,7 +3014,16 @@ function skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
     if not playerLayout:ShowsForCombat(settings.skillExpiryCombatVisibility) then return end
     local floats = skillMotion.floats
     local source = floats.sources[state.actionId]
+    local duration = state.duration
     if source and GetSlotBoundId(source.slot, source.category) == state.actionId then
+        local castSlots = skillMotion.states[source.category]
+        local castState = castSlots and castSlots[source.slot]
+        if castState and castState.active and castState.actionId == state.actionId then
+            -- An ability on both bars can report different timers. Follow the bar that cast it.
+            if (source.category ~= category or source.slot ~= actionSlot)
+                and (GetActionSlotEffectTimeRemaining(source.slot, source.category) or 0) > 0 then return end
+            duration = castState.duration or duration
+        end
         category, actionSlot = source.category, source.slot
     end
     local active = category == activeBar
@@ -3035,7 +3044,7 @@ function skillMotion.FloatExpiry(category, actionSlot, state, now, activeBar)
     floats.pending[#floats.pending + 1] = {
         abilityId = state.actionId, endedAt = now, active = active, category = category,
         name = name and name ~= "" and name or "Ability", key = key and key ~= "" and key or "Unbound",
-        bar = bar, duration = state.duration, icon = GetSlotTexture(actionSlot, category),
+        bar = bar, duration = duration, icon = GetSlotTexture(actionSlot, category),
     }
     skillMotion.AdvanceFloats()
     if not floats.running then
