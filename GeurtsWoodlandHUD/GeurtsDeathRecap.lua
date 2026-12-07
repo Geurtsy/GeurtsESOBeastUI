@@ -29,9 +29,7 @@ local resultKinds = {
 }
 local statKeys = {"damage", "healing", "absorbed"}
 local statTitles = {"Damage taken", "Effective healing", "Damage absorbed"}
-local statColors = {{1, 0.55, 0.54, 1}, {0.53, 0.89, 0.68, 1}, {0.56, 0.78, 1, 1}}
-local ink, muted = {0.94, 0.94, 0.96, 1}, {0.68, 0.70, 0.76, 1}
-local accent = {1, 0.67, 0.54, 1}
+local statColors = {"red", "green", "shield"}
 
 local function Amount(value)
     return ZO_CommaDelimitNumber(value)
@@ -95,90 +93,84 @@ local function ReadAttacks()
     return attacks
 end
 
-local function Solid(parent, color, layer)
-    local control = WINDOW_MANAGER:CreateControl(nil, parent, CT_BACKDROP)
-    control:SetCenterColor(unpack(color))
-    control:SetEdgeColor(0, 0, 0, 0)
-    control:SetDrawLayer(layer or DL_BACKGROUND)
-    return control
-end
-
-local function Label(parent, text, x, y, width, height, font, color, align)
-    local control = WINDOW_MANAGER:CreateControl(nil, parent, CT_LABEL)
-    control:SetAnchor(TOPLEFT, parent, TOPLEFT, x, y)
-    control:SetDimensions(width, height)
-    control:SetFont(font)
-    control:SetColor(unpack(color or ink))
-    control:SetDrawLayer(DL_TEXT)
-    control:SetVerticalAlignment(TEXT_ALIGN_CENTER)
-    control:SetHorizontalAlignment(align or TEXT_ALIGN_LEFT)
-    control:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    control:SetText(text)
-    return control
+function recap:ApplyTheme()
+    if not self.shade then return end
+    local color = self.style.ThemeColor(self.style.colors.counterBackground)
+    self.shade:SetCenterColor(color[1], color[2], color[3], 1)
 end
 
 function recap:CreateView()
+    local style = self.style
+    local colors = style.colors
+    local function Label(parent, text, x, y, width, height, size, color, align, bold)
+        local label = style.Label(parent, width, height, x, y, size, color or colors.text, align, bold, true)
+        label:SetDrawLayer(DL_TEXT)
+        label:SetText(text)
+        return label
+    end
+
     local root = WINDOW_MANAGER:CreateTopLevelWindow(NAME .. "Window")
     root:SetHidden(true)
     root:SetAnchorFill(GuiRoot)
     root:SetDrawTier(DT_HIGH)
     root:SetDrawLayer(DL_OVERLAY)
-    Solid(root, {0.025, 0.018, 0.029, 1}):SetAnchorFill(root)
+    self.shade = WINDOW_MANAGER:CreateControl(nil, root, CT_BACKDROP)
+    self.shade:SetDrawLayer(DL_BACKGROUND)
+    self.shade:SetEdgeColor(0, 0, 0, 0)
+    self.shade:SetAnchorFill(root)
+    self:ApplyTheme()
 
-    local panel = WINDOW_MANAGER:CreateControl(nil, root, CT_CONTROL)
-    panel:SetDimensions(PANEL_WIDTH, PANEL_HEIGHT)
+    local panel = style.Backdrop(root, PANEL_WIDTH, PANEL_HEIGHT, 0, 0, colors.panel, colors.border)
+    panel:ClearAnchors()
     panel:SetAnchor(CENTER, root, CENTER)
-    Solid(panel, {0.060, 0.056, 0.079, 1}):SetAnchorFill(panel)
-    local rule = Solid(panel, {0.96, 0.36, 0.27, 1}, DL_CONTROLS)
-    rule:SetAnchor(TOPLEFT, panel, TOPLEFT)
-    rule:SetDimensions(PANEL_WIDTH, 3)
+    style.RoundPanel(panel)
 
-    Label(panel, "You died", 28, 18, 500, 50, "ZoFontWinH1", accent)
-    self.timer = Label(panel, "", 642, 23, 242, 43, "ZoFontWinH3", ink, TEXT_ALIGN_RIGHT)
-    self.statHeading = Label(panel, "", 28, 72, 856, 25, "ZoFontWinH4", muted)
+    local title = Label(panel, "You died", 28, 18, 500, 50, 34, colors.gold, nil, true)
+    style.Caption(title, "You died")
+    self.timer = Label(panel, "", 642, 23, 242, 43, 18, colors.gold, TEXT_ALIGN_RIGHT, true)
+    style.Backdrop(panel, 856, 2, 28, 70, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
+    self.statHeading = Label(panel, "", 28, 75, 856, 23, 16, colors.muted)
     self.statLabels = {}
     for index, title in ipairs(statTitles) do
         local x = 28 + (index - 1) * 290
-        local card = Solid(panel, {0.100, 0.095, 0.126, 1}, DL_CONTROLS)
-        card:SetAnchor(TOPLEFT, panel, TOPLEFT, x, 103)
-        card:SetDimensions(276, 68)
-        Label(card, title, 12, 5, 252, 23, "ZoFontWinH4", muted)
-        self.statLabels[index] = Label(card, "", 12, 27, 252, 36, "ZoFontWinH2", statColors[index])
+        local card = style.Backdrop(panel, 276, 68, x, 103, colors.counterBackground, colors.border)
+        style.RoundPanel(card, 5, false)
+        Label(card, title, 12, 5, 252, 23, 16, colors.muted)
+        self.statLabels[index] = Label(card, "", 12, 27, 252, 36, 28, colors[statColors[index]], nil, true)
     end
 
-    self.attackHeading = Label(panel, "Attacks leading to death", 28, 189, 535, 29, "ZoFontWinH3")
-    Label(panel, "Before death", 600, 189, 136, 29, "ZoFontWinH4", muted, TEXT_ALIGN_RIGHT)
-    Label(panel, "Damage", 756, 189, 116, 29, "ZoFontWinH4", muted, TEXT_ALIGN_RIGHT)
-    self.emptyMessage = Label(panel, "", 40, 235, 820, 29, "ZoFontWinH4", muted)
+    self.attackHeading = Label(panel, "Attacks leading to death", 28, 189, 535, 29, 18, colors.gold, nil, true)
+    Label(panel, "Before death", 600, 189, 136, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
+    Label(panel, "Damage", 756, 189, 116, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
+    self.emptyMessage = Label(panel, "", 40, 235, 820, 29, 16, colors.muted)
     self.rows = {}
     for index = 1, ATTACK_ROWS do
-        local row = Solid(panel, {0.104, 0.097, 0.121, index % 2 == 0 and 0.42 or 0.9}, DL_CONTROLS)
-        row:SetAnchor(TOPLEFT, panel, TOPLEFT, 28, 225 + (index - 1) * 43)
-        row:SetDimensions(856, 41)
+        local fill = index % 2 == 0 and colors.panel or colors.counterBackground
+        local row = style.Backdrop(panel, 856, 41, 28, 225 + (index - 1) * 43, fill, fill)
+        row:SetDrawLayer(DL_CONTROLS)
         local icon = WINDOW_MANAGER:CreateControl(nil, row, CT_TEXTURE)
         icon:SetAnchor(LEFT, row, LEFT, 7, 0)
         icon:SetDimensions(27, 27)
         icon:SetDrawLayer(DL_TEXT)
         self.rows[index] = {
             control = row, icon = icon,
-            name = Label(row, "", 44, 1, 548, 21, "ZoFontWinH4"),
-            source = Label(row, "", 44, 21, 548, 18, "ZoFontGameSmall", muted),
-            time = Label(row, "", 600, 0, 108, 41, "ZoFontWinH4", muted, TEXT_ALIGN_RIGHT),
-            damage = Label(row, "", 728, 0, 116, 41, "ZoFontWinH3", ink, TEXT_ALIGN_RIGHT),
+            name = Label(row, "", 44, 1, 548, 21, 16, colors.text, nil, true),
+            source = Label(row, "", 44, 21, 548, 18, 14, colors.muted),
+            time = Label(row, "", 600, 0, 108, 41, 16, colors.muted, TEXT_ALIGN_RIGHT),
+            damage = Label(row, "", 728, 0, 116, 41, 18, colors.text, TEXT_ALIGN_RIGHT, true),
         }
     end
 
-    self.loss = Label(panel, "", 28, 495, 500, 35, "ZoFontWinH4", muted)
-    local button = WINDOW_MANAGER:CreateControl(nil, panel, CT_BUTTON)
-    button:SetAnchor(TOPRIGHT, panel, TOPRIGHT, -28, 495)
-    button:SetDimensions(320, 35)
-    button:SetMouseEnabled(true)
-    button:SetHandler("OnClicked", function() self:Close() end)
-    self.closeLabel = Label(button, "", 0, 0, 320, 35, "ZoFontWinH4", accent, TEXT_ALIGN_RIGHT)
+    self.loss = Label(panel, "", 28, 495, 500, 35, 16, colors.muted)
+    local _, closeLabel = style.Button(panel, 260, 35, 624, 495, function() self:Close() end,
+        {rounded = true, text = colors.gold})
+    style.SetLabelSize(closeLabel, 16)
+    self.closeLabel = closeLabel
     self.control, self.panel = root, panel
 end
 
 function recap:Render(now)
+    local style = self.style
     local totals, recorded = self:Summarize()
     self.statHeading:SetText(recorded and "Combat in the last 10 seconds" or "No recent combat events recorded")
     for index, key in ipairs(statKeys) do
@@ -201,7 +193,7 @@ function recap:Render(now)
             row.icon:SetHidden(not attack.icon or attack.icon == "")
             if attack.icon and attack.icon ~= "" then row.icon:SetTexture(attack.icon) end
             row.name:SetText(attack.name)
-            row.name:SetColor(unpack(attack.killingBlow and accent or ink))
+            style.Color(row.name, attack.killingBlow and style.colors.gold or style.colors.text)
             row.source:SetText(attack.source
                 .. (attack.hits > 1 and ("  ·  %d hits"):format(attack.hits) or "")
                 .. (attack.killingBlow and "  ·  Killing blow" or ""))
@@ -301,7 +293,8 @@ function recap:Configure(settings)
     end
 end
 
-function recap:Initialize()
+function recap:Initialize(style)
+    self.style = style
     self.buckets = {}
     local nativeIsOpen = DEATH_RECAP.IsWindowOpen
     DEATH_RECAP.IsWindowOpen = function(manager)

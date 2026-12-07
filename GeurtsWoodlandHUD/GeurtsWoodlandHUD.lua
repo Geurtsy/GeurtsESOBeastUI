@@ -420,6 +420,7 @@ local function ApplyTheme()
         matrix.PaintPanel(backdrop, ThemeColor(colors.center), ThemeColor(colors.edge))
     end
     matrix.Apply()
+    GeurtsWoodlandDeathRecap:ApplyTheme()
 end
 
 local function AnchorControl(control, point, parent, x, y)
@@ -5668,12 +5669,15 @@ local function CreateUI()
     skillPanel:SetMouseEnabled(false)
     skillPanel:SetHidden(true)
     skillBars = { back = CreateSkillRow(playerWindow, 32), active = CreateSkillRow(playerWindow, ACTIVE_SLOT_SIZE) }
-    playerLayout.interaction:Initialize(playerWindow, skillPanel, {
+    local panelStyle = {
         Control = Control, Backdrop = Backdrop, Label = Label, Width = SetLayoutWidth,
         Color = SetThemedColor, Anchor = AnchorControl, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize,
+        ThemeColor = ThemeColor, Caption = matrix.Caption,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
-    })
+    }
+    playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle)
+    GeurtsWoodlandDeathRecap:Initialize(panelStyle)
     GeurtsWoodlandQuestTravel.Initialize(playerLayout.interaction.style, function() return settings.enabled end)
     quickslots = CreateQuickslots(playerWindow)
     GeurtsWoodlandQuickslotPicker:Initialize(root, {
@@ -6896,7 +6900,6 @@ local function OnLoaded(_, addonName)
     end
     playerLayout.inCombat = IsUnitInCombat(PLAYER)
     CreateUI()
-    GeurtsWoodlandDeathRecap:Initialize()
     groupActions.RegisterDialog()
     ApplySettings()
     RegisterSettings()
