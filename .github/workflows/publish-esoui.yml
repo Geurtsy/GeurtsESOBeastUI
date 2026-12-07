@@ -1,0 +1,65 @@
+name: Publish add-ons to ESOUI
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+    secrets:
+      ESOUI_API_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published GitHub release tag (blank selects the latest release)
+        type: string
+      test_only:
+        description: Validate with the ESOUI test endpoint
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    name: ${{ matrix.addon }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - addon: HUD
+            id: 5171
+            folder: GeurtsWoodlandHUD
+            asset: GeurtsESOBeastUI
+          - addon: Minimap
+            id: 5172
+            folder: GeurtsESOBeastMinimap
+            asset: GeurtsESOBeastMinimap
+          - addon: Build Snapshot
+            id: 5173
+            folder: GeurtsBuildSnapshot
+            asset: GeurtsBuildSnapshot
+    concurrency:
+      group: esoui-listing-${{ matrix.id }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Submit the published ZIP to ESOUI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ESOUI_API_TOKEN: ${{ secrets.ESOUI_API_TOKEN }}
+          ESOUI_LISTING: ${{ matrix.id }}
+          ESOUI_FOLDER: ${{ matrix.folder }}
+          ESOUI_ASSET: ${{ matrix.asset }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          TEST_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.test_only }}
+        run: >
+          ./scripts/Publish-ESOUI.ps1 -ListingId $env:ESOUI_LISTING -AddonFolder $env:ESOUI_FOLDER
+          -AssetPrefix $env:ESOUI_ASSET -ReleaseTag $env:RELEASE_TAG -TestOnly:($env:TEST_ONLY -eq 'true')

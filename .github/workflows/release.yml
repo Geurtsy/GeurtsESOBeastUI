@@ -36,3 +36,13 @@ jobs:
           }
           gh release create $env:GITHUB_REF_NAME @packages "artifacts/GeurtsESOBeastUISetup.exe" "artifacts/GeurtsESOBeastUISetup.version.txt" --verify-tag --latest --title "Geurts ESO Beast UI $version" @notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  esoui:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-esoui.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    secrets:
+      ESOUI_API_TOKEN: ${{ secrets.ESOUI_API_TOKEN }}
