@@ -5883,6 +5883,54 @@ function playerLayout:OpenSettings()
     return true
 end
 
+function playerLayout:BuildToolsSettings()
+    local tools = {name = "Geurts Tools", controls = {
+        { type = "description",
+            text = "Geurts Tools requires the separate Geurts Build Snapshot add-on. Install and enable it to capture character builds or export a guild roster." },
+    }}
+    local provider = GeurtsBuildSnapshotSettings
+    if provider then
+        local advanced = {name = tools.name}
+        for _, option in ipairs(provider.GetControls()) do
+            if option.type == "submenu" and option.name == "Advanced" then
+                advanced.controls = option.controls
+            else
+                tools.controls[#tools.controls + 1] = option
+            end
+        end
+        return tools, advanced.controls and advanced
+    end
+
+    local manager = GetAddOnManager()
+    local installed = false
+    for index = 1, manager:GetNumAddOns() do
+        if manager:GetAddOnInfo(index) == "GeurtsBuildSnapshot" then
+            installed = true
+            break
+        end
+    end
+    local loaded = SLASH_COMMANDS["/geurtsbuild"] ~= nil
+    if loaded then
+        tools.controls[#tools.controls + 1] = {type = "description",
+            text = "An older Geurts Build Snapshot is active. Update the add-on and reload the UI to use its settings here."}
+        tools.controls[#tools.controls + 1] = {type = "button", name = "Open Build Snapshot settings", func = function()
+            GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
+        end}
+    elseif installed then
+        tools.controls[#tools.controls + 1] = {type = "description",
+            text = "Geurts Build Snapshot is installed. Enable it in ESO's Add-Ons menu and reload the UI."}
+    else
+        tools.controls[#tools.controls + 1] = {type = "description",
+            text = "Run the ESO Beast installer or extract the separate GeurtsBuildSnapshot ZIP into your AddOns folder. Enable ! Geurts Build Snapshot in ESO and reload the UI."}
+    end
+    if RequestOpenUnsafeURL then
+        tools.controls[#tools.controls + 1] = {type = "button", name = "Open add-on downloads", func = function()
+            RequestOpenUnsafeURL("https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest")
+        end}
+    end
+    return tools
+end
+
 function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, advancedGroups)
     local name = "|c62FFA6Geurts|r ESO Beast"
     local id = KEYBOARD_OPTIONS.currentPanelId
@@ -5897,7 +5945,12 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         local panel = activeCategory and activeCategory.panel
         if not panel or menu.util.GetTopPanel(changed) ~= panel then return end
         for _, control in ipairs(panel.controlsToRefresh) do
-            if control ~= changed and control.UpdateValue then control:UpdateValue() end
+            if control ~= changed then
+                if control.data and control.data.refreshChoices then
+                    control:UpdateChoices(control.data.choices, control.data.choicesValues)
+                end
+                if control.UpdateValue then control:UpdateValue() end
+            end
             if control.UpdateDisabled then control:UpdateDisabled() end
             if control.UpdateWarning then control:UpdateWarning() end
         end
@@ -5947,6 +6000,9 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         end
     end
     local function CreateWindow()
+        local tools, advancedTools = self:BuildToolsSettings()
+        table.insert(features, 1, tools)
+        if advancedTools then advancedGroups[#advancedGroups + 1] = advancedTools end
         local width, height = 888, 830
         local inset, sidebarWidth, contentX, contentY = 24, 208, 258, 76
         local window = WM:CreateTopLevelWindow(ADDON .. "SettingsWindow")
@@ -6167,12 +6223,6 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         local nextY = advancedY + 38
         if SLASH_COMMANDS["/beastmapsettings"] then
             AddSidebarButton({name = "Minimap Settings", action = SLASH_COMMANDS["/beastmapsettings"]}, nextY)
-            nextY = nextY + 38
-        end
-        if SLASH_COMMANDS["/geurtsbuild"] then
-            AddSidebarButton({name = "Build Snapshot Settings", action = function()
-                GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
-            end}, nextY)
         end
         CALLBACK_MANAGER:RegisterCallback("LAM-RefreshPanel", RefreshControls)
         SelectCategory(quickSettings)

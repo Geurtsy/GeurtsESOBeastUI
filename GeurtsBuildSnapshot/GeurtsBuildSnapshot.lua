@@ -38,6 +38,7 @@ local keybindingsDirty = true
 local saved
 local guildChoices, guildValues = {"No preference"}, {0}
 local GUILD_DROPDOWN = ADDON_NAME .. "ExportGuild"
+local THEMED_GUILD_DROPDOWN = ADDON_NAME .. "ThemedExportGuild"
 local defaults = {
     captureOnLogin = true,
     captureOnChange = true,
@@ -483,10 +484,12 @@ local function UpdateGuildChoices()
         guildChoices[#guildChoices + 1] = "Previously selected guild (unavailable)"
         guildValues[#guildValues + 1] = selected
     end
-    local control = _G[GUILD_DROPDOWN]
-    if control then
-        control:UpdateChoices(guildChoices, guildValues)
-        control:UpdateValue()
+    for _, reference in ipairs({GUILD_DROPDOWN, THEMED_GUILD_DROPDOWN}) do
+        local control = _G[reference]
+        if control then
+            control:UpdateChoices(guildChoices, guildValues)
+            control:UpdateValue()
+        end
     end
 end
 
@@ -623,7 +626,7 @@ local function RegisterSettings()
     local function ChangeCaptureIsOff() return not saved.options.captureOnChange end
     local function SetupCaptureIsOff() return ChangeCaptureIsOff() or not saved.options.captureGearChanges end
     local function NoGuildCharacters() return not saved.options.includeGuildCharacters end
-    GeurtsSettingsMenu.Register(ADDON_NAME, {
+    local controls = {
         { type = "description", text = CaptureStatus },
         Checkbox("Capture when entering the world", "captureOnLogin",
             "Update the snapshot on login and after loading into a new area."),
@@ -681,7 +684,23 @@ local function RegisterSettings()
             Checkbox("Reload the UI after guild export", "reloadAfterGuildExport",
                 "Write the guild roster to SavedVariables immediately after a successful export."),
         } },
-    })
+    }
+    GeurtsSettingsMenu.Register(ADDON_NAME, controls)
+    local function CopyForThemedSettings(source)
+        local themed = {}
+        for index, option in ipairs(source) do
+            local copy = {}
+            for key, value in pairs(option) do copy[key] = value end
+            copy.reference = option.reference == GUILD_DROPDOWN and THEMED_GUILD_DROPDOWN or nil
+            copy.refreshChoices = option.reference == GUILD_DROPDOWN or nil
+            if option.controls then copy.controls = CopyForThemedSettings(option.controls) end
+            themed[index] = copy
+        end
+        return themed
+    end
+    GeurtsBuildSnapshotSettings = {
+        GetControls = function() return CopyForThemedSettings(controls) end,
+    }
     if LibAddonMenu2 then
         CALLBACK_MANAGER:RegisterCallback("LAM-PanelOpened", function(panel)
             local control = _G[GUILD_DROPDOWN]

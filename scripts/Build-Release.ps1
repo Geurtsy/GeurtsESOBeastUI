@@ -42,7 +42,7 @@ function New-AddonArchive([string]$Folder, [string]$ArchiveName, [string[]]$File
 $version = Get-AddonVersion 'GeurtsWoodlandHUD'
 if ($Tag -and $Tag -cne "v$version") { throw "Tag $Tag must match the HUD manifest version v$version." }
 $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" @(
-    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsCombatChat.lua', 'GeurtsDeathRecap.lua', 'GeurtsESOBeastLog.lua',
+    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsChatBox.lua', 'GeurtsCombatChat.lua', 'GeurtsDeathRecap.lua', 'GeurtsESOBeastLog.lua',
     'GeurtsInteractionPanel.lua', 'GeurtsLootLog.lua', 'GeurtsPanelLayout.lua',
     'GeurtsQuestTracker.lua', 'GeurtsQuestTravel.lua', 'GeurtsQuickslots.lua', 'GeurtsSettingsMenu.lua',
     'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
@@ -51,6 +51,7 @@ $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" 
     "Geurts ESO Beast UI $version"
     'Extract GeurtsWoodlandHUD to Documents/Elder Scrolls Online/live/AddOns.'
     'Install LibAddonMenu-2.0 for settings, then type /esobeast in ESO.'
+    'Geurts Tools requires the separate Geurts Build Snapshot add-on. Install and enable it, then open Geurts Tools in /esobeast.'
     'Releases and instructions: https://github.com/Geurtsy/GeurtsESOBeastUI'
 )
 
