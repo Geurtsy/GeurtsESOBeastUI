@@ -5,6 +5,7 @@ local NAME = "GeurtsWoodlandDeathRecap"
 local MIN_LOOKBACK, MAX_LOOKBACK = 1, 60
 local MAX_EVENTS = 8192
 local EVENT_ROWS = 6
+local FADE_IN_MS = 2000
 local PANEL_WIDTH, PANEL_HEIGHT = 912, 724
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PLAYER = "player"
@@ -126,6 +127,7 @@ function recap:CreateView()
     root:SetAnchorFill(GuiRoot)
     root:SetDrawTier(DT_HIGH)
     root:SetDrawLayer(DL_OVERLAY)
+    self.fade = ZO_AlphaAnimation:New(root)
     self.shade = WINDOW_MANAGER:CreateControl(nil, root, CT_BACKDROP)
     self.shade:SetDrawLayer(DL_BACKGROUND)
     self.shade:SetEdgeColor(0, 0, 0, 0)
@@ -392,8 +394,8 @@ function recap:Update()
     end
     local visible = (HUD_SCENE:IsShowing() or HUD_UI_SCENE:IsShowing()) and not ZO_Dialogs_IsShowingDialog()
         and (not IsSpectatorCameraActive() or IsResurrectPending())
-    self.control:SetHidden(not visible)
     if not visible then
+        self.control:SetHidden(true)
         self:SuppressNativePrompt(nil)
         return
     end
@@ -410,6 +412,12 @@ function recap:Update()
     if self.needsRender or self.attacks ~= self.renderedAttacks then
         self:Render()
     end
+    if self.fadePending then
+        self.fadePending = nil
+        self.fade:FadeIn(0, FADE_IN_MS, ZO_ALPHA_ANIMATION_OPTION_FORCE_ALPHA)
+    else
+        self.control:SetHidden(false)
+    end
 end
 
 function recap:SetOpen(open)
@@ -417,12 +425,16 @@ function recap:SetOpen(open)
     self.open = open
     if open then
         if not self.control then self:CreateView() end
-        self.needsRender = true
+        self.needsRender, self.fadePending = true, true
         EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end)
         self:Update()
     else
         EVENT_MANAGER:UnregisterForUpdate(NAME)
-        if self.control then self.control:SetHidden(true) end
+        self.fadePending = nil
+        if self.control then
+            self.control:SetHidden(true)
+            self.fade:Stop()
+        end
         self:SuppressNativePrompt(nil)
     end
 end
