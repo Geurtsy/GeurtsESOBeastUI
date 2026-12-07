@@ -314,7 +314,7 @@ local playerLayout = {
 local groupLayout = {
     widthRatio = 1, controls = {}, size = 0, members = {},
     explorationHeight = 178, combatHeight = 68, buffSize = 23,
-    commandsHeight = 48,
+    commandInset = 12,
     combatMetersTop = 29, combatMetersHeight = 32, companionMeterFadeStart = 0.6,
     roleOrder = { [LFG_ROLE_TANK] = 1, [LFG_ROLE_HEAL] = 2, [LFG_ROLE_DPS] = 3 },
     minimumHeight = GROUP_HEADING_HEIGHT + GROUP_ROWS_PER_COLUMN * (GROUP_CARD_HEIGHT + GROUP_ROW_GAP),
@@ -4533,16 +4533,20 @@ function groupLayout.FindPublicDungeon()
 end
 
 function groupLayout:CreateCommands()
+    local paddingY, spacing = 10, 6
+    local titleHeight, buttonHeight = 15, 21
+    self.commandsHeight = paddingY * 2 + titleHeight + spacing + buttonHeight
     local panel = Backdrop(groupWindow, GROUP_CARD_WIDTH, self.commandsHeight, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(panel)
-    local title = Label(panel, 200, 15, 8, 4, 12, COLORS.gold, nil, true, true)
+    -- Keep the insets and button clear of the group grid's horizontal scaling.
+    local content = WM:CreateControl(nil, panel, CT_CONTROL)
+    content:SetAnchorFill(panel)
+    local title = Label(content, 200, titleHeight, self.commandInset, paddingY, 12, COLORS.gold, nil, true, true)
     matrix.Caption(title, "Group Commands")
-    -- Keep the button clear of the group grid's horizontal scaling.
-    local buttonLayer = WM:CreateControl(nil, panel, CT_CONTROL)
-    buttonLayer:SetAnchorFill(panel)
-    local button, label = CreateHudButton(buttonLayer, 160, 21, 8, 21, self.FindPublicDungeon, {stretch = true})
+    local button, label = CreateHudButton(content, 160, buttonHeight, self.commandInset, paddingY + titleHeight + spacing,
+        self.FindPublicDungeon, {stretch = true})
     label:SetText("Find Public Dungeon")
-    self.commands, self.commandButton, self.commandLabel = panel, button, label
+    self.commands, self.commandTitle, self.commandButton, self.commandLabel = panel, title, button, label
 end
 
 function groupLayout:DockedPerformance()
@@ -4673,7 +4677,9 @@ function groupLayout:PositionFrames()
     end
     local width = math.max(1, columnX + columnWidth - columnGap)
     if controlLayout[self.commands].width ~= width then SetLayoutWidth(self.commands, width) end
-    local commandWidth = math.max(1, math.min(width * widthRatio - 16, math.ceil(self.commandLabel:GetTextWidth()) + 20))
+    local contentWidth = math.max(1, width * widthRatio - self.commandInset * 2)
+    if self.commandTitle:GetWidth() ~= contentWidth then self.commandTitle:SetWidth(contentWidth) end
+    local commandWidth = math.min(contentWidth, math.ceil(self.commandLabel:GetTextWidth()) + 20)
     if self.commandButton:GetWidth() ~= commandWidth then self.commandButton:SetWidth(commandWidth) end
     groupWindow:SetWidth(width * widthRatio)
     groupWindow:SetHeight(totalHeight)
