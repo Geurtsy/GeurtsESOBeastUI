@@ -888,6 +888,7 @@ local function CreateMeter(parent, width, height, x, y, matrixStyle, matrixHeigh
 end
 
 local function SetMeter(meter, ratio, red, green, blue, alpha)
+    meter.fillRatio = ratio
     local bounds = controlLayout[meter.control]
     local widthRatio = bounds and bounds.layout.widthRatio or 1
     if widthRatio ~= meter.widthRatio then
@@ -948,52 +949,72 @@ function playerLayout.ResizeMeter(meter, width)
     local fillBounds = controlLayout[meter.control]
     if fillBounds then fillBounds.width = meter.maxWidth end
     local trackBounds = controlLayout[meter.track.control]
-    if trackBounds then
-        trackBounds.width = width
-        width = width * trackBounds.layout.widthRatio
+    local widthRatio = trackBounds and trackBounds.layout.widthRatio or 1
+    if trackBounds then trackBounds.width = width end
+    SetCapsuleWidth(meter.track, width * widthRatio)
+    local flat = meter.flat
+    if flat and not flat.track:IsHidden() then meter.track.middle:SetHidden(true) end
+    if meter.fillRatio then
+        SetCapsuleWidth(meter, math.max(1, meter.maxWidth * widthRatio * meter.fillRatio))
+        if flat then flat.fill:SetWidth(math.max(1, (width * widthRatio - 2) * meter.fillRatio)) end
     end
-    SetCapsuleWidth(meter.track, width)
 end
 
-local function ResizeResource(resource, width)
+local function ResizeResource(resource, width, titleReserve)
+    if controlLayout[resource.control].width == width then return end
+    local valueWidth = math.min(52, width / 2)
     SetLayoutWidth(resource.control, width)
-    SetLayoutWidth(resource.title, width - 44)
-    SetLayoutX(resource.value, width - 52)
+    SetLayoutWidth(resource.title, math.max(1, width - (titleReserve or 44)))
+    SetLayoutWidth(resource.value, valueWidth)
+    SetLayoutX(resource.value, width - valueWidth)
     if resource.detail then SetLayoutWidth(resource.detail, width) end
     playerLayout.ResizeMeter(resource.meter, width)
 end
 
-local function ResizeAttributeLayout(view, progress, skillWidth, skillHeight)
-    local healthWidth = HealthSectionWidth()
-    local layoutWidth = ResourceLayoutWidth(healthWidth)
-    local health, stamina = view.primary[2], view.primary[3]
-    if controlLayout[health.control].width ~= healthWidth then
-        ResizeResource(health, healthWidth)
-        ResizeResource(view.shield, healthWidth)
-        SetLayoutX(view.mount.control, RESOURCE_SIDE_WIDTH + healthWidth + 2 * RESOURCE_GAP)
-    end
+local function ResizeAttributeLayout(view, contentWidth, rowProgress, columnProgress, explorationHeight)
+    local healthWidth, sideWidth = HealthSectionWidth(), RESOURCE_SIDE_WIDTH
+    local defaultWidth = ResourceLayoutWidth(healthWidth)
+    local layoutWidth = contentWidth or defaultWidth
     local paddingX, paddingY = playerLayout:AttributePadding()
-    local staminaX, staminaY = RESOURCE_SIDE_WIDTH + healthWidth + 2 * RESOURCE_GAP, 0
-    local xpX, xpY = 0, 42 * playerLayout.attributeHeightScale
-    if progress then
+    local secondaryY = 42 * playerLayout.attributeHeightScale
+    local magicka, health, stamina = unpack(view.primary)
+    local staminaY, xpX, xpY = 0, 0, secondaryY
+
+    if contentWidth then
+        local columnScale = (layoutWidth - 2 * RESOURCE_GAP) / (defaultWidth - 2 * RESOURCE_GAP)
+        sideWidth, healthWidth = sideWidth * columnScale, healthWidth * columnScale
+    end
+    local healthX = sideWidth + RESOURCE_GAP
+    local mountX = healthX + healthWidth + RESOURCE_GAP
+    local staminaX, movementWidth = mountX, sideWidth
+    if contentWidth then
         local mix = playerLayout.mode.Mix
-        local explorationWidth = skillWidth - 2 * paddingX
-        local contentX = (explorationWidth - 2 * RESOURCE_SIDE_WIDTH - RESOURCE_GAP) / 2
-        local contentY = (skillHeight * playerLayout.attributeHeightScale - 2 * paddingY - stamina.control:GetHeight()) / 2
-        layoutWidth = mix(explorationWidth, layoutWidth, progress)
-        staminaX, staminaY = mix(contentX, staminaX, progress), mix(contentY, staminaY, progress)
-        xpX, xpY = mix(contentX + RESOURCE_SIDE_WIDTH + RESOURCE_GAP, xpX, progress), mix(contentY, xpY, progress)
+        local splitWidth = (layoutWidth - RESOURCE_GAP) / 2
+        local explorationY = (explorationHeight - 2 * paddingY - stamina.control:GetHeight()) / 2
+        movementWidth = mix(splitWidth, sideWidth, columnProgress)
+        staminaX = mix(0, staminaX, columnProgress)
+        xpX = mix(splitWidth + RESOURCE_GAP, 0, columnProgress)
+        staminaY = mix(explorationY, staminaY, rowProgress)
+        xpY = mix(explorationY, xpY, rowProgress)
     end
-    local staminaBounds = controlLayout[stamina.control]
-    if staminaBounds.x ~= staminaX or staminaBounds.y ~= staminaY then
-        AnchorControl(stamina.control, TOPLEFT, view.card, staminaX, staminaY)
+
+    ResizeResource(magicka, sideWidth)
+    ResizeResource(health, healthWidth)
+    ResizeResource(stamina, movementWidth, view.showingMount and 32 or 44)
+    ResizeResource(view.xp, movementWidth)
+    ResizeResource(view.shield, healthWidth)
+    ResizeResource(view.mount, sideWidth)
+    for _, section in ipairs({
+        {health, healthX, 0}, {stamina, staminaX, staminaY}, {view.xp, xpX, xpY},
+        {view.shield, healthX, secondaryY}, {view.mount, mountX, secondaryY},
+    }) do
+        local resource, x, y = unpack(section)
+        local bounds = controlLayout[resource.control]
+        if bounds.x ~= x or bounds.y ~= y then AnchorControl(resource.control, TOPLEFT, view.card, x, y) end
     end
-    local xpBounds = controlLayout[view.xp.control]
-    if xpBounds.x ~= xpX or xpBounds.y ~= xpY then
-        AnchorControl(view.xp.control, TOPLEFT, view.card, xpX, xpY)
-    end
+
     if controlLayout[view.card].width ~= layoutWidth then SetLayoutWidth(view.card, layoutWidth) end
-    if not progress then
+    if not contentWidth then
         if controlLayout[view.control].width ~= layoutWidth then SetLayoutWidth(view.control, layoutWidth) end
         local cardBounds = controlLayout[view.card]
         if cardBounds.y ~= 0 then AnchorControl(view.card, TOP, view.control, 0, 0) end
@@ -2553,17 +2574,27 @@ function skillMotion.PositionTiles(row)
     local squareScale = math.min(1, widthRatio)
     local yPadding = math.max(0, size * (squareScale * maxScale - 1) / 2)
     local x = 0
+    local firstCenter, step
+    if row.frameContentWidth then
+        local firstScale = controlLayout[row.slots[1].frame].motionScale or 1
+        local lastScale = controlLayout[row.slots[SKILL_SLOTS].frame].motionScale or 1
+        local iconWidth = size * squareScale / widthRatio
+        firstCenter = iconWidth * firstScale / 2
+        local lastCenter = row.frameContentWidth - iconWidth * lastScale / 2
+        step = (lastCenter - firstCenter) / (SKILL_SLOTS - 1)
+    end
     for index, slot in ipairs(row.slots) do
         if index == SKILL_SLOTS then x = x + SKILL_SLOT_GAP end
         local scale = controlLayout[slot.frame].motionScale or 1
         local xPadding = math.max(0, size * (squareScale * scale / widthRatio - 1) / 2)
-        AnchorControl(slot.cell, TOPLEFT, row.control, x + xPadding, yPadding)
-        AnchorControl(slot.key, TOPLEFT, row.control, x + xPadding - 2, size + 2 * yPadding)
+        local slotX = firstCenter and firstCenter + (index - 1) * step - size / 2 or x + xPadding
+        AnchorControl(slot.cell, TOPLEFT, row.control, slotX, yPadding)
+        AnchorControl(slot.key, TOPLEFT, row.control, slotX - 2, size + 2 * yPadding)
         x = x + size + 2 * xPadding + gap
     end
     row.width = x - gap
     row.height = size + row.keyHeight + 2 * yPadding
-    SetLayoutWidth(row.control, row.width)
+    SetLayoutWidth(row.control, row.frameContentWidth or row.width)
     row.control:SetHeight(row.height)
     row.layoutKeyHeight, row.layoutWidthRatio, row.layoutMatrix = row.keyHeight, widthRatio, isMatrix
 end
@@ -3240,7 +3271,8 @@ local function UpdateAttributes(view, level, now, previewHealth)
         local caption = mounted and "Mount Stamina" or "Stamina"
         local title = view.primary[3].title
         matrix.Caption(title, caption)
-        SetLayoutWidth(title, RESOURCE_SIDE_WIDTH - (mounted and 32 or 44))
+        local width = controlLayout[view.primary[3].control].width
+        SetLayoutWidth(title, math.max(1, width - (mounted and 32 or 44)))
         view.showingMount = mounted
     end
     local healthRatio, magickaRatio, staminaRatio
@@ -4965,10 +4997,16 @@ function playerLayout:SkillPanelMetrics(measureOnly)
         if controlLayout[skillPanel].width ~= width then SetLayoutWidth(skillPanel, width) end
         skillPanel:SetHeight(height)
     end
-    return width, height, activeY, paddingY
+    return width, height, activeY, paddingY, paddingX
 end
 
-function playerLayout:PlaceSkillPanel(x, top, scale, activeY, paddingY)
+function playerLayout:PlaceSkillPanel(x, top, scale, activeY, paddingY, contentWidth)
+    for _, row in ipairs({skillBars.active, skillBars.back}) do
+        if row.frameContentWidth ~= contentWidth then
+            row.frameContentWidth = contentWidth
+            if row.keyHeight then skillMotion.PositionTiles(row) end
+        end
+    end
     skillPanel:SetScale(scale)
     skillBars.active.control:SetScale(scale)
     skillBars.back.control:SetScale(scale)
@@ -5022,11 +5060,14 @@ function playerLayout:PositionModePanels()
     local widthLimit = root:GetWidth() * 0.366 / (baseScale * self.widthRatio)
     local heightLimit = (root:GetHeight() * 0.105 - insetY) / baseScale
     if widthLimit <= gapX or heightLimit <= 3 * gapY then return end
-    local skillWidth, skillHeight, activeY, skillPadding = self:SkillPanelMetrics(true)
+    local skillWidth, skillHeight, activeY, skillPadding, skillPaddingX = self:SkillPanelMetrics(true)
     local paddingX, paddingY = self:AttributePadding()
-    local explorationSkillHeight = skillBars.active.height + 2 * skillPadding
-    local attributeWidth = ResizeAttributeLayout(resources, progress, skillWidth, explorationSkillHeight) + 2 * paddingX
-    local attributeHeight = mix(explorationSkillHeight * self.attributeHeightScale, resources.alertHeight + 2 * paddingY, progress)
+    local explorationHeight = (skillBars.active.height + 2 * skillPadding) * self.attributeHeightScale
+    local attributeWidth = mix(skillWidth, ResourceLayoutWidth(HealthSectionWidth()) + 2 * paddingX, progress)
+    -- Separate the two rows before Stamina and XP move across each other.
+    local rowProgress = alertResize.Ease(Clamp(progress / 0.5, 0, 1))
+    local columnProgress = alertResize.Ease(Clamp((progress - 0.5) / 0.35, 0, 1))
+    local attributeHeight = mix(explorationHeight, resources.alertHeight + 2 * paddingY, rowProgress)
 
     -- Lift Attributes clear of Abilities before moving both frames to the center.
     local stack = alertResize.Ease(Clamp(progress / 0.6, 0, 1))
@@ -5076,10 +5117,12 @@ function playerLayout:PositionModePanels()
     if controlLayout[skillPanel].width ~= skillFrameWidth then SetLayoutWidth(skillPanel, skillFrameWidth) end
     skillPanel:SetHeight(frameHeight / skillScale)
     local skillInset = (frameHeight / skillScale - skillHeight) / 2
-    self:PlaceSkillPanel(-frameX, totalHeight - frameHeight, skillScale, activeY + skillInset, skillPadding + skillInset)
+    self:PlaceSkillPanel(-frameX, totalHeight - frameHeight, skillScale, activeY + skillInset,
+        skillPadding + skillInset, skillFrameWidth - 2 * skillPaddingX)
 
     local attributeFrameWidth = frameWidth / attributeScale
     local attributeFrameHeight = frameHeight / attributeScale
+    ResizeAttributeLayout(resources, attributeFrameWidth - 2 * paddingX, rowProgress, columnProgress, explorationHeight)
     if controlLayout[resources.control].width ~= attributeFrameWidth then SetLayoutWidth(resources.control, attributeFrameWidth) end
     if controlLayout[resources.background].width ~= attributeFrameWidth then SetLayoutWidth(resources.background, attributeFrameWidth) end
     resources.control:SetHeight(attributeFrameHeight)
@@ -5090,7 +5133,7 @@ function playerLayout:PositionModePanels()
     AnchorControl(resources.background, TOP, resources.control, 0, 0)
     AnchorControl(resources.card, TOP, resources.control, 0, paddingY + (attributeFrameHeight - attributeHeight) / 2)
 
-    local restoredAlpha = alertResize.Ease(Clamp((progress - 0.25) / 0.75, 0, 1))
+    local restoredAlpha = alertResize.Ease(Clamp((progress - 0.85) / 0.15, 0, 1))
     for _, resource in ipairs({resources.primary[1], resources.primary[2], resources.shield}) do
         resource.control:SetAlpha(restoredAlpha)
         resource.control:SetHidden(restoredAlpha == 0)
