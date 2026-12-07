@@ -5467,7 +5467,7 @@ function playerLayout:LayoutMinimapStack()
     local lootLog = self.lootLog
     local gap = self.panels:PanelGap()
     local insetX, insetY = self.HudEdgeInset()
-    if minimap and not minimap.hasCustomGeurtsyPosition then
+    if minimap then
         self:AnchorPanelAt(minimap, GuiRoot, {point = TOPRIGHT, x = -insetX, y = insetY})
     end
     if self:IsMode() then self:SizePerformanceMonitor() end
