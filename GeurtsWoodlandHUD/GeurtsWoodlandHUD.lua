@@ -723,7 +723,8 @@ local function CreateHudButton(parent, width, height, x, y, onClick, style)
     button:SetClickSound(HUD_CLICK_SOUND)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
     matrix.CreateButtonBackdrop(button, width, height, style)
-    local label = Label(button, width, height, 0, 0, 11, style and style.text or COLORS.text, TEXT_ALIGN_CENTER, true, true)
+    local fontSize = style and style.fontSize or 11
+    local label = Label(button, width, height, 0, 0, fontSize, style and style.text or COLORS.text, TEXT_ALIGN_CENTER, true, true)
     if style and style.stretch then
         label:ClearAnchors()
         label:SetAnchorFill(button)

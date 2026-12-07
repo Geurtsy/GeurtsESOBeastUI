@@ -5,7 +5,11 @@ local NAME = "GeurtsWoodlandChatBox"
 local HISTORY_SAVED_VARIABLES = "GeurtsWoodlandHUDChatHistory"
 local WIDTH, HEIGHT = 402, 232
 local MESSAGE_LIMIT, TAB_LIMIT = 300, 16
-local TAB_HEIGHT, GAP, SMALL_BUTTON = 21, 4, 26
+local BUTTON_HEIGHT, GAP, ICON_WIDTH = 30, 5, 34
+local TAB_MIN_WIDTH, TAB_MAX_WIDTH = 68, 124
+local FILTER_WIDTH, COMPACT_FILTER_WIDTH = 136, 74
+local BUTTON_STYLE = {stretch = true, fontSize = 14}
+local ICON_STYLE = {stretch = true, fontSize = 17}
 local COMPOSER_INSET = 2
 local TIMESTAMP_COLOR = "|c91B6A3"
 
@@ -80,18 +84,18 @@ function chat:Initialize(root, settings, style)
     style.RoundPanel(frame)
     self.frame = frame
 
-    self.tabBar = style.Control(window, CT_CONTROL, 1, TAB_HEIGHT, 0, 0)
-    self.plus, self.plusLabel = style.Button(self.tabBar, SMALL_BUTTON, TAB_HEIGHT, 0, 0, function()
+    self.tabBar = style.Control(window, CT_CONTROL, 1, BUTTON_HEIGHT, 0, 0)
+    self.plus, self.plusLabel = style.Button(self.tabBar, ICON_WIDTH, BUTTON_HEIGHT, 0, 0, function()
         if #self.saved.tabs < TAB_LIMIT then self:BeginRename(nil) end
-    end)
+    end, ICON_STYLE)
     self.plusLabel:SetText("+")
-    self.more, self.moreLabel = style.Button(self.tabBar, SMALL_BUTTON, TAB_HEIGHT, 0, 0, function()
+    self.more, self.moreLabel = style.Button(self.tabBar, ICON_WIDTH, BUTTON_HEIGHT, 0, 0, function()
         self:OpenOverflow()
-    end)
+    end, ICON_STYLE)
     self.moreLabel:SetText("…")
-    self.filterButton, self.filterLabel = style.Button(self.tabBar, 104, TAB_HEIGHT, 0, 0, function()
+    self.filterButton, self.filterLabel = style.Button(self.tabBar, FILTER_WIDTH, BUTTON_HEIGHT, 0, 0, function()
         if self.filterTab then self:CloseFilters() else self:OpenFilters(self.saved.tabs[self.selected]) end
-    end, {stretch = true})
+    end, BUTTON_STYLE)
 
     self.buffer = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "Messages", window, "ZO_KeyboardChatBuffer")
     self.buffer:SetLinkEnabled(true)
@@ -218,25 +222,39 @@ end
 function chat:LayoutTabs()
     local tabs = self.saved.tabs
     local rowWidth = self.width - 2 * self.sides
-    local fullLabel = rowWidth >= 285
-    local filterWidth = fullLabel and 104 or 62
+    local oneIcon = ICON_WIDTH + GAP
+    local twoIcons = ICON_WIDTH + oneIcon
+    local minTabsWidth = TAB_MIN_WIDTH + GAP + (#tabs > 1 and twoIcons or ICON_WIDTH)
+    local fullLabel = rowWidth >= 300
+    local filterWidth = fullLabel and FILTER_WIDTH or COMPACT_FILTER_WIDTH
     local available = rowWidth - filterWidth - GAP
+    local filterY = 0
+    if available < minTabsWidth then
+        available, filterWidth, fullLabel = rowWidth, FILTER_WIDTH, true
+        filterY = BUTTON_HEIGHT + GAP
+    end
+    self.tabBar:SetHeight(BUTTON_HEIGHT + filterY)
     self.filterButton:SetWidth(filterWidth)
     self.filterButton:ClearAnchors()
-    self.filterButton:SetAnchor(RIGHT, self.tabBar, RIGHT, 0, 0)
+    self.filterButton:SetAnchor(TOPRIGHT, self.tabBar, TOPRIGHT, 0, filterY)
     self.filterLabel:SetText(fullLabel and "Filter Channels" or "Filters")
-    local width = math.min(103, math.max(50, math.floor((available - SMALL_BUTTON - GAP) / #tabs) - GAP))
-    local overflow = #tabs * (width + GAP) + SMALL_BUTTON > available
-    local slots = overflow and math.max(1, math.floor((available - 2 * (SMALL_BUTTON + GAP)) / (width + GAP))) or #tabs
+    local slots = #tabs
+    local width = math.floor((available - ICON_WIDTH) / slots) - GAP
+    local overflow = width < TAB_MIN_WIDTH
+    if overflow then
+        slots = math.max(1, math.floor((available - twoIcons) / (TAB_MIN_WIDTH + GAP)))
+        width = math.floor((available - twoIcons) / slots) - GAP
+    end
+    width = math.min(TAB_MAX_WIDTH, width)
     local first = math.max(1, math.min(self.selected - slots + 1, #tabs - slots + 1))
     local x = 0
     for slot = 1, slots do
         local entry = self.buttons[slot]
         if not entry then
             entry = {}
-            entry.button, entry.label = self.style.Button(self.tabBar, width, TAB_HEIGHT, 0, 0, function()
+            entry.button, entry.label = self.style.Button(self.tabBar, width, BUTTON_HEIGHT, 0, 0, function()
                 self:SelectTab(entry.index)
-            end, {stretch = true})
+            end, BUTTON_STYLE)
             entry.button:EnableMouseButton(MOUSE_BUTTON_INDEX_RIGHT, true)
             entry.button:SetHandler("OnMouseUp", function(button, mouseButton, inside)
                 if inside and mouseButton == MOUSE_BUTTON_INDEX_RIGHT then self:OpenTabMenu(button, entry.index) end
@@ -255,7 +273,7 @@ function chat:LayoutTabs()
     for slot = slots + 1, #self.buttons do self.buttons[slot].button:SetHidden(true) end
     self.style.Anchor(self.plus, TOPLEFT, self.tabBar, x, 0)
     self.plus:SetEnabled(#tabs < TAB_LIMIT)
-    self.style.Anchor(self.more, TOPLEFT, self.tabBar, x + SMALL_BUTTON + GAP, 0)
+    self.style.Anchor(self.more, TOPLEFT, self.tabBar, x + oneIcon, 0)
     self.more:SetHidden(not overflow)
 end
 
@@ -309,7 +327,7 @@ function chat:CreateFilterPanel()
     local scroll = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "FilterScroll", panel, "ZO_ScrollContainer")
     scroll:ClearAnchors()
     scroll:SetAnchor(TOPLEFT, panel, TOPLEFT, inset, 53)
-    scroll:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -inset, -42)
+    scroll:SetAnchor(BOTTOMRIGHT, panel, BOTTOMRIGHT, -inset, -49)
     ZO_Scroll_SetUseFadeGradient(scroll, false)
     self.filterScroll = scroll
     local body = scroll:GetNamedChild("ScrollChild")
@@ -324,15 +342,15 @@ function chat:CreateFilterPanel()
         for category = first, last do
             local label = GetString("SI_CHATCHANNELCATEGORIES", category)
             if label ~= "" and (not belongs or belongs(category)) and not IsChannelCategoryCommunicationRestricted(category) then
-                local button, check = style.Button(body, 22, 19, 0, y, function() self:ToggleCategory(category) end)
-                local text = style.Label(body, rowWidth - 29, 19, 29, y, 12, colors.text, nil, false, true)
+                local _, check = style.Button(body, 28, 26, 0, y, function() self:ToggleCategory(category) end, ICON_STYLE)
+                local text = style.Label(body, rowWidth - 36, 26, 36, y, 13, colors.text, nil, false, true)
                 text:SetText(label)
                 text:SetMouseEnabled(true)
                 text:SetHandler("OnMouseUp", function(_, mouseButton, inside)
                     if inside and mouseButton == MOUSE_BUTTON_INDEX_LEFT then self:ToggleCategory(category) end
                 end)
                 self.filterRows[#self.filterRows + 1] = {category = category, check = check, label = text, name = label}
-                y = y + 23
+                y = y + 30
             end
         end
         y = y + 6
@@ -343,17 +361,18 @@ function chat:CreateFilterPanel()
     AddSection("Guilds", CHAT_CATEGORY_GUILD_1, CHAT_CATEGORY_OFFICER_5)
     AddSection("Combat and rewards", CHAT_CATEGORY_HEADER_COMBAT, GetNumChatCategories())
 
-    local _, all = style.Button(panel, 62, 22, inset, height - 33, function()
+    local footerY = height - BUTTON_HEIGHT - inset
+    local _, all = style.Button(panel, 72, BUTTON_HEIGHT, inset, footerY, function()
         self:SetChannelFilters(nil)
-    end)
+    end, BUTTON_STYLE)
     all:SetText("All")
-    local _, none = style.Button(panel, 62, 22, inset + 68, height - 33, function()
+    local _, none = style.Button(panel, 72, BUTTON_HEIGHT, inset + 78, footerY, function()
         self:SetChannelFilters({})
-    end)
+    end, BUTTON_STYLE)
     none:SetText("None")
-    local _, done = style.Button(panel, 68, 22, width - inset - 68, height - 33, function()
+    local _, done = style.Button(panel, 78, BUTTON_HEIGHT, width - inset - 78, footerY, function()
         self:CloseFilters()
-    end)
+    end, BUTTON_STYLE)
     done:SetText("Done")
 end
 
