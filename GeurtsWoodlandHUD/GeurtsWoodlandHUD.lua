@@ -4537,13 +4537,25 @@ function groupLayout:CreateCommands()
     matrix.RoundPanel(panel)
     local title = Label(panel, 200, 15, 8, 4, 12, COLORS.gold, nil, true, true)
     matrix.Caption(title, "Group Commands")
-    local _, command = CreateHudButton(panel, 160, 21, 8, 21, self.FindPublicDungeon)
-    command:SetText("Find Public Dungeon")
-    self.commands = panel
+    -- Keep the button clear of the group grid's horizontal scaling.
+    local buttonLayer = WM:CreateControl(nil, panel, CT_CONTROL)
+    buttonLayer:SetAnchorFill(panel)
+    local button, label = CreateHudButton(buttonLayer, 160, 21, 8, 21, self.FindPublicDungeon, {stretch = true})
+    label:SetText("Find Public Dungeon")
+    self.commands, self.commandButton, self.commandLabel = panel, button, label
+end
+
+function groupLayout:DockedPerformance()
+    local monitor = playerLayout.performanceMonitor
+    if monitor and not monitor.control:IsHidden() then return monitor.control end
 end
 
 function groupLayout:TopOffset()
-    return playerLayout:IsMode() and math.min(settings.groupTop, root:GetHeight() * 0.5) or settings.groupTop
+    if not playerLayout:IsMode() then return settings.groupTop end
+    local monitor = self:DockedPerformance()
+    if monitor then return monitor:GetBottom() - root:GetTop() + playerLayout.panels:PanelGap() end
+    local _, insetY = playerLayout.HudEdgeInset()
+    return insetY
 end
 
 function groupLayout:ChatHeightLimit()
@@ -4557,8 +4569,17 @@ end
 
 function groupLayout:AnchorWindow()
     groupWindow:ClearAnchors()
-    local left = playerLayout:IsMode() and playerLayout.HudEdgeInset() or settings.groupLeft
-    groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, left, self:TopOffset())
+    if playerLayout:IsMode() then
+        local monitor = self:DockedPerformance()
+        if monitor then
+            groupWindow:SetAnchor(TOPLEFT, monitor, BOTTOMLEFT, 0, playerLayout.panels:PanelGap())
+        else
+            local x, y = playerLayout.HudEdgeInset()
+            groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, x, y)
+        end
+    else
+        groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, settings.groupLeft, settings.groupTop)
+    end
 end
 
 function groupLayout:ConfiguredScale()
@@ -4579,6 +4600,10 @@ function groupLayout:PositionFrames()
     groupHeading:SetHidden(headingHeight == 0)
     groupHeading:SetAlpha(headingHeight / GROUP_HEADING_HEIGHT)
     local rowCount = self.size + (self.companionVisible and 1 or 0)
+    if rowCount == 0 then
+        groupWindow:SetHidden(true)
+        return
+    end
     local companionFirst = self.companionVisible and settings.companionPlacement ~= "last"
     local companionIndex = self.companionVisible and (companionFirst and 1 or rowCount)
     local rowsPerColumn = settings.groupRowsPerColumn
@@ -4598,14 +4623,17 @@ function groupLayout:PositionFrames()
 
     local chat = mode and matrix.VisibleChatFrame()
     local available = chat and (chat:GetTop() - groupWindow:GetTop() - gap)
-    if available and available > 0 then
+    self.noDockRoom = available and available <= math.min(rowCount, rowsPerColumn) * gap
+    groupWindow:SetHidden(self.noDockRoom == true)
+    if self.noDockRoom then return end
+    if available then
         local columnHeight = contentTop
         for index = 1, rowCount do
             local columnRow = (index - 1) % rowsPerColumn
             if columnRow == 0 then columnHeight = contentTop end
             local row, rowScale = RowAt(index)
             columnHeight = columnHeight + (row.cardHeight + 2 * paddingY) * rowScale
-            scale = math.min(scale, math.max(1, available - (columnRow + 1) * gap) / (columnHeight + soloOffsetY))
+            scale = math.min(scale, (available - (columnRow + 1) * gap) / (columnHeight + soloOffsetY))
         end
     end
 
@@ -4622,7 +4650,7 @@ function groupLayout:PositionFrames()
     local columnGap = rowGap / widthRatio
     local headingY = self.commandsHeight + rowGap
     if controlLayout[groupHeading].y ~= headingY then AnchorControl(groupHeading, TOPLEFT, groupWindow, 0, headingY) end
-    local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, self.minimumHeight
+    local columnX, columnWidth, rowY, totalHeight = 0, 0, firstY, contentTop
     for index = 1, rowCount do
         if (index - 1) % rowsPerColumn == 0 then
             columnX = columnX + columnWidth
@@ -4641,10 +4669,12 @@ function groupLayout:PositionFrames()
         end
         rowY = rowY + (row.cardHeight + 2 * paddingY) * rowScale + rowGap
         columnWidth = math.max(columnWidth, baseWidth * rowScale + columnGap)
-        totalHeight = math.max(totalHeight, rowY + soloOffsetY)
+        totalHeight = math.max(totalHeight, rowY + soloOffsetY - rowGap)
     end
     local width = math.max(1, columnX + columnWidth - columnGap)
     if controlLayout[self.commands].width ~= width then SetLayoutWidth(self.commands, width) end
+    local commandWidth = math.max(1, math.min(width * widthRatio - 16, math.ceil(self.commandLabel:GetTextWidth()) + 20))
+    if self.commandButton:GetWidth() ~= commandWidth then self.commandButton:SetWidth(commandWidth) end
     groupWindow:SetWidth(width * widthRatio)
     groupWindow:SetHeight(totalHeight)
 end
@@ -4768,8 +4798,11 @@ local function UpdateGroup(now, refreshBuffs)
     groupLayout:UpdateCompanion(ownTag, now, refreshBuffs)
     playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
     local visible = size > 0 or groupLayout.companionVisible
-    groupWindow:SetHidden(not visible)
-    if not visible then return end
+    if not visible then
+        groupLayout.noDockRoom = nil
+        groupWindow:SetHidden(true)
+        return
+    end
     local countFormat = mode and "GROUP   %d OF %d" or "GROUP   %d / %d"
     groupHeading:SetText(size < rosterSize and string.format(countFormat, size, rosterSize) or string.format("GROUP   %d", size))
     local removalMode = size > 0 and ownTag and groupActions.RemovalMode()
@@ -5326,13 +5359,13 @@ function nativePanels:Update()
             if settings.hideDefaultTargetFrame and indicatorLayout.target.hasLiveTarget then
                 add(unitFrames, ZO_UnitFrames_GetUnitFrame(indicatorLayout.target.unitTag))
             end
-            if (mode or settings.hideDefaultGroup) and settings.showGroup then
+            if (mode or settings.hideDefaultGroup) and settings.showGroup and not groupLayout.noDockRoom then
                 for index = 1, GetGroupSize() do
                     local tag = GetGroupUnitTagByIndex(index)
                     if tag then add(unitFrames, ZO_UnitFrames_GetUnitFrame(tag)) end
                 end
             end
-            if settings.hideDefaultCompanion and groupLayout.companionVisible then
+            if settings.hideDefaultCompanion and groupLayout.companionVisible and not groupLayout.noDockRoom then
                 add(unitFrames, ZO_UnitFrames_GetUnitFrame("companion"))
                 local ownTag = GetLocalPlayerGroupUnitTag()
                 local companionTag = ownTag and ownTag ~= "" and GetCompanionUnitTagByGroupUnitTag(ownTag)
@@ -5521,9 +5554,14 @@ function playerLayout:ApplyModeVisibility()
         monitor.replacesNative = replacesNative
     end
     local wasHidden = monitor.control:IsHidden()
+    local hidden = not ticking or not visible
     monitor.control:SetAlpha(opacity)
-    monitor.control:SetHidden(not ticking or not visible)
-    if wasHidden and ticking and visible then self:UpdatePerformanceMonitor(GetFrameTimeSeconds(), true) end
+    monitor.control:SetHidden(hidden)
+    if wasHidden and not hidden then self:UpdatePerformanceMonitor(GetFrameTimeSeconds(), true) end
+    if locked and wasHidden ~= hidden then
+        groupLayout:AnchorWindow()
+        if ticking then groupLayout:PositionFrames() end
+    end
     cursorHotkey.control:SetHidden(not ticking or not settings.showCursorHotkey or IsInGamepadPreferredMode()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
     questTracker:SetModeFade(exploration)
