@@ -22,13 +22,22 @@ The watcher uses existing GitHub Git credentials or a user environment variable 
 
 ### Verbose logs
 
-The HUD, Minimap, and Build Snapshot each keep their latest 500 diagnostic entries. Type **/esobeastlog** to see the latest entries in chat. If LibDebugLogger is enabled, the same entries appear under **ESOBeast** in DebugLogViewer. ESO saves the per-add-on histories in **SavedVariables** when it saves the UI, normally on a UI reload or logout. A native crash can interrupt that save. The Windows installer and watcher log to **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**. Verbose histories stay local.
+The HUD, Minimap, and Build Snapshot each keep their latest 500 diagnostic entries. Type **/esobeastlog** to see the
+last 12 entries in chat or **/esobeastlog 50** to see up to 50. With LibDebugLogger enabled, entries also appear under
+**ESOBeast** in DebugLogViewer.
+
+The shared diagnostic log records world-state changes, jump destinations and failures, interaction results, death and
+resurrection, and ESOBeast Lua errors. Transition entries include the zone, player activation and loading state, FPS,
+and latency. A periodic status entry helps place gaps in the log on the timeline.
+
+ESO controls when the log histories are written to **SavedVariables**. A native crash can interrupt that save.
+The Windows installer and watcher log to **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**. Verbose histories stay local.
 
 ## Manual installation
 
 Download the versioned ZIP from the same release and extract **GeurtsWoodlandHUD** into **Documents/Elder Scrolls Online/live/AddOns**. Keep that folder name. Install [LibAddonMenu-2.0](https://www.esoui.com/downloads/info7-LibAddonMenu.html) to open the settings with **/esobeast**. Bandits UI integration is optional.
 
-The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBuildSnapshot** ZIPs. Extract each add-on folder you want into **AddOns**. The minimap uses Quest Map's **LibQuestData** for available quest-giver pins. Install Quest Map and its dependencies to use those pins. The HUD and minimap use the published defaults on new profiles and keep existing saved preferences. The HUD's **Reset ESO Beast UI settings** button restores the published HUD defaults.
+The latest release also offers separate **GeurtsESOBeastMinimap** and **GeurtsBuildSnapshot** ZIPs. Extract each add-on folder you want into **AddOns**. Install **LibQuestData** for available quest-giver pins on the world map and minimap. Select a quest starter on the world map to show its route. The HUD and minimap use the published defaults on new profiles and keep existing saved preferences. The HUD's **Reset ESO Beast UI settings** button restores the published HUD defaults.
 
 ## Settings
 
