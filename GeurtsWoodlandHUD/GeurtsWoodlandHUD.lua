@@ -1930,12 +1930,21 @@ function playerLayout:ApplyPerformanceMonitorExpansion()
     if expanded then self:DrawPerformanceHistory(math.floor(GetFrameTimeSeconds() * 2)) end
 end
 
+function playerLayout.LeftHudInset()
+    local left, top, right, bottom = GuiRoot:GetScreenRect()
+    local width, height = right - left, bottom - top
+    local pixels = 5
+    return width > 0 and pixels * GuiRoot:GetWidth() / width or pixels,
+        height > 0 and pixels * GuiRoot:GetHeight() / height or pixels
+end
+
 function playerLayout:PositionPerformanceMonitor()
     local panel = self.performanceMonitor.control
     local position = settings.performanceMonitorPosition
     panel:SetScale(self.panels:Scale("performanceMonitor") * self.panels:ModeScale())
     if self:IsMode() then
-        AnchorControl(panel, TOPLEFT, root, 0, 0)
+        local x, y = self.LeftHudInset()
+        AnchorControl(panel, TOPLEFT, root, x, y)
     else
         AnchorControl(panel, TOPLEFT, root, position and position.x or 16, position and position.y or 24)
     end
@@ -4501,7 +4510,7 @@ end
 
 function groupLayout:AnchorWindow()
     groupWindow:ClearAnchors()
-    local left = playerLayout:IsMode() and playerLayout.panels:PanelGap() or settings.groupLeft
+    local left = playerLayout:IsMode() and playerLayout.LeftHudInset() or settings.groupLeft
     groupWindow:SetAnchor(TOPLEFT, root, TOPLEFT, left, settings.groupTop)
 end
 
@@ -7031,6 +7040,11 @@ local function OnLoaded(_, addonName)
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_MOUNTED_STATE_CHANGED, function()
         if ticking and playerLayout:IsMode() then Refresh() end
+    end)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_SCREEN_RESIZED, function()
+        if not playerLayout:IsMode() then return end
+        groupLayout:AnchorWindow()
+        playerLayout:PositionPerformanceMonitor()
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_ACTIVATED, playerLayout.ResumeAfterTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEACTIVATED, playerLayout.SuspendForTransition)
