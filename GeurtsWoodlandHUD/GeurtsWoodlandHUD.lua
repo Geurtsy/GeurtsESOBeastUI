@@ -1341,6 +1341,7 @@ function matrix.PositionIndicators()
     local widthRatio = physicalWidth / (width * scale)
     local yInset = (physicalHeight / scale - naturalHeight) / 2
     indicators.layoutScale, indicators.preferredScale = scale, preferredScale
+    indicators.naturalWidth = width * preferredScale
     local function Position(control, point, x, y)
         AnchorControl(control, point, panel, x * widthRatio, y * heightScale + yInset)
     end
@@ -2370,6 +2371,18 @@ function playerLayout:BuffBarWidth(strip, columns, shown, alignment, step)
     return horizontalStep, anchorWidth
 end
 
+function playerLayout:PositionBuffSlots(strip, shown, columns, alignment, step, horizontalStep, anchorWidth)
+    local stripOffset = (strip.width - anchorWidth) / 2
+    for index = 1, shown do
+        local row = math.floor((index - 1) / columns)
+        local inRow = math.min(columns, shown - row * columns)
+        local freeWidth = anchorWidth - strip.size - (inRow - 1) * horizontalStep
+        local firstX = alignment == "right" and freeWidth or (alignment == "center" and freeWidth / 2 or 0)
+        local x = stripOffset + firstX + ((index - 1) % columns) * horizontalStep
+        AnchorControl(strip.slots[index].cell, TOPLEFT, strip.control, x, row * step)
+    end
+end
+
 local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     if not visible then
         if strip.visible ~= false then strip.control:SetHidden(true) end
@@ -2422,8 +2435,12 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     local horizontalStep, anchorWidth = step, strip.width
     if isPlayerStrip then
         horizontalStep, anchorWidth = playerLayout:BuffBarWidth(strip, columns, shown, alignment, step)
+        local row = strip.rowLayout or {}
+        row.shown, row.columns, row.alignment, row.step = shown, columns, alignment, step
+        row.naturalStep, row.naturalWidth, row.expandedWidth = horizontalStep, anchorWidth, nil
+        strip.rowLayout = row
     end
-    local stripOffset = (strip.width - anchorWidth) / 2
+    playerLayout:PositionBuffSlots(strip, shown, columns, alignment, step, horizontalStep, anchorWidth)
     if strip.height ~= height then strip.control:SetHeight(math.max(1, height)) end
     strip.height = height
     local hasEffects = shown > 0
@@ -2437,12 +2454,6 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
         slot.frame.tooltip = effect and effect.name or nil
         slot.effect = effect
         if effect then
-            local row = math.floor((index - 1) / columns)
-            local inRow = math.min(columns, shown - row * columns)
-            local freeWidth = anchorWidth - strip.size - (inRow - 1) * horizontalStep
-            local firstX = alignment == "right" and freeWidth or (alignment == "center" and freeWidth / 2 or 0)
-            local x = stripOffset + firstX + ((index - 1) % columns) * horizontalStep
-            AnchorControl(slot.cell, TOPLEFT, strip.control, x, row * step)
             local overflow = showOverflow and index == shown and count > shown or false
             if slot.overflow ~= overflow then slot.icon:SetHidden(overflow) end
             slot.overflow = overflow
@@ -3903,8 +3914,9 @@ function indicatorLayout.target:ApplyLayout()
     if mode then
         local editor = playerLayout.editor
         local baseHeight = self.naturalHeight or self.baseHeight * indicatorLayout.HeightScale()
-        local desiredWidth = Clamp(editor:Get("targetWidth", true, indicators.width * indicators.layoutScale
-            * settings.targetWidthPercent / 100 * growth), math.min(200, root:GetWidth() * 0.2), root:GetWidth() * 0.8)
+        local defaultWidth = indicators.naturalWidth * settings.targetWidthPercent / 100 * growth
+        local desiredWidth = Clamp(editor:Get("targetWidth", true, defaultWidth),
+            math.min(200, root:GetWidth() * 0.2), root:GetWidth() * 0.8)
         local desiredHeight = Clamp(editor:Get("targetHeight", false, baseHeight * scale), 28,
             math.max(28, root:GetHeight() * 0.25))
         scale = math.min(scale, desiredHeight / baseHeight, desiredWidth / 190)
@@ -5416,11 +5428,20 @@ function playerLayout:AnchorPlayerWindow(bottomOffset)
     AnchorControl(playerWindow, BOTTOM, root, 0, bottomOffset)
 end
 
+function playerLayout:GamePanelWidth(key, combatKey, defaultWidth, viewportScale)
+    local editor, mode = self.editor, self.mode
+    local viewportWidth = defaultWidth * viewportScale
+    local exploration = editor:ProfileDimension(false, key, true, viewportWidth)
+    local combat = editor:ProfileDimension(true, combatKey or key, true, viewportWidth)
+    return mode.Mix(exploration, combat, mode.progress) / viewportScale
+end
+
 function playerLayout:PositionModePanels()
     local progress, mix = self.mode.progress, self.mode.Mix
     local baseScale = settings.scale * settings.playerHeight / 10000 * self.panels:ModeScale()
     local insetX, insetY = self.HudEdgeInset()
-    local gapX, gapY = insetX / (baseScale * self.widthRatio), insetY / baseScale
+    local widthToViewport = baseScale * self.widthRatio
+    local gapX, gapY = insetX / widthToViewport, insetY / baseScale
 
     -- Match the compact exploration guide and the taller red combat guide.
     local centerWidth = (root:GetWidth() - 2 * (self:SideColumnWidth() + 2 * insetX)) / (baseScale * self.widthRatio)
@@ -5445,11 +5466,13 @@ function playerLayout:PositionModePanels()
     local referenceFrameWidth = math.min(mix(explorationWidth, widthLimit, center),
         (widthLimit - (1 - center) * gapX) / (2 - center))
     local maximumWidth = (centerWidth - (1 - center) * gapX) / (2 - center)
-    local skillFrameWidth = math.min(maximumWidth,
-        referenceFrameWidth * self:GamePanelValue("geurtsyAbilityAttributeWidthPercent", "abilityWidth") / 100)
-    local attributeFrameWidth = math.min(maximumWidth,
-        referenceFrameWidth * self:GamePanelValue("geurtsyAbilityAttributeWidthPercent", "attributeWidth") / 100)
-    local smallerWidth = math.min(skillFrameWidth, attributeFrameWidth)
+    local minimumWidth = math.min(maximumWidth, 96 / widthToViewport)
+    local skillDefault = referenceFrameWidth * self:GamePanelValue("geurtsyAbilityAttributeWidthPercent", "abilityWidth") / 100
+    local attributeDefault = referenceFrameWidth * self:GamePanelValue("geurtsyAbilityAttributeWidthPercent", "attributeWidth") / 100
+    local skillFrameWidth = Clamp(self:GamePanelWidth("explorationRowWidth", "abilityRowWidth", skillDefault, widthToViewport),
+        minimumWidth, maximumWidth)
+    local attributeFrameWidth = Clamp(self:GamePanelWidth("explorationRowWidth", "attributeRowWidth", attributeDefault, widthToViewport),
+        minimumWidth, maximumWidth)
 
     local quickWidth, quickHeight, quickPadding, gutter = self:QuickslotMetrics()
     local preferredQuickScale = math.min(self.panels:Scale("quickslots"), 0.85 * referenceFrameWidth / quickWidth)
@@ -5477,17 +5500,15 @@ function playerLayout:PositionModePanels()
         referenceFrameHeight * attributeHeightScale
     local smallerHeight = math.min(skillFrameHeight, attributeFrameHeight)
     local editor = self.editor
-    local widthToViewport = baseScale * self.widthRatio
-    local widthDefault = quickWidth * referenceQuickScale * self:GamePanelValue("geurtsyQuickslotWidthPercent") / 100
+    local quickDefaultWidth = quickWidth * referenceQuickScale * self:GamePanelValue("geurtsyQuickslotWidthPercent") / 100
     local heightDefault = math.min(quickHeight * referenceQuickScale * self:GamePanelValue("geurtsyQuickslotHeightPercent") / 100,
         smallerHeight - math.min(gapY, smallerHeight / 2))
-    local width = mix(editor:ProfileDimension(false, "quickslotWidth", true, widthDefault * widthToViewport),
-        editor:ProfileDimension(true, "quickslotWidth", true, widthDefault * widthToViewport), progress) / widthToViewport
+    local quickFrameWidth = Clamp(self:GamePanelWidth("quickslotWidth", nil, quickDefaultWidth, widthToViewport),
+        math.min(centerWidth, 96 / widthToViewport), centerWidth)
     local height = mix(editor:ProfileDimension(false, "quickslotHeight", false, heightDefault * baseScale),
         editor:ProfileDimension(true, "quickslotHeight", false, heightDefault * baseScale), progress) / baseScale
-    local maximumQuickWidth = 0.95 * smallerWidth
     local maximumQuickHeight = math.max(heightDefault, math.min(root:GetHeight() * 0.12 / baseScale, smallerHeight * 1.5))
-    local quickFrameScale = Clamp(width, math.min(maximumQuickWidth, 96 / widthToViewport), maximumQuickWidth) / quickWidth
+    local quickFrameScale = quickFrameWidth / quickWidth
     local quickFrameHeight = Clamp(height, math.min(maximumQuickHeight, 20 / baseScale), maximumQuickHeight)
     local quickScale = math.min(quickFrameScale, quickFrameHeight / quickHeight)
     local quickInset = (quickFrameHeight / quickScale - quickHeight) / 2
@@ -5501,6 +5522,9 @@ function playerLayout:PositionModePanels()
     local buffWidthLimit = math.min(centerWidth, widthLimit * math.max(1, self:GamePanelValue("geurtsyBuffWidthPercent") / 100))
     buffScale = math.min(buffScale * self:GamePanelValue("geurtsyBuffHeightPercent") / 100 * (playerBuffs.widthFit or 1),
         buffWidthLimit / visibleBuffWidth)
+    local buffFrameWidth = Clamp(self:GamePanelWidth("buffWidth", nil, visibleBuffWidth * buffScale, widthToViewport),
+        math.min(centerWidth, 42 / widthToViewport), centerWidth)
+    buffScale = math.min(buffScale, buffFrameWidth / visibleBuffWidth)
     local buffHeight = buffStripHeight * buffScale + nameFrameHeight
 
     local attributesBottom = (skillFrameHeight + gapY) * stack
@@ -5512,7 +5536,7 @@ function playerLayout:PositionModePanels()
 
     self:AnchorPlayerWindow(-insetY)
     if playerWindow:GetScale() ~= baseScale then playerWindow:SetScale(baseScale) end
-    local accessoryWidth = math.max(buffWidth * nameScale, visibleBuffWidth * buffScale)
+    local accessoryWidth = math.max(buffWidth * nameScale, buffFrameWidth, quickFrameWidth)
     playerWindow:SetWidth(math.max(dockWidth, accessoryWidth) * self.widthRatio)
     playerWindow:SetHeight(totalHeight)
 
@@ -5549,13 +5573,23 @@ function playerLayout:PositionModePanels()
     playerBuffs.control:SetScale(buffScale)
     AnchorControl(playerName, TOP, playerWindow, 0, 0)
     AnchorControl(playerBuffs.control, TOP, playerWindow, 0, nameFrameHeight)
+    local buffRow = playerBuffs.visible and playerBuffs.rowLayout
+    if buffRow then
+        local expandedWidth = buffFrameWidth > visibleBuffWidth * buffScale + 0.1 and buffFrameWidth / buffScale or nil
+        if expandedWidth ~= buffRow.expandedWidth then
+            local intervals = math.min(buffRow.shown, buffRow.columns) - 1
+            local step = expandedWidth and intervals > 0 and (expandedWidth - playerBuffs.size) / intervals or buffRow.naturalStep
+            self:PositionBuffSlots(playerBuffs, buffRow.shown, buffRow.columns, buffRow.alignment,
+                buffRow.step, step, expandedWidth or buffRow.naturalWidth)
+            buffRow.expandedWidth = expandedWidth
+        end
+    end
     local buffBounds = self.editor.buffBounds
     if buffBounds then
         local showBounds = self.editor.active and not self:PanelHidden("buffs")
         buffBounds:SetHidden(not showBounds)
         if showBounds then
-            local width = math.min(buffWidthLimit, visibleBuffWidth * buffScale)
-            buffBounds:SetDimensions(width * self.widthRatio, buffStripHeight * buffScale)
+            buffBounds:SetDimensions(buffFrameWidth * self.widthRatio, buffStripHeight * buffScale)
             AnchorControl(buffBounds, TOP, playerWindow, 0, nameFrameHeight)
             self.editor.buffTitle:SetHidden(playerBuffs.height > 0)
         end
@@ -6436,24 +6470,25 @@ function playerLayout:CreateLayoutEditor()
             editor:SetProfileValue(editor.preview, ReadKey(), Clamp(math.floor(value * size / start + 0.5), 35, maximum or 200))
         end, centered)
     end
+    local function BindWidth(target, point, direction, key, combatKey, label, centered)
+        editor:Bind(target, point, true, direction, label, nil, function(size)
+            editor:SetProfileDimension(editor.preview, editor.preview and combatKey or key, true, size)
+        end, centered)
+    end
     local function InCombatPreview() return editor.preview end
     local function ReadAbilities() return skillPanel end
     local function ReadAttributes() return not self:PanelHidden("attributes") and resources.background end
     local function ReadQuickslots() return quickslots.background end
     local function ReadBuffs() return buffBounds end
-    ProfileSize(ReadAbilities, LEFT, true, -1, "geurtsyAbilityAttributeWidthPercent", "abilityWidth",
-        "Ability width", InCombatPreview)
-    ProfileSize(ReadAttributes, RIGHT, true, 1, "geurtsyAbilityAttributeWidthPercent", "attributeWidth",
-        "Attributes width", InCombatPreview)
+    BindWidth(ReadAbilities, LEFT, -1, "explorationRowWidth", "abilityRowWidth", "Ability width", InCombatPreview)
+    BindWidth(ReadAttributes, RIGHT, 1, "explorationRowWidth", "attributeRowWidth", "Attributes width", InCombatPreview)
     ProfileSize(ReadAbilities, TOP, false, -1, "geurtsyAbilityAttributeHeightPercent", "abilityHeight", "Ability height")
     ProfileSize(ReadAttributes, TOP, false, -1, "geurtsyAbilityAttributeHeightPercent", "attributeHeight", "Attributes height")
-    editor:Bind(ReadQuickslots, RIGHT, true, 1, "Quick Slot width", nil, function(size)
-        editor:SetProfileDimension(editor.preview, "quickslotWidth", true, size)
-    end, true)
+    BindWidth(ReadQuickslots, RIGHT, 1, "quickslotWidth", "quickslotWidth", "Quick Slot width", true)
     editor:Bind(ReadQuickslots, TOP, false, -1, "Quick Slot height", nil, function(size)
         editor:SetProfileDimension(editor.preview, "quickslotHeight", false, size)
     end)
-    ProfileSize(ReadBuffs, RIGHT, true, 1, "geurtsyBuffWidthPercent", "geurtsyBuffWidthPercent", "Buff width", true)
+    BindWidth(ReadBuffs, RIGHT, 1, "buffWidth", "buffWidth", "Buff width", true)
     ProfileSize(ReadBuffs, TOP, false, -1, "geurtsyBuffHeightPercent", "geurtsyBuffHeightPercent", "Buff height")
     for _, panel in ipairs({
         {"performance", "Performance", ReadPerformance}, {"commands", "Group Commands", ReadCommands},
@@ -7088,9 +7123,15 @@ local function RegisterSettings()
         slider.setFunc = function(value)
             local combat, editor = playerLayout.mode.target == 1, playerLayout.editor
             editor:SetProfileValue(combat, key, value)
-            if combat and key == "geurtsyAbilityAttributeWidthPercent" then
-                editor:SetProfileValue(true, "abilityWidth", value)
-                editor:SetProfileValue(true, "attributeWidth", value)
+            if key == "geurtsyAbilityAttributeWidthPercent" then
+                if combat then
+                    editor:SetProfileValue(true, "abilityWidth", value)
+                    editor:SetProfileValue(true, "attributeWidth", value)
+                    editor:SetProfileValue(true, "abilityRowWidth", nil)
+                    editor:SetProfileValue(true, "attributeRowWidth", nil)
+                else
+                    editor:SetProfileValue(false, "explorationRowWidth", nil)
+                end
             elseif combat and key == "geurtsyAbilityAttributeHeightPercent" then
                 editor:SetProfileValue(true, "abilityHeight", value)
                 editor:SetProfileValue(true, "attributeHeight", value)
@@ -7098,6 +7139,8 @@ local function RegisterSettings()
                 editor:SetProfileValue(combat, "quickslotWidth", nil)
             elseif key == "geurtsyQuickslotHeightPercent" then
                 editor:SetProfileValue(combat, "quickslotHeight", nil)
+            elseif key == "geurtsyBuffWidthPercent" then
+                editor:SetProfileValue(combat, "buffWidth", nil)
             end
             ApplySettings()
         end
