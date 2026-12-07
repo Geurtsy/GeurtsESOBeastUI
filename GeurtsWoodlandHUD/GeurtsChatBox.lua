@@ -1162,7 +1162,7 @@ function chat:RefreshVisibility()
         self.native.control:SetHidden(true)
     end
     local editing = nativeEditing or self.renaming ~= nil
-    self.control:SetHidden(self.combat and not editing)
+    self.control:SetHidden(self.style.IsLayoutHidden() or self.combat and not editing)
     if self.channelPicker and not self.channelPicker:IsHidden()
         and (self.control:IsHidden() or not (nativeEditing or IsGameCameraUIModeActive())) then
         self:CloseChannelPicker()

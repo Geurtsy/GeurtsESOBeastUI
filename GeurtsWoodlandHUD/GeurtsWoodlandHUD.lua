@@ -153,7 +153,6 @@ local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyChatHeightPercent = 150, geurtsyExpandedRightPanel = "loot",
-    geurtsyLayout = {sizes = {}, exploration = {}, combat = {}},
     geurtsyAbilityAttributeHeightPercent = 100, geurtsyQuickslotHeightPercent = 125, geurtsyBuffHeightPercent = 100,
     geurtsyAbilityAttributeWidthPercent = 100, geurtsyQuickslotWidthPercent = 100, geurtsyBuffWidthPercent = 100,
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
@@ -386,6 +385,10 @@ end
 
 function playerLayout:AbilitiesVisible()
     return self:IsMode() or settings.showSkills and self:ShowsForCombat(settings.skillCombatVisibility)
+end
+
+function playerLayout:PanelHidden(key)
+    return self:IsMode() and self.editor:IsHidden(key, self.mode.target == 1)
 end
 
 function playerLayout:BuffsVisible()
@@ -677,7 +680,7 @@ function matrix.UpdateCombatChat()
     local mode, system = playerLayout.mode, KEYBOARD_CHAT_SYSTEM
     local combatChat, chatBox = GeurtsWoodlandCombatChat, GeurtsWoodlandChatBox
     local combat = ticking and not playerLayout.editor.active and settings.showCombatChatCards and playerLayout:IsMode()
-        and (mode.target == 1 or mode.progress > 0)
+        and not playerLayout:PanelHidden("chat") and (mode.target == 1 or mode.progress > 0)
     local receiving = combat and mode.target == 1
     local alpha = settings.opacity / 100 * (receiving and 1 or mode.progress)
     local gap = playerLayout.panels:PanelGap()
@@ -1286,10 +1289,14 @@ function indicatorLayout.UpdateGear(condition, repair)
     SetThemedColor(label, repair and COLORS.cooldownText or COLORS.text)
 end
 
+function playerLayout:ShowUpkeepPanel()
+    if self:PanelHidden("upkeep") then return false end
+    if self:IsMode() and self.editor.active then return true end
+    return self:UpkeepVisible() and (not self:IsMode() or self.mode.progress < 1)
+end
+
 local function UpdateIndicators(foodName, foodTime)
-    local visible = playerLayout:UpkeepVisible()
-    indicators.control:SetHidden(not visible or playerLayout:IsMode() and playerLayout.mode.progress == 1)
-    if not visible then return end
+    if not playerLayout:ShowUpkeepPanel() then return end
 
     local condition, repair
     if settings.showUpkeepFood then
@@ -4074,7 +4081,8 @@ end
 
 function indicatorLayout.target:Refresh(now, refreshDebuffs)
     local unit = self.unitTag
-    if not ticking or not settings.showTargetInfo or not playerLayout:ShowsForCombat(settings.targetInfoCombatVisibility) then
+    if not ticking or not settings.showTargetInfo or playerLayout:PanelHidden("target")
+        or not playerLayout:ShowsForCombat(settings.targetInfoCombatVisibility) then
         self.hasLiveTarget = false
         if not settings.showTargetInfo then self:Forget() end
         self.control:SetHidden(true)
@@ -4950,14 +4958,14 @@ function groupLayout:PositionDockedFrames()
     local paddingX, paddingY = self.FramePadding()
     local baseWidth = GROUP_CARD_WIDTH + 2 * paddingX
     local scale = self:ConfiguredScale()
-    local chat = matrix.VisibleChatFrame()
+    local chat = not playerLayout:PanelHidden("chat") and matrix.VisibleChatFrame()
     local chatTop = chat and (chat:GetTop() - root:GetTop()) or root:GetHeight() - gap
     local available = math.max(1, chatTop - top - gap)
     local commandsHeight = Clamp(editor:Get("commandsHeight", false, self.commandsHeight * scale), 28,
         math.max(28, math.min(available, root:GetHeight() * 0.15)))
     groupWindow:SetHidden(false)
     groupWindow:SetScale(1)
-    self.commands:SetHidden(false)
+    self.commands:SetHidden(playerLayout:PanelHidden("commands"))
     self.commands:SetHeight(commandsHeight)
     self:LayoutCommands(width, commandsHeight)
 
@@ -4970,6 +4978,7 @@ function groupLayout:PositionDockedFrames()
         local companionScale = height / baseHeight
         self.SetWidthRatio(row.layout, width / (baseWidth * companionScale))
         row.control:SetScale(companionScale)
+        row.control:SetHidden(playerLayout:PanelHidden("companion"))
         y = y + gap
         AnchorControl(row.control, TOPLEFT, groupWindow, paddingX * companionScale, y + paddingY * companionScale)
         row.x, row.y = nil, nil
@@ -4981,7 +4990,7 @@ function groupLayout:PositionDockedFrames()
     local naturalHeight = heading
     for index = 1, self.size do naturalHeight = naturalHeight + groupRows[index].cardHeight + 2 * paddingY end
     local room = math.min(available - y - gap, editor:Get("groupHeight", false, available))
-    local showGroup = self.size > 0 and room > (self.size - 1) * gap
+    local showGroup = self.size > 0 and not playerLayout:PanelHidden("group") and room > (self.size - 1) * gap
     groupHeading:SetHidden(not showGroup or heading == 0)
     groupHeading:SetAlpha(heading / GROUP_HEADING_HEIGHT)
     self.groupBounds:SetHidden(not showGroup)
@@ -5475,11 +5484,19 @@ function playerLayout:PositionModePanels()
     local skillFrameHeight, attributeFrameHeight = referenceFrameHeight * skillHeightScale,
         referenceFrameHeight * attributeHeightScale
     local smallerHeight = math.min(skillFrameHeight, attributeFrameHeight)
-    local quickFrameScale = math.min(referenceQuickScale * self:GamePanelValue("geurtsyQuickslotWidthPercent") / 100,
-        0.9 * smallerWidth / quickWidth)
-    local maximumQuickHeight = smallerHeight - math.min(gapY, smallerHeight / 2)
-    local quickFrameHeight = math.min(quickHeight * referenceQuickScale * self:GamePanelValue("geurtsyQuickslotHeightPercent") / 100,
-        maximumQuickHeight)
+    local editor = self.editor
+    local widthToViewport = baseScale * self.widthRatio
+    local widthDefault = quickWidth * referenceQuickScale * self:GamePanelValue("geurtsyQuickslotWidthPercent") / 100
+    local heightDefault = math.min(quickHeight * referenceQuickScale * self:GamePanelValue("geurtsyQuickslotHeightPercent") / 100,
+        smallerHeight - math.min(gapY, smallerHeight / 2))
+    local width = mix(editor:ProfileDimension(false, "quickslotWidth", true, widthDefault * widthToViewport),
+        editor:ProfileDimension(true, "quickslotWidth", true, widthDefault * widthToViewport), progress) / widthToViewport
+    local height = mix(editor:ProfileDimension(false, "quickslotHeight", false, heightDefault * baseScale),
+        editor:ProfileDimension(true, "quickslotHeight", false, heightDefault * baseScale), progress) / baseScale
+    local maximumQuickWidth = 0.95 * smallerWidth
+    local maximumQuickHeight = math.max(heightDefault, math.min(root:GetHeight() * 0.12 / baseScale, smallerHeight * 1.5))
+    local quickFrameScale = Clamp(width, math.min(maximumQuickWidth, 96 / widthToViewport), maximumQuickWidth) / quickWidth
+    local quickFrameHeight = Clamp(height, math.min(maximumQuickHeight, 20 / baseScale), maximumQuickHeight)
     local quickScale = math.min(quickFrameScale, quickFrameHeight / quickHeight)
     local quickInset = (quickFrameHeight / quickScale - quickHeight) / 2
     local skillScale = math.min(skillPreferred * skillHeightScale, skillFrameWidth / skillWidth, skillFrameHeight / skillHeight)
@@ -5542,8 +5559,9 @@ function playerLayout:PositionModePanels()
     AnchorControl(playerBuffs.control, TOP, playerWindow, 0, nameFrameHeight)
     local buffBounds = self.editor.buffBounds
     if buffBounds then
-        buffBounds:SetHidden(not self.editor.active)
-        if self.editor.active then
+        local showBounds = self.editor.active and not self:PanelHidden("buffs")
+        buffBounds:SetHidden(not showBounds)
+        if showBounds then
             local width = math.min(buffWidthLimit, visibleBuffWidth * buffScale)
             buffBounds:SetDimensions(width * self.widthRatio, buffStripHeight * buffScale)
             AnchorControl(buffBounds, TOP, playerWindow, 0, nameFrameHeight)
@@ -5634,9 +5652,9 @@ end
 
 local function UpdatePlayer(now, refreshDetails)
     local mode = playerLayout:IsMode()
-    local nameVisible = settings.showPlayerName
-    local attributesVisible = mode or settings.showAttributes
-    local skillsVisible = playerLayout:AbilitiesVisible()
+    local nameVisible = settings.showPlayerName and not playerLayout:PanelHidden("buffs")
+    local attributesVisible = (mode or settings.showAttributes) and not playerLayout:PanelHidden("attributes")
+    local skillsVisible = playerLayout:AbilitiesVisible() and not playerLayout:PanelHidden("abilities")
     local placement = playerLayout:InteractionPlacement()
     local standalone = placement == "standalone"
     local interactionTargetVisible = standalone or (placement == "attributes" and attributesVisible)
@@ -5650,9 +5668,10 @@ local function UpdatePlayer(now, refreshDetails)
     end
     local showingInteraction = interaction:UpdateHud(interactionTargetVisible)
     local hideAbilities = not skillsVisible or (showingInteraction and placement == "abilities")
-    local buffsVisible = playerLayout:BuffsVisible()
-    local quickslotsVisible = playerLayout:QuickslotsVisible()
-    playerWindow:SetHidden(not (nameVisible or attributesVisible or skillsVisible or buffsVisible or quickslotsVisible))
+    local buffsVisible = playerLayout:BuffsVisible() and not playerLayout:PanelHidden("buffs")
+    local quickslotsVisible = playerLayout:QuickslotsVisible() and not playerLayout:PanelHidden("quickslots")
+    playerWindow:SetHidden(not (nameVisible or attributesVisible or skillsVisible or buffsVisible or quickslotsVisible
+        or mode and playerLayout.editor.active and not playerLayout:PanelHidden("buffs")))
     playerName:SetHidden(not nameVisible)
     if nameVisible then playerName:SetText(UnitName(PLAYER)) end
     local level = GetUnitLevel(PLAYER)
@@ -5886,6 +5905,7 @@ local function Refresh()
             playerLayout:LayoutMinimapStack()
         end
         RefreshHoveredTooltip(now)
+        playerLayout.editor:UpdateHandles()
     end
     alertResize.Start()
 end
@@ -5908,6 +5928,7 @@ function playerLayout:ExpandRightPanel(panel)
     if not self:IsMode() then return end
     settings.geurtsyExpandedRightPanel = panel
     self.editor.saved.sizes.lootHeight = nil
+    self.editor:Save()
     self:LayoutMinimapStack()
 end
 
@@ -5994,6 +6015,7 @@ function playerLayout:FadeModeCompass()
     local mode, frame = self.mode, ZO_CompassFrame
     if not frame then return end
     local progress = ticking and self:IsMode() and not self.editor.active and mode.progress or 0
+    if self:PanelHidden("compass") then progress = 1 end
     if progress > 0 then
         mode.compassAlpha = mode.compassAlpha or frame:GetAlpha()
         frame:SetAlpha(mode.compassAlpha * (1 - progress))
@@ -6011,10 +6033,10 @@ function playerLayout:ApplyModeVisibility()
     local exploration = editing and 1 or 1 - progress
     local opacity = settings.opacity / 100
     indicators.control:SetAlpha(opacity * exploration)
-    indicators.control:SetHidden(not ticking or (not editing and (not self:UpkeepVisible() or exploration == 0)))
+    indicators.control:SetHidden(not ticking or not self:ShowUpkeepPanel())
     local monitor = self.performanceMonitor
     local visible = settings.enabled and settings.showPerformanceMonitor and monitor.presentationShown
-        and self:ShowsForCombat(settings.performanceCombatVisibility)
+        and not self:PanelHidden("performance") and self:ShowsForCombat(settings.performanceCombatVisibility)
     local replacesNative = not not (settings.hideDefaultPerformanceMeter and visible)
     if PERFORMANCE_METER_FRAGMENT and monitor.replacesNative ~= replacesNative then
         PERFORMANCE_METER_FRAGMENT:SetHiddenForReason(ADDON, replacesNative, 0, 0)
@@ -6028,20 +6050,21 @@ function playerLayout:ApplyModeVisibility()
     if locked and ticking and wasHidden ~= hidden then groupLayout:PositionFrames() end
     cursorHotkey.control:SetHidden(not ticking or not settings.showCursorHotkey or IsInGamepadPreferredMode()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
-    questTracker:SetModeFade(exploration)
+    questTracker:SetModeFade(self:PanelHidden("journal") and 0 or exploration)
     local lootFade = 0
     if locked then
         lootFade = exploration
     elseif settings.showLootLog and self:ShowsForCombat(settings.lootCombatVisibility) then
         lootFade = 1
     end
+    if self:PanelHidden("loot") then lootFade = 0 end
     self.lootLog.panel:SetAlpha(opacity * lootFade)
     self.lootLog:SetVisible(ticking and lootFade > 0)
     self:FadeModeCompass()
     matrix.UpdateCombatChat()
 
     local modeScale = self.panels:ModeScale()
-    local mapProgress = editing and 0 or progress
+    local mapProgress = self:PanelHidden("minimap") and 1 or editing and 0 or progress
     if locked ~= self.panels.geurtsyMode or mapProgress ~= self.panels.geurtsyProgress or modeScale ~= self.panels.geurtsyScale then
         self.panels.geurtsyMode, self.panels.geurtsyProgress, self.panels.geurtsyScale = locked, mapProgress, modeScale
         CALLBACK_MANAGER:FireCallbacks("GeurtsESOBeastModeChanged", locked, mapProgress, modeScale)
@@ -6343,6 +6366,7 @@ function playerLayout:EditGeurtsyLayout(preview)
     else
         self.editor:SetActive(not self.editor.active, self.mode.target == 1)
     end
+    GeurtsWoodlandQuickslotPicker:Close()
     self:SyncMode(false)
     ApplySettings()
     self.editor:UpdateHandles()
@@ -6356,24 +6380,32 @@ function playerLayout:CreateLayoutEditor()
         AnchorIndicators()
         indicatorLayout.target:ApplyLayout()
         self:LayoutMinimapStack()
+        self:ApplyModeVisibility()
         nextDetailRefresh = 0
         Refresh()
     end)
+    editor:CreateToolbar(function() self:EditGeurtsyLayout() end, function() self:EditGeurtsyLayout(true) end)
     local function PanelSize(target, point, axis, direction, key, label, centered)
         editor:Bind(target, point, axis, direction, label, nil,
             function(size) editor:Set(key, axis, size) end, centered)
     end
-    local function ReadMap() return _G.GeurtsESOBeastMinimapWindow end
+    local function ReadMap() return not self:PanelHidden("minimap") and _G.GeurtsESOBeastMinimapWindow end
     local function ReadLoot() return self.lootLog.panel end
     local function ReadJournal() return questTracker.panel end
     local function ReadCommands() return groupLayout.commands end
-    local function ReadPerformance() return self.performanceMonitor.control end
-    local function ReadCompanion() return groupLayout.companionVisible and groupLayout.companion.background end
-    local function ReadChat() return matrix.VisibleChatFrame() end
-    local function ReadCompass() return matrix.compass.active and matrix.compass.panel or matrix.compass.available and ZO_CompassFrame end
+    local function ReadPerformance() return not self:PanelHidden("performance") and self.performanceMonitor.control end
+    local function ReadCompanion()
+        return groupLayout.companionVisible and not self:PanelHidden("companion") and groupLayout.companion.background
+    end
+    local function ReadChat() return not self:PanelHidden("chat") and matrix.VisibleChatFrame() end
+    local function ReadCompass()
+        if self:PanelHidden("compass") then return end
+        return matrix.compass.active and matrix.compass.panel or matrix.compass.available and ZO_CompassFrame
+    end
     local function ReadUpkeep() return indicators.control end
     local function ReadTarget() return indicatorLayout.target.control end
-    for _, target in ipairs({ReadPerformance, ReadCommands, ReadCompanion, ReadChat}) do
+    local function ReadGroup() return groupLayout.groupBounds end
+    for _, target in ipairs({ReadPerformance, ReadCommands, ReadCompanion, ReadGroup, ReadChat}) do
         PanelSize(target, RIGHT, true, 1, "columns", "Resize both columns")
     end
     for _, target in ipairs({ReadLoot, ReadJournal, ReadMap}) do
@@ -6382,15 +6414,14 @@ function playerLayout:CreateLayoutEditor()
     PanelSize(ReadPerformance, BOTTOM, false, 1, "performanceHeight", "Performance height")
     PanelSize(ReadCommands, BOTTOM, false, 1, "commandsHeight", "Group Commands height")
     PanelSize(ReadCompanion, BOTTOM, false, 1, "companionHeight", "Companion height")
-    PanelSize(function() return groupLayout.groupBounds end, BOTTOM, false, 1, "groupHeight", "Maximum group height")
+    PanelSize(ReadGroup, BOTTOM, false, 1, "groupHeight", "Maximum group height")
     PanelSize(ReadChat, TOP, false, -1, "chatHeight", "Chat height")
     PanelSize(ReadLoot, BOTTOM, false, 1, "lootHeight", "Resize Loot Log against Journal")
     PanelSize(ReadMap, TOP, false, -1, "minimapHeight", "Resize Minimap against Journal")
     editor:Bind(ReadJournal, BOTTOMRIGHT, false, 1, "Resize Journal against Minimap", function()
-        local neighbor = ReadMap() or ReadLoot()
-        return neighbor:GetBottom() - neighbor:GetTop()
+        return editor:PanelExtent(_G.GeurtsESOBeastMinimapWindow or ReadLoot(), false)
     end, function(size, neighborHeight, journalHeight)
-        editor:Set(ReadMap() and "minimapHeight" or "lootHeight", false, neighborHeight + journalHeight - size)
+        editor:Set(_G.GeurtsESOBeastMinimapWindow and "minimapHeight" or "lootHeight", false, neighborHeight + journalHeight - size)
     end, false, -30)
     for _, item in ipairs({{ReadCompass, "compass", "Compass"}, {ReadUpkeep, "upkeep", "Upkeep"},
             {ReadTarget, "target", "Target"}}) do
@@ -6415,7 +6446,7 @@ function playerLayout:CreateLayoutEditor()
     end
     local function InCombatPreview() return editor.preview end
     local function ReadAbilities() return skillPanel end
-    local function ReadAttributes() return resources.background end
+    local function ReadAttributes() return not self:PanelHidden("attributes") and resources.background end
     local function ReadQuickslots() return quickslots.background end
     local function ReadBuffs() return buffBounds end
     ProfileSize(ReadAbilities, LEFT, true, -1, "geurtsyAbilityAttributeWidthPercent", "abilityWidth",
@@ -6424,10 +6455,24 @@ function playerLayout:CreateLayoutEditor()
         "Attributes width", InCombatPreview)
     ProfileSize(ReadAbilities, TOP, false, -1, "geurtsyAbilityAttributeHeightPercent", "abilityHeight", "Ability height")
     ProfileSize(ReadAttributes, TOP, false, -1, "geurtsyAbilityAttributeHeightPercent", "attributeHeight", "Attributes height")
-    ProfileSize(ReadQuickslots, RIGHT, true, 1, "geurtsyQuickslotWidthPercent", "geurtsyQuickslotWidthPercent", "Quick Slot width", true)
-    ProfileSize(ReadQuickslots, TOP, false, -1, "geurtsyQuickslotHeightPercent", "geurtsyQuickslotHeightPercent", "Quick Slot height")
+    editor:Bind(ReadQuickslots, RIGHT, true, 1, "Quick Slot width", nil, function(size)
+        editor:SetProfileDimension(editor.preview, "quickslotWidth", true, size)
+    end, true)
+    editor:Bind(ReadQuickslots, TOP, false, -1, "Quick Slot height", nil, function(size)
+        editor:SetProfileDimension(editor.preview, "quickslotHeight", false, size)
+    end)
     ProfileSize(ReadBuffs, RIGHT, true, 1, "geurtsyBuffWidthPercent", "geurtsyBuffWidthPercent", "Buff width", true)
     ProfileSize(ReadBuffs, TOP, false, -1, "geurtsyBuffHeightPercent", "geurtsyBuffHeightPercent", "Buff height")
+    for _, panel in ipairs({
+        {"performance", "Performance", ReadPerformance}, {"commands", "Group Commands", ReadCommands},
+        {"companion", "Companion", ReadCompanion}, {"group", "Group", ReadGroup}, {"chat", "Chat", ReadChat},
+        {"loot", "Loot Log", ReadLoot}, {"journal", "Journal", ReadJournal}, {"minimap", "Minimap", ReadMap},
+        {"compass", "Compass", ReadCompass}, {"upkeep", "Upkeep", ReadUpkeep}, {"target", "Target", ReadTarget},
+        {"buffs", "Buffs", ReadBuffs}, {"quickslots", "Quick Slots", ReadQuickslots},
+        {"abilities", "Abilities", ReadAbilities}, {"attributes", "Attributes", ReadAttributes},
+    }) do
+        editor:RegisterPanel(unpack(panel))
+    end
 end
 
 local function CreateUI()
@@ -6550,6 +6595,7 @@ local function CreateUI()
         Anchor = AnchorControl, RoundPanel = matrix.RoundPanel, colors = COLORS, font = matrix.font,
         panels = playerLayout.panels, Inset = playerLayout.HudEdgeInset,
         DockWidth = function() return playerLayout:SideColumnWidth() end,
+        IsLayoutHidden = function() return playerLayout:PanelHidden("chat") end,
         DockHeight = function(height) return math.max(65, playerLayout.editor:Get("chatHeight", false, height)) end,
         DockHeightLimit = function() return groupLayout:ChatHeightLimit() end,
     })
@@ -6576,9 +6622,15 @@ end
 local function SetOption(key, value)
     playerLayout.trace.Event("setting", key, value)
     settings[key] = value
-    if key == "geurtsyChatHeightPercent" then playerLayout.editor.saved.sizes.chatHeight = nil end
+    if key == "geurtsyChatHeightPercent" then
+        playerLayout.editor.saved.sizes.chatHeight = nil
+        playerLayout.editor:Save()
+    end
     if key == "geurtsyMode" or key == "enabled" then
-        if not playerLayout:IsMode() then playerLayout.mode.debugCombat = nil end
+        if not playerLayout:IsMode() then
+            playerLayout.mode.debugCombat = nil
+            if playerLayout.editor.active then playerLayout.editor:SetActive(false, false) end
+        end
         playerLayout:RefreshFreeLookBinding(true)
     end
     if key == "skillExpiryAlertScope" or key == "skillExpiryCombatVisibility"
@@ -7051,6 +7103,10 @@ local function RegisterSettings()
             elseif combat and key == "geurtsyAbilityAttributeHeightPercent" then
                 editor:SetProfileValue(true, "abilityHeight", value)
                 editor:SetProfileValue(true, "attributeHeight", value)
+            elseif key == "geurtsyQuickslotWidthPercent" then
+                editor:SetProfileValue(combat, "quickslotWidth", nil)
+            elseif key == "geurtsyQuickslotHeightPercent" then
+                editor:SetProfileValue(combat, "quickslotHeight", nil)
             end
             ApplySettings()
         end
@@ -7940,6 +7996,8 @@ local function OnSlashCommand(arguments)
     elseif command == "geurtsy" then
         SetOption("geurtsyMode", not settings.geurtsyMode)
         d("Geurtsy Mode " .. (settings.geurtsyMode and "enabled." or "disabled."))
+    elseif command == "edit" then
+        playerLayout:EditGeurtsyLayout()
     elseif command == "debugcombat" then
         if option ~= "" and option ~= "on" and option ~= "off" then
             d("Usage: /esobeast debugcombat [on|off]")
@@ -7959,7 +8017,7 @@ local function OnSlashCommand(arguments)
         local names = { matrix = "Matrix", woodland = "Woodland", dark = "Dark Woodland" }
         d(DISPLAY_NAME .. " theme: " .. names[command])
     elseif not playerLayout:OpenSettings() then
-        d(DISPLAY_NAME .. " commands: /esobeast on, off, geurtsy, debugcombat [on|off], matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
+        d(DISPLAY_NAME .. " commands: /esobeast on, off, geurtsy, edit, debugcombat [on|off], matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
     end
 end
 
