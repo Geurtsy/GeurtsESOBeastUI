@@ -173,7 +173,7 @@ local DEFAULTS = {
     primaryStat = "magicka",
     showSkills = true, bothSkills = true, showQuickslots = true,
     interactionPlacement = "standalone", showCursorHotkey = false,
-    showDeathRecap = true,
+    showDeathRecap = true, deathRecapLookbackSeconds = GeurtsWoodlandDeathRecap.defaultLookbackSeconds,
     showWayshrineQuestPicker = true, interactionOffsetX = 0, interactionOffsetY = 52,
     showLootLog = true, recordLoot = true, lootLogLimit = 100, lootLogEntries = {},
     recordLootItems = true, recordLootQuestItems = true, recordLootCurrency = true,

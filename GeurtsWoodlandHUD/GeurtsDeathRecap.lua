@@ -2,12 +2,14 @@ GeurtsWoodlandDeathRecap = {}
 local recap = GeurtsWoodlandDeathRecap
 
 local NAME = "GeurtsWoodlandDeathRecap"
-local LOOKBACK_MS = 10000
-local BUCKET_MS = 100
-local BUCKET_COUNT = LOOKBACK_MS / BUCKET_MS + 1
-local ATTACK_ROWS = 6
-local PANEL_WIDTH, PANEL_HEIGHT = 912, 656
+local MIN_LOOKBACK, MAX_LOOKBACK = 1, 60
+local MAX_EVENTS = 8192
+local EVENT_ROWS = 6
+local PANEL_WIDTH, PANEL_HEIGHT = 912, 724
+local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PLAYER = "player"
+
+recap.defaultLookbackSeconds = 10
 
 local resultKinds = {
     [ACTION_RESULT_DAMAGE] = "damage",
@@ -26,41 +28,54 @@ local resultKinds = {
 }
 local statKeys = {"damage", "healing", "absorbed"}
 local statTitles = {"Damage taken", "Effective healing", "Damage absorbed"}
-local statColors = {"red", "green", "shield"}
+local eventColors = {damage = "red", healing = "green", absorbed = "shield"}
+local eventLabels = {damage = "Damage", healing = "Healing", absorbed = "Absorbed"}
 
 local function Amount(value)
     return ZO_CommaDelimitNumber(value)
 end
 
-function recap:RecordCombat(result, hitValue)
+function recap:RecordCombat(result, hitValue, ability, source, abilityId)
     local kind = resultKinds[result]
     if not kind or hitValue <= 0 then return end
 
-    -- Keep a fixed-size rolling history even in very high-frequency encounters.
-    local now = GetFrameTimeMilliseconds()
-    local tick = math.floor(now / BUCKET_MS)
-    local index = tick % BUCKET_COUNT + 1
-    local bucket = self.buckets[index]
-    if not bucket or bucket.tick ~= tick then
-        bucket = {tick = tick, damage = 0, healing = 0, absorbed = 0}
-        self.buckets[index] = bucket
+    -- Bound memory independently of fight length and reuse entries when the history wraps.
+    local index = self.eventHead % MAX_EVENTS + 1
+    local entry = self.events[index]
+    if entry then
+        self.overwrittenAt = entry.time
+    else
+        entry = {}
+        self.events[index] = entry
     end
-    -- For heals, ESO reports the effective amount in hitValue and overhealing separately.
-    bucket[kind] = bucket[kind] + hitValue
+    entry.time = GetFrameTimeMilliseconds()
+    entry.kind, entry.amount = kind, hitValue
+    entry.name, entry.source, entry.abilityId = ability, source, abilityId
+    self.eventHead, self.eventCount = index, math.min(self.eventCount + 1, MAX_EVENTS)
     if self.deathTime then self.needsRender = true end
 end
 
 function recap:Summarize()
-    local earliest = math.floor((self.deathTime - LOOKBACK_MS) / BUCKET_MS)
-    local latest = math.floor(self.deathTime / BUCKET_MS)
-    local totals, recorded = {damage = 0, healing = 0, absorbed = 0}, false
-    for _, bucket in pairs(self.buckets) do
-        if bucket.tick >= earliest and bucket.tick <= latest then
-            recorded = true
-            for _, key in ipairs(statKeys) do totals[key] = totals[key] + bucket[key] end
-        end
+    local earliest = self.deathTime - 1000 * self.lookbackSeconds
+    local totals, events = {damage = 0, healing = 0, absorbed = 0}, {}
+    for offset = 0, self.eventCount - 1 do
+        local entry = self.events[(self.eventHead - offset - 1) % MAX_EVENTS + 1]
+        if entry.time < earliest then break end
+        totals[entry.kind] = totals[entry.kind] + entry.amount
+        events[#events + 1] = entry
     end
-    return totals, recorded
+    return totals, events, self.overwrittenAt and self.overwrittenAt >= earliest
+end
+
+function recap:SetLookback(seconds)
+    seconds = tonumber(seconds) or self.defaultLookbackSeconds
+    if seconds ~= seconds then seconds = self.defaultLookbackSeconds end
+    seconds = math.max(MIN_LOOKBACK, math.min(MAX_LOOKBACK, math.floor(seconds + 0.5)))
+    if self.lookbackSeconds == seconds then return end
+    self.lookbackSeconds, self.eventOffset, self.needsRender = seconds, 0, true
+    if self.lookbackSlider and self.lookbackSlider:GetValue() ~= seconds then
+        self.lookbackSlider:SetValue(seconds)
+    end
 end
 
 local function ReadAttacks()
@@ -78,7 +93,7 @@ local function ReadAttacks()
         end
         attacks[index] = {
             name = name ~= "" and zo_strformat(SI_UNIT_NAME, name) or "Unknown attack",
-            damage = damage, icon = icon, killingBlow = killingBlow,
+            amount = damage, icon = icon, killingBlow = killingBlow, kind = "damage",
             ago = math.max(0, castAge - duration), hits = hits,
             source = source and source ~= "" and source or "Unknown source",
         }
@@ -130,26 +145,50 @@ function recap:CreateView()
     self.toggleLabel = toggleLabel
     self.shade:SetMouseEnabled(true)
 
-    local stats = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 442, 0, 70)
+    local stats = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 505, 0, 70)
     style.Backdrop(stats, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
-    self.statHeading = Label(stats, "", 28, 5, 856, 23, 16, colors.muted)
+    self.lookbackLabel = Label(stats, "", 28, 8, 290, 24, 17, colors.gold, nil, true)
+    Label(stats, MIN_LOOKBACK .. "s", 328, 8, 30, 24, 14, colors.muted, TEXT_ALIGN_RIGHT)
+    Label(stats, MAX_LOOKBACK .. "s", 848, 8, 36, 24, 14, colors.muted)
+    style.Backdrop(stats, 470, 2, 368, 19, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
+    local slider = style.Control(stats, CT_SLIDER, 470, 26, 368, 7)
+    slider:SetOrientation(ORIENTATION_HORIZONTAL)
+    slider:SetThumbFlushWithExtents(true)
+    slider:SetThumbTexture(SLIDER_THUMB, SLIDER_THUMB, SLIDER_THUMB, 12, 18, 0, 0, 1, 1)
+    style.Color(slider:GetThumbTextureControl(), colors.green)
+    slider:SetDrawLayer(DL_CONTROLS)
+    slider:SetMouseEnabled(true)
+    slider:SetMinMax(MIN_LOOKBACK, MAX_LOOKBACK)
+    slider:SetValueStep(1)
+    slider:SetValue(self.lookbackSeconds)
+    slider:SetHandler("OnValueChanged", function(_, value)
+        self:SetLookback(value)
+        self.settings.deathRecapLookbackSeconds = self.lookbackSeconds
+        if self:OwnsRespawnPrompt() and self.needsRender then self:Render() end
+    end)
+    slider:SetHandler("OnMouseWheel", function(control, delta)
+        control:SetValue(math.max(MIN_LOOKBACK, math.min(MAX_LOOKBACK, self.lookbackSeconds + delta)))
+    end)
+    self.lookbackSlider = slider
+
     self.statLabels = {}
     for index, title in ipairs(statTitles) do
         local x = 28 + (index - 1) * 290
-        local card = style.Backdrop(stats, 276, 68, x, 33, colors.counterBackground, colors.border)
+        local card = style.Backdrop(stats, 276, 68, x, 42, colors.counterBackground, colors.border)
         style.RoundPanel(card, 5, false)
         Label(card, title, 12, 5, 252, 23, 16, colors.muted)
-        self.statLabels[index] = Label(card, "", 12, 27, 252, 36, 28, colors[statColors[index]], nil, true)
+        self.statLabels[index] = Label(card, "", 12, 27, 252, 36, 28, colors[eventColors[statKeys[index]]], nil, true)
     end
 
-    self.attackHeading = Label(stats, "Attacks leading to death", 28, 119, 535, 29, 18, colors.gold, nil, true)
-    Label(stats, "Before death", 600, 119, 136, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
-    Label(stats, "Damage", 756, 119, 116, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
-    self.emptyMessage = Label(stats, "No killing attacks recorded.", 40, 165, 820, 29, 16, colors.muted)
+    self.killingBlow = Label(stats, "", 28, 117, 856, 28, 16, colors.gold, nil, true)
+    self.eventHeading = Label(stats, "Combat events", 28, 151, 535, 29, 18, colors.gold, nil, true)
+    Label(stats, "Before death", 600, 151, 136, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
+    Label(stats, "Amount", 756, 151, 116, 29, 16, colors.muted, TEXT_ALIGN_RIGHT)
+    self.emptyMessage = Label(stats, "No events in this time range.", 40, 197, 820, 29, 16, colors.muted)
     self.rows = {}
-    for index = 1, ATTACK_ROWS do
+    for index = 1, EVENT_ROWS do
         local fill = index % 2 == 0 and colors.panel or colors.counterBackground
-        local row = style.Backdrop(stats, 856, 41, 28, 155 + (index - 1) * 43, fill, fill)
+        local row = style.Backdrop(stats, 856, 41, 28, 182 + (index - 1) * 43, fill, fill)
         row:SetDrawLayer(DL_CONTROLS)
         local icon = WINDOW_MANAGER:CreateControl(nil, row, CT_TEXTURE)
         icon:SetAnchor(LEFT, row, LEFT, 7, 0)
@@ -160,11 +199,23 @@ function recap:CreateView()
             name = Label(row, "", 44, 1, 548, 21, 16, colors.text, nil, true),
             source = Label(row, "", 44, 21, 548, 18, 14, colors.muted),
             time = Label(row, "", 600, 0, 108, 41, 16, colors.muted, TEXT_ALIGN_RIGHT),
-            damage = Label(row, "", 728, 0, 116, 41, 18, colors.text, TEXT_ALIGN_RIGHT, true),
+            amount = Label(row, "", 728, 0, 116, 41, 18, colors.text, TEXT_ALIGN_RIGHT, true),
         }
     end
 
-    self.loss = Label(stats, "", 28, 420, 856, 22, 16, colors.muted)
+    self.pageLabel = Label(stats, "", 28, 442, 590, 28, 15, colors.muted)
+    local function CreatePageButton(text, x, direction)
+        local button, label = style.Button(stats, 104, 28, x, 442, function()
+            self.eventOffset = self.eventOffset + direction * EVENT_ROWS
+            self:Render()
+        end, {rounded = true, text = colors.gold})
+        style.SetLabelSize(label, 15)
+        label:SetText(text)
+        return button
+    end
+    self.newer = CreatePageButton("Newer", 668, -1)
+    self.older = CreatePageButton("Older", 780, 1)
+    self.loss = Label(stats, "", 28, 477, 856, 22, 16, colors.muted)
 
     local footer = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 128, 0, 0)
     style.Anchor(footer, BOTTOM, panel, 0, -14)
@@ -185,34 +236,61 @@ end
 
 function recap:Render()
     local style = self.style
-    local totals, recorded = self:Summarize()
-    self.statHeading:SetText(recorded and "Combat in the last 10 seconds" or "No recent combat events recorded")
+    local totals, events, clipped = self:Summarize()
+    local recorded = #events > 0
+    local seconds = self.lookbackSeconds
+    self.lookbackLabel:SetText(("Look back %d %s"):format(seconds, seconds == 1 and "second" or "seconds"))
     for index, key in ipairs(statKeys) do
         self.statLabels[index]:SetText(recorded and Amount(totals[key]) or "–")
     end
 
-    local attacks = self.attacks or {}
-    local count = #attacks
-    self.attackHeading:SetText(count > ATTACK_ROWS and ("Attacks leading to death  ·  %d of %d"):format(ATTACK_ROWS, count)
-        or "Attacks leading to death")
+    local windowMs = 1000 * seconds
+    local killingBlow = ""
+    for _, attack in ipairs(self.attacks or {}) do
+        if attack.ago <= windowMs then
+            if attack.killingBlow then killingBlow = "Killing blow  ·  " .. attack.name .. "  ·  " .. attack.source end
+            if not recorded then events[#events + 1] = attack end
+        end
+    end
+    self.killingBlow:SetText(killingBlow)
+    local count = #events
+    self.eventHeading:SetText(not recorded and count > 0 and "Attacks reported by ESO" or "Combat events")
+    local lastPage = math.max(0, math.ceil(count / EVENT_ROWS) - 1)
+    self.eventOffset = math.max(0, math.min(self.eventOffset, lastPage * EVENT_ROWS))
+    local paginated = count > EVENT_ROWS
+    self.newer:SetHidden(not paginated)
+    self.older:SetHidden(not paginated)
+    self.newer:SetEnabled(self.eventOffset > 0)
+    self.older:SetEnabled(self.eventOffset + EVENT_ROWS < count)
+    self.pageLabel:SetText(count > 0 and ("%d–%d of %d%s"):format(self.eventOffset + 1,
+        math.min(self.eventOffset + EVENT_ROWS, count), count, clipped and "  ·  History limit reached" or "") or "")
     self.emptyMessage:SetHidden(count > 0)
     for index, row in ipairs(self.rows) do
-        local attack = attacks[index]
-        row.control:SetHidden(not attack)
-        if attack then
-            row.icon:SetHidden(not attack.icon or attack.icon == "")
-            if attack.icon and attack.icon ~= "" then row.icon:SetTexture(attack.icon) end
-            row.name:SetText(attack.name)
-            style.Color(row.name, attack.killingBlow and style.colors.gold or style.colors.text)
-            row.source:SetText(attack.source
-                .. (attack.hits > 1 and ("  ·  %d hits"):format(attack.hits) or "")
-                .. (attack.killingBlow and "  ·  Killing blow" or ""))
-            row.time:SetText(("%.1fs"):format(attack.ago / 1000))
-            row.damage:SetText(Amount(attack.damage))
+        local event = events[self.eventOffset + index]
+        row.control:SetHidden(not event)
+        if event then
+            local icon = event.icon or (event.abilityId and event.abilityId > 0 and GetAbilityIcon(event.abilityId))
+            row.icon:SetHidden(not icon or icon == "")
+            if icon and icon ~= "" then row.icon:SetTexture(icon) end
+            local name = event.name
+            if not name or name == "" then
+                name = event.abilityId and event.abilityId > 0 and GetAbilityName(event.abilityId, PLAYER)
+            end
+            row.name:SetText(name and name ~= "" and zo_strformat(SI_UNIT_NAME, name) or "Unknown ability")
+            style.Color(row.name, event.killingBlow and style.colors.gold or style.colors.text)
+            local source = event.source and event.source ~= "" and zo_strformat(SI_UNIT_NAME, event.source) or "Unknown source"
+            local detail = eventLabels[event.kind]
+            if event.hits and event.hits > 1 then detail = detail .. ("  ·  %d hits"):format(event.hits) end
+            row.source:SetText(source .. "  ·  " .. detail)
+            local age = event.ago or self.deathTime - event.time
+            row.time:SetText(("%.1fs"):format(age / 1000))
+            row.amount:SetText(Amount(event.amount))
+            style.Color(row.amount, style.colors[eventColors[event.kind]])
         end
     end
     local lost = GetNumTelvarStonesLost()
     self.loss:SetText(lost > 0 and ("Tel Var Stones lost  %s"):format(Amount(lost)) or "")
+    self.renderedAttacks, self.needsRender = self.attacks, false
 end
 
 function recap:OwnsRespawnPrompt()
@@ -331,7 +409,6 @@ function recap:Update()
     self:UpdateRespawn()
     if self.needsRender or self.attacks ~= self.renderedAttacks then
         self:Render()
-        self.renderedAttacks, self.needsRender = self.attacks, false
     end
 end
 
@@ -353,6 +430,7 @@ end
 function recap:OnDeath()
     if self.deathTime or not IsUnitDead(PLAYER) then return end
     self.deathTime = GetFrameTimeMilliseconds()
+    self.eventOffset = 0
     self.attacks = ReadAttacks()
     -- Keep the native recap button available to reopen our screen, including on deaths without attack data.
     DEATH:SetDeathRecapToggleButtonsEnabled(true)
@@ -361,20 +439,24 @@ end
 
 function recap:Reset()
     local wasDead = self.deathTime ~= nil
-    self.buckets, self.deathTime, self.attacks, self.renderedAttacks = {}, nil, nil, nil
+    self.events, self.eventHead, self.eventCount, self.overwrittenAt = {}, 0, 0, nil
+    self.deathTime, self.attacks, self.renderedAttacks = nil, nil, nil
     self:SetOpen(false)
     if wasDead then DEATH:SetDeathRecapToggleButtonsEnabled(DEATH_RECAP:IsDeathRecapAvailable()) end
 end
 
 function recap:Configure(settings)
+    self.settings = settings
+    self:SetLookback(settings.deathRecapLookbackSeconds)
     local enabled = settings.enabled and settings.showDeathRecap
     if enabled == self.enabled then return end
     self.enabled = enabled
     DEATH_RECAP_FRAGMENT:SetHiddenForReason(NAME, enabled)
     if enabled then
-        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_COMBAT_EVENT, function(_, result, _, _, _, _, _, _, _, _, hitValue)
+        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_COMBAT_EVENT, function(_, result, _, ability, _, _, source, _, _, _, hitValue,
+            _, _, _, _, _, abilityId)
             if not self.deathTime or GetFrameTimeMilliseconds() == self.deathTime then
-                self:RecordCombat(result, hitValue)
+                self:RecordCombat(result, hitValue, ability, source, abilityId)
             end
         end)
         EVENT_MANAGER:AddFilterForEvent(NAME, EVENT_COMBAT_EVENT,
@@ -388,8 +470,8 @@ end
 
 function recap:Initialize(style)
     self.style = style
-    self.buckets = {}
     self.open = false
+    self:Reset()
     local nativeIsOpen = DEATH_RECAP.IsWindowOpen
     DEATH_RECAP.IsWindowOpen = function(manager)
         if self.enabled and self.deathTime then return self.open end
