@@ -2094,6 +2094,8 @@ end
 local function AddBuffDetails(tooltip, slot, now)
     local effect = slot.effect
     if not effect then return end
+    if effect.boon then AddTooltipLine(tooltip, "Click to browse Mundus Boons") end
+    if effect.missingBoon then return end
     if effect.harmful then AddTooltipLine(tooltip, "Debuff") end
     if settings.showBuffDescriptions then
         local description
@@ -2250,6 +2252,15 @@ local function CreateBuffs(parent, columns, size, width, x, y, isPlayerStrip, ro
     for index = 1, columns * (rows or 1) do
         local slot = CreateIcon(control, size, 0, 0, COLORS.border)
         slot.tooltipSetting = targetDebuffs and "targetDebuffTooltips" or (isPlayerStrip and "buffTooltips" or "groupBuffTooltips")
+        if isPlayerStrip then
+            slot.frame:SetHandler("OnMouseUp", function(_, button, upInside)
+                if button == MOUSE_BUTTON_INDEX_LEFT and upInside and slot.effect and slot.effect.boon then
+                    CloseHoveredTooltip()
+                    hoveredSlot = nil
+                    GeurtsWoodlandBoons.Open()
+                end
+            end)
+        end
         slot.stacks = Label(slot.frame, size - 5, 10, 2, 1, 9, COLORS.gold, TEXT_ALIGN_LEFT, true)
         slot.frame:SetHidden(true)
         slots[index] = slot
@@ -2259,6 +2270,7 @@ local function CreateBuffs(parent, columns, size, width, x, y, isPlayerStrip, ro
 end
 
 local function BuffOrder(left, right)
+    if left.boon ~= right.boon then return left.boon end
     if left.priority ~= right.priority then return left.priority < right.priority end
     if left.ends == right.ends then return left.index < right.index end
     return left.ends < right.ends
@@ -2276,6 +2288,7 @@ local function AddBuff(effects, count, name, started, ending, stacks, icon, prio
     effect.icon, effect.index, effect.priority = icon, count, priority
     effect.duration = not permanent and started and ending - started or nil
     effect.abilityId, effect.artificialId, effect.castByPlayer, effect.recallCooldown, effect.harmful = nil, nil, nil, nil, nil
+    effect.boon, effect.missingBoon = false, false
     effects[count] = effect
     return count
 end
@@ -2288,9 +2301,7 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
     if isPlayerStrip then
         showPermanent = settings.showPermanentBuffs
         mundus = {}
-        if settings.showPlayerBeneficialBuffs then
-            for _, index in ipairs({GetUnitActiveMundusStoneBuffIndices(unit)}) do mundus[index] = true end
-        end
+        for _, index in ipairs({GetUnitActiveMundusStoneBuffIndices(unit)}) do mundus[index] = true end
         plusName = GetAbilityName(ESO_PLUS_BUFF, PLAYER)
         if not plusName or plusName == "" then plusName = "ESO Plus" end
         recallName = GetAbilityName(RECALL_BUFF, PLAYER)
@@ -2330,6 +2341,7 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
                 local effect = effects[count]
                 effect.abilityId, effect.castByPlayer = abilityId, castByPlayer
                 effect.harmful = targetDebuffs or priority == 0
+                effect.boon = isPlayerStrip and mundus[index] == true or false
                 hasESOPlus = hasESOPlus or isESOPlus
                 if isRecall then recallIndex = count end
             end
@@ -2337,6 +2349,10 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
     end
 
     if isPlayerStrip then
+        if settings.showPlayerBeneficialBuffs and settings.showMundusBuffs and IsPlayerActivated() and not next(mundus) then
+            count = AddBuff(effects, count, "No Mundus Boon", 0, 0, 0, GeurtsWoodlandBoons.warningIcon, 1, now, true)
+            effects[count].boon, effects[count].missingBoon = true, true
+        end
         if settings.showArtificialPlayerEffects then
             local effectId = GetNextActiveArtificialEffectId()
             while effectId do
@@ -2380,13 +2396,13 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
     local order = isPlayerStrip and settings.playerBuffOrder
     if order == "expiry" then
         table.sort(effects, function(left, right)
-            if left.ends == right.ends then return BuffOrder(left, right) end
+            if left.boon ~= right.boon or left.ends == right.ends then return BuffOrder(left, right) end
             return left.ends < right.ends
         end)
     elseif order == "name" then
         for _, effect in ipairs(effects) do effect.sortName = zo_strlower(effect.name) end
         table.sort(effects, function(left, right)
-            if left.sortName == right.sortName then return BuffOrder(left, right) end
+            if left.boon ~= right.boon or left.sortName == right.sortName then return BuffOrder(left, right) end
             return left.sortName < right.sortName
         end)
     else
@@ -2499,7 +2515,7 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
         slot.frame.tooltip = effect and effect.name or nil
         slot.effect = effect
         if effect then
-            local overflow = showOverflow and index == shown and count > shown or false
+            local overflow = showOverflow and index == shown and count > shown and not effect.boon or false
             if slot.overflow ~= overflow then slot.icon:SetHidden(overflow) end
             slot.overflow = overflow
             local text, color, fontSize = "", COLORS.text, strip.size < 29 and 10 or 12
@@ -2529,6 +2545,7 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
                     end
                     if isPlayerStrip and remaining <= settings.playerBuffExpiryWarning then color = COLORS.cooldownText end
                 end
+                if effect.missingBoon then border = COLORS.gold end
                 if effect.harmful then border = COLORS.red end
                 slot.stacks:SetText(hasTimer and stacks or "")
             end
@@ -6592,6 +6609,7 @@ local function CreateUI()
     }
     playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle, settings)
     GeurtsWoodlandDeathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition)
+    GeurtsWoodlandBoons.Initialize(panelStyle)
     GeurtsWoodlandQuestTravel.Initialize(panelStyle, function()
         return settings.enabled and settings.showWayshrineQuestPicker
     end)

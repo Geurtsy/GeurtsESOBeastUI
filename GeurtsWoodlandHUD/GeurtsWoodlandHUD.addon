@@ -19,6 +19,8 @@ GeurtsQuickslots.lua
 GeurtsConsumables.lua
 GeurtsEquipmentRepair.lua
 GeurtsQuestTravel.lua
+GeurtsBoons.lua
 GeurtsQuestTracker.lua
+GeurtsHeavyAttack.lua
 GeurtsWoodlandHUD.lua
 Bindings.xml

@@ -42,12 +42,12 @@ function New-AddonArchive([string]$Folder, [string]$ArchiveName, [string[]]$File
 $version = Get-AddonVersion 'GeurtsWoodlandHUD'
 if ($Tag -and $Tag -cne "v$version") { throw "Tag $Tag must match the HUD manifest version v$version." }
 $archive = New-AddonArchive 'GeurtsWoodlandHUD' "GeurtsESOBeastUI-$version.zip" @(
-    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsChatBox.lua', 'GeurtsCombatChat.lua', 'GeurtsConsumables.lua', 'GeurtsModeLayout.lua',
+    'AttributeBars.dds', 'Bindings.xml', 'ButtonBevel.dds', 'GeurtsBoons.lua', 'GeurtsChatBox.lua', 'GeurtsCombatChat.lua', 'GeurtsConsumables.lua', 'GeurtsModeLayout.lua',
     'GeurtsDeathRecap.lua', 'GeurtsEquipmentRepair.lua', 'GeurtsESOBeastLog.lua',
-    'GeurtsInteractionPanel.lua', 'GeurtsLootLog.lua', 'GeurtsPanelLayout.lua',
+    'GeurtsHeavyAttack.lua', 'GeurtsInteractionPanel.lua', 'GeurtsLootLog.lua', 'GeurtsPanelLayout.lua',
     'GeurtsQuestTracker.lua', 'GeurtsQuestTravel.lua', 'GeurtsQuickslots.lua', 'GeurtsSettingsMenu.lua',
     'GeurtsWoodlandHUD.addon', 'GeurtsWoodlandHUD.lua', 'IBMPlexMono-Medium.slug', 'IBMPlexMono-OFL.txt',
-    'MatrixPanel.dds'
+    'HeavyAttackRing.dds', 'MatrixPanel.dds'
 ) @(
     "Geurts ESO Beast UI $version"
     'Extract GeurtsWoodlandHUD to Documents/Elder Scrolls Online/live/AddOns.'
@@ -70,6 +70,11 @@ $minimapArchive = New-AddonArchive 'GeurtsESOBeastMinimap' "GeurtsESOBeastMinima
 $snapshotVersion = Get-AddonVersion 'GeurtsBuildSnapshot'
 $snapshotArchive = New-AddonArchive 'GeurtsBuildSnapshot' "GeurtsBuildSnapshot-$snapshotVersion.zip" @(
     'GeurtsBuildSnapshot.addon', 'GeurtsBuildSnapshot.lua', 'GeurtsESOBeastLog.lua', 'GeurtsSettingsMenu.lua'
+)
+
+$performanceVersion = Get-AddonVersion 'GeurtsESOBeastPerformance'
+$performanceArchive = New-AddonArchive 'GeurtsESOBeastPerformance' "GeurtsESOBeastPerformance-$performanceVersion.zip" @(
+    'GeurtsESOBeastPerformance.addon', 'GeurtsESOBeastPerformance.lua', 'VideoSettings.lua'
 )
 
 $packages = @(
@@ -101,4 +106,4 @@ $installerVersion = (Get-Item -LiteralPath $installer).VersionInfo.FileVersion
 if ($installerVersion -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'The installer needs a four-part Windows file version.' }
 $versionAsset = Join-Path $artifacts 'GeurtsESOBeastUISetup.version.txt'
 Set-Content -LiteralPath $versionAsset -Value $installerVersion -Encoding ascii
-Get-Item -LiteralPath $archive, $minimapArchive, $snapshotArchive, (Join-Path $artifacts 'GeurtsESOBeastUISetup.exe'), $versionAsset | Select-Object FullName, Length
+Get-Item -LiteralPath $archive, $minimapArchive, $snapshotArchive, $performanceArchive, (Join-Path $artifacts 'GeurtsESOBeastUISetup.exe'), $versionAsset | Select-Object FullName, Length

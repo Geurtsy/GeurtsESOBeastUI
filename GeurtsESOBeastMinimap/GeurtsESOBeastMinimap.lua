@@ -221,11 +221,16 @@ local function LayoutFooter(textHeight)
     textHeight = settings.showObjective and (textHeight or math.ceil(objectiveLabel:GetTextHeight())) or 0
     objectiveTextHeight = textHeight
     local rowHeight = math.max(21, textHeight)
-    footerHeight = rowHeight + 2 * padding
+    local travelRowHeight = mode.waypointButton and (21 + buttonGap) or 0
+    footerHeight = rowHeight + 2 * padding + travelRowHeight
+    if mode.waypointButton then
+        mode.waypointButton:SetWidth(math.max(1, math.min(134, headerTextWidth)))
+        Position(mode.waypointButton, BOTTOMRIGHT, root, BOTTOMRIGHT, -contentInset, -padding)
+    end
     Position(objectiveLabel, BOTTOMLEFT, root, BOTTOMLEFT, contentInset,
-        -padding - math.floor((rowHeight - textHeight) / 2))
+        -padding - travelRowHeight - math.floor((rowHeight - textHeight) / 2))
     Position(mapButton, BOTTOMRIGHT, root, BOTTOMRIGHT, -contentInset,
-        -padding - math.floor((rowHeight - 21) / 2))
+        -padding - travelRowHeight - math.floor((rowHeight - 21) / 2))
     root:SetHeight(mode.localDockHeight or (size + headerHeight + footerHeight))
 end
 
@@ -952,6 +957,13 @@ local function CreateUI()
     end)
     mapButton:SetHandler("OnClicked", OpenWorldMap)
     mode.closeOptions = CreateOptions(mapButton)
+    local travel = GeurtsWoodlandQuestTravel
+    if travel and travel.OpenWaypoint then
+        mode.waypointButton = HudButton(mode.visual, 134, 21, "Travel to Waypoint", function()
+            return "Travel to Waypoint", "Travel to the closest unlocked wayshrine to your map waypoint."
+        end)
+        mode.waypointButton:SetHandler("OnClicked", function() travel.OpenWaypoint(waypoint) end)
+    end
     mode.positionMenu = CreatePositionMenu()
     CreateLayoutGrips()
     applyLayout(settings.mapSize)
@@ -1057,9 +1069,9 @@ local function ConvertPoint(x, y, sourceId, targetId)
     return (sx + x * sw - tx) / tw, (sy + y * sh - ty) / th
 end
 
-local function RememberWaypoint(x, y)
-    if not IsFinitePoint(x, y) or (x == 0 and y == 0) then return false end
-    local mapId = GetCurrentMapId()
+local function RememberWaypoint(x, y, mapId)
+    if not IsFinitePoint(x, y) or x < 0 or x > 1 or y < 0 or y > 1 or (x == 0 and y == 0) then return false end
+    mapId = mapId or GetCurrentMapId()
     if not mapId or mapId <= 0 then return false end
     if not waypoint or waypoint.x ~= x or waypoint.y ~= y or waypoint.mapId ~= mapId then
         waypoint = {x = x, y = y, mapId = mapId}
@@ -1072,8 +1084,8 @@ local function IsMeasuringMap()
 end
 
 local function ReadWaypoint()
-    if IsMeasuringMap() then return end
-    -- A waypoint on another map may have no coordinates on the current map.
+    if IsMeasuringMap() or (waypoint and waypoint.mapId ~= GetCurrentMapId()) then return end
+    -- Preserve the map on which the waypoint was placed when it projects onto other maps.
     RememberWaypoint(GetMapPlayerWaypoint())
 end
 
@@ -1100,6 +1112,8 @@ local function ReadQuestLocations(questIndex, previous, ping)
     local steps = breadcrumbs and breadcrumbs:GetSteps(questIndex)
     local selectedStep = ping and ping.questIndex == questIndex and ping.stepIndex
     local selectedCondition = selectedStep and ping.conditionIndex
+    local zoneName, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
+    local destination = questMarkersStyle.DestinationZoneName(zoneIndex, zoneName, GetUnitZoneIndex("player") or map.zone)
     local objectives = {}
     for stepIndex, conditions in pairs(steps or {}) do
         local stepPriority = stepIndex == (selectedStep or QUEST_MAIN_STEP_INDEX) and 0 or 1
@@ -1117,6 +1131,7 @@ local function ReadQuestLocations(questIndex, previous, ping)
                 objectives[#objectives + 1] = {
                     x = x, y = y, exact = true, pinType = condition.pinType, position = condition,
                     symbolic = symbolic, stepIndex = stepIndex, conditionIndex = conditionIndex,
+                    destination = (symbolic or condition.isBreadcrumb or pointPriority == 2) and destination or nil,
                     title = title ~= "" and title or nil,
                     searchArea = not symbolic and (condition.areaRadius or 0) > 0,
                     priority = pinned and -1 or stepPriority + 2 * pointPriority,
@@ -1135,17 +1150,16 @@ local function ReadQuestLocations(questIndex, previous, ping)
     if breadcrumbs and breadcrumbs.DoesQuestHavePendingTasks and breadcrumbs:DoesQuestHavePendingTasks(questIndex) then
         return previous and previous.objectives
     end
-    local _, _, zoneIndex, poiIndex = GetJournalQuestLocationInfo(questIndex)
     if zoneIndex and zoneIndex > 0 then
         if poiIndex and poiIndex > 0 then
             local x, y, _, _, shown = GetPOIMapInfo(zoneIndex, poiIndex)
-            if shown then return {{x = x, y = y, exact = false}} end
+            if shown then return {{x = x, y = y, exact = false, destination = destination}} end
         end
         local zoneId = GetZoneId(zoneIndex)
         local zoneMapId = zoneId and GetMapIdByZoneId(zoneId)
         if zoneMapId and zoneMapId ~= map.id and zoneIndex ~= map.zone then
             local x, y = ConvertPoint(0.5, 0.5, zoneMapId, map.id)
-            return {{x = x, y = y, exact = false}}
+            return {{x = x, y = y, exact = false, destination = destination}}
         end
     end
 end
@@ -1265,7 +1279,7 @@ local function EdgeScale(count)
     return math.min(pinScale, math.sqrt(usableArea / (pinArea * count)))
 end
 
-local function FindEdgePosition(x, y, marker, occupied, edgeScale)
+local function FindEdgePosition(x, y, marker, occupied, edgeScale, minTop)
     local side = 2 * edge
     local position
     if y == -edge then
@@ -1289,6 +1303,7 @@ local function FindEdgePosition(x, y, marker, occupied, edgeScale)
             for attempt = 0, math.ceil(8 * extent / probe) do
                 local direction = attempt % 2 == 0 and -1 or 1
                 local ex, ey = PerimeterPoint(origin + direction * math.ceil(attempt / 2) * probe, extent)
+                ey = math.max(ey, minTop + halfHeight)
                 local open = not showPlayer
                     or math.abs(ex) >= playerClearance + halfWidth
                     or math.abs(ey) >= playerClearance + halfHeight
@@ -1329,11 +1344,12 @@ local function PlaceNavigationTexture(marker, x, y, scale)
     end
 end
 
-local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale)
+local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale, captionHeight)
     marker.isAtEdge = IsAtEdge(x, y, forceEdge)
     if not x or not y then x, y = edge, edge end
     local far = math.max(math.abs(x), math.abs(y))
     local scale = pinScale
+    local minTop = -size / 2 + (captionHeight or 0)
     if marker.isAtEdge then
         if far < 0.001 then x, y, far = 0, edge, edge end
         x, y = x * edge / far, y * edge / far
@@ -1342,8 +1358,11 @@ local function PlaceMarker(marker, x, y, forceEdge, occupied, edgeScale)
         else
             y = y > 0 and edge or -edge
         end
-        x, y, scale = FindEdgePosition(x, y, marker, occupied, edgeScale)
+        x, y, scale = FindEdgePosition(x, y, marker, occupied, edgeScale, captionHeight and minTop or -math.huge)
+        if captionHeight then y = math.max(y, minTop + marker.baseHeight * scale / 2) end
         occupied[#occupied + 1] = {x, y, marker.baseWidth * scale / 2, marker.baseHeight * scale / 2}
+    elseif captionHeight then
+        y = math.max(y, minTop + marker.baseHeight * scale / 2)
     end
     PlaceNavigationTexture(marker, x, y, scale)
     marker:SetHidden(false)
@@ -1458,7 +1477,10 @@ local function CollectQuestNavigation(px, py, starter, starterX, starterY, sameS
                             column[y] = true
                             seen[x] = column
                         end
-                        pins[#pins + 1] = {quest = quest, x = x, y = y, atEdge = atEdge, arrow = arrow, primary = primary}
+                        pins[#pins + 1] = {
+                            quest = quest, x = x, y = y, atEdge = atEdge, arrow = arrow, primary = primary,
+                            destination = objective.destination,
+                        }
                         if atEdge then edgeCount = edgeCount + 1 end
                     end
                 end
@@ -1488,6 +1510,30 @@ local function UpdateQuestDirection(marker, pin, x, y)
     -- Use the real bearing even when collision handling shifts the pin along the edge.
     arrow:SetTextureRotation(math.atan2(-pin.x, -pin.y))
     arrow:SetHidden(false)
+end
+
+local function UpdateQuestDestination(marker, destination, x)
+    local label = marker.destinationLabel
+    if destination then
+        if not label then
+            label = Label(marker, 12, colors.text, 16)
+            label:SetFont("$(BOLD_FONT)|13|soft-shadow-thick")
+            label:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+            label:SetHeight(15)
+            label:SetMouseEnabled(false)
+            marker.destinationLabel = label
+        end
+        if label:GetText() ~= destination then
+            label:SetWidth(0)
+            label:SetText(destination)
+            label.textWidth = math.ceil(label:GetTextWidth()) + 2
+        end
+        local width = math.min(label.textWidth, size)
+        local limit = (size - width) / 2
+        label:SetWidth(width)
+        Position(label, BOTTOM, marker, TOP, math.max(-limit, math.min(x, limit)) - x, -2)
+    end
+    if label then label:SetHidden(destination == nil) end
 end
 
 local function DrawRouteDot(index, x, y, red, green, blue, alpha)
@@ -1558,6 +1604,10 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
 
     local occupied, targetX, targetY = {}, nil, nil
     local pins, target, edgeCount = CollectQuestNavigation(px, py, starter, starterX, starterY, sameStarterMap, browsing)
+    if starter and not sameStarterMap and pins[1] and pins[1].quest == starter then
+        local _, _, _, zoneIndex = GetMapInfoById(starterMapId)
+        pins[1].destination = questMarkersStyle.DestinationZoneName(zoneIndex, nil, GetUnitZoneIndex("player") or map.zone)
+    end
     local wx, wy, waypointAtEdge
     if waypoint and settings.pinFilters.waypoint then
         local x, y = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
@@ -1583,8 +1633,9 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
             marker.icon = icon
             marker:SetTexture(icon)
         end
-        local x, y = PlaceMarker(marker, pin.x, pin.y, pin.atEdge, occupied, edgeScale)
+        local x, y = PlaceMarker(marker, pin.x, pin.y, pin.atEdge, occupied, edgeScale, pin.destination and 18)
         UpdateQuestDirection(marker, pin, x, y)
+        UpdateQuestDestination(marker, pin.destination, x)
         if pin.primary and quest == (starter or target) and quest.exact then targetX, targetY = x, y end
     end
     local waypointX, waypointY
@@ -1779,8 +1830,16 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
             local icon = questMarkersStyle.Icon(quest.level, quest.category, quest.repeatable)
             questWorldGuides[count] = questWorldGuides[count] or worldGuide.Create(root,
                 addonName .. "WorldQuest" .. count, icon, nil, settings)
+            local title = target.title or quest.name or quest.title
+            if target.destination then
+                if alwaysShowText and title and title ~= "" then
+                    title = target.destination .. "\n" .. title
+                else
+                    title = target.destination
+                end
+            end
             questWorldGuides[count](candidate.point, icon, camera, false, considerHover,
-                target.title or quest.name or quest.title, alwaysShowText)
+                title, alwaysShowText or target.destination ~= nil)
             if limit > 0 and count >= limit then break end
         end
     end
@@ -2160,6 +2219,9 @@ local function OnLoad(_, name)
         inCombat = active
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_MAP_PING, OnMapPing)
+    CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastWaypointPlaced", function(mapId, x, y)
+        RememberWaypoint(x, y, mapId)
+    end)
     local function RefreshQuestOffers()
         questOffers.Invalidate()
         dataAt = 0

@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $packages = @(Get-ChildItem -LiteralPath artifacts -File -Filter '*.zip' | Select-Object -ExpandProperty FullName)
-          if ($packages.Count -ne 3) { throw 'Expected separate HUD, minimap, and Build Snapshot packages.' }
+          if ($packages.Count -ne 4) { throw 'Expected separate HUD, Minimap, Build Snapshot, and Performance packages.' }
           $version = $env:GITHUB_REF_NAME.Substring(1)
           $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:GITHUB_REF_NAME" | ConvertFrom-Json
           $notes = @('--generate-notes')
