@@ -5410,7 +5410,7 @@ function playerLayout:SyncMode(animate, inCombat)
     local mode = self.mode
     local active = self:IsMode() and ticking
     if inCombat == nil and active then inCombat = IsUnitInCombat(PLAYER) end
-    local target = active and inCombat and 1 or 0
+    local target = active and (inCombat or mode.debugCombat) and 1 or 0
     if animate and target == mode.target then return end
     EVENT_MANAGER:UnregisterForUpdate(mode.updateName)
     mode.target = target
@@ -5546,6 +5546,7 @@ function playerLayout.SuspendForTransition(event)
     playerLayout.trace.Event("transition-suspend", event)
     EVENT_MANAGER:UnregisterForUpdate(playerLayout.transition.updateName)
     activeCharacter = false
+    playerLayout.mode.debugCombat = nil
     playerLayout.interaction:ClosePlayerDialog()
     GeurtsWoodlandQuestTravel.Suspend()
     UpdateRunning()
@@ -5802,7 +5803,10 @@ end
 local function SetOption(key, value)
     playerLayout.trace.Event("setting", key, value)
     settings[key] = value
-    if key == "geurtsyMode" or key == "enabled" then playerLayout:RefreshFreeLookBinding(true) end
+    if key == "geurtsyMode" or key == "enabled" then
+        if not playerLayout:IsMode() then playerLayout.mode.debugCombat = nil end
+        playerLayout:RefreshFreeLookBinding(true)
+    end
     if key == "skillExpiryAlertScope" or key == "skillExpiryCombatVisibility"
         or key == "showSkillAlertHotkey" or key == "showSkillAlertElapsed" then
         skillMotion.StopFloats()
@@ -6877,19 +6881,33 @@ local function RegisterSettings()
 end
 
 local function OnSlashCommand(arguments)
-    local command = (arguments or ""):match("^%s*(%S*)"):lower()
+    local command, option = (arguments or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
     if command == "on" or command == "off" then
         SetOption("enabled", command == "on")
         d(DISPLAY_NAME .. (settings.enabled and " enabled." or " disabled."))
     elseif command == "geurtsy" then
         SetOption("geurtsyMode", not settings.geurtsyMode)
         d("Geurtsy Mode " .. (settings.geurtsyMode and "enabled." or "disabled."))
+    elseif command == "debugcombat" then
+        if option ~= "" and option ~= "on" and option ~= "off" then
+            d("Usage: /esobeast debugcombat [on|off]")
+            return
+        end
+        local preview = option ~= "off"
+        if preview and not playerLayout:IsMode() then
+            d("Enable Geurtsy Mode with /esobeast geurtsy before previewing the combat layout.")
+            return
+        end
+        playerLayout.mode.debugCombat = preview or nil
+        playerLayout:SyncMode(true)
+        d(preview and "Geurtsy combat HUD preview enabled. Use /esobeast debugcombat off to exit."
+            or "Geurtsy combat HUD now follows actual combat.")
     elseif THEMES[command] then
         SetOption("hudTheme", command)
         local names = { matrix = "Matrix", woodland = "Woodland", dark = "Dark Woodland" }
         d(DISPLAY_NAME .. " theme: " .. names[command])
     elseif not playerLayout:OpenSettings() then
-        d(DISPLAY_NAME .. " commands: /esobeast on, off, geurtsy, matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
+        d(DISPLAY_NAME .. " commands: /esobeast on, off, geurtsy, debugcombat [on|off], matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
     end
 end
 
