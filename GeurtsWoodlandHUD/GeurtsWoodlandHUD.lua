@@ -4757,11 +4757,12 @@ function groupLayout:PositionDockedFrames()
     groupWindow:SetScale(1)
     self.commands:SetHidden(false)
     self.commands:SetHeight(commandsHeight)
-    local contentScale = math.min(1, commandsHeight / self.commandsHeight, width / 165)
+    local buttonWidth = math.ceil(self.commandLabel:GetTextWidth()) + 20
+    local contentScale = math.min(1, commandsHeight / self.commandsHeight, width / (buttonWidth + self.commandInset * 2))
     self.commandContent:SetScale(contentScale)
     local innerWidth = width / contentScale - self.commandInset * 2
     self.commandTitle:SetWidth(innerWidth)
-    self.commandButton:SetWidth(math.min(innerWidth, math.ceil(self.commandLabel:GetTextWidth()) + 20))
+    self.commandButton:SetWidth(math.min(innerWidth, buttonWidth))
 
     local y = commandsHeight
     if self.companionVisible then
