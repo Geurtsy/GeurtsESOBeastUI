@@ -7,7 +7,7 @@ local MAX_EVENTS = 8192
 local EVENT_ROWS = 6
 local EVENT_LIST_TOP, EVENT_ROW_HEIGHT, EVENT_ROW_STEP = 182, 41, 43
 local EVENT_LIST_HEIGHT = EVENT_ROW_HEIGHT + (EVENT_ROWS - 1) * EVENT_ROW_STEP
-local FADE_IN_MS = 2000
+local FADE_IN_MS, FADE_OUT_MS = 2000, 800
 local PANEL_WIDTH, PANEL_HEIGHT = 912, 768
 local RESPAWN_BUTTON_TOP = 114
 local VIEWPORT_FRACTION, MAX_WIDTH_RATIO = 0.88, 2
@@ -203,6 +203,7 @@ function recap:CreateView()
     slider:SetValueStep(1)
     slider:SetValue(self.lookbackSeconds)
     slider:SetHandler("OnValueChanged", function(_, value)
+        if not self.open then return end
         self:SetLookback(value)
         self.settings.deathRecapLookbackSeconds = self.lookbackSeconds
         if self:OwnsRespawnPrompt() and self.needsRender then self:Render() end
@@ -361,7 +362,7 @@ function recap:Render()
 end
 
 function recap:ScrollTo(offset)
-    if not self.displayEvents then return end
+    if not self.open or not self.displayEvents then return end
     offset = math.max(0, math.min(self.maxEventOffset or 0, math.floor(offset + 0.5)))
     if offset == self.eventOffset then return end
     self.eventOffset = offset
@@ -537,7 +538,7 @@ function recap:UpdateSoulGems()
 end
 
 function recap:PreferSoulGem(gem)
-    if not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
+    if not self.open or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
     self:UpdateSoulGems()
     if not self.soulGemButtons[gem.id].enabled then return end
     local previous, choice = GetSoulGemPreference(), tostring(gem.choice)
@@ -560,7 +561,7 @@ function recap:RestoreSoulGemPreference()
 end
 
 function recap:ActivateRespawn(index)
-    if not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
+    if not self.open or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
     local shown = self.respawnButtons[index].option
     local prompt = GeurtsWoodlandInteractionPanel:ReadDeathPrompt()
     local current = prompt and prompt.options[index]
@@ -598,11 +599,16 @@ function recap:Update()
     local visible = IsDeathHudShowing() and not ZO_Dialogs_IsShowingDialog()
         and (not IsSpectatorCameraActive() or IsResurrectPending())
     if not visible then
+        if self.closing then
+            self:SetOpen(false, true)
+            return
+        end
         self.control:SetHidden(true)
         self:SuppressNativePrompt(nil)
         if IsSpectatorCameraActive() then self:RestoreCursor() end
         return
     end
+    if self.closing then return end
 
     local opening = self.control:IsHidden()
     self:ResizeToViewport()
@@ -615,38 +621,53 @@ function recap:Update()
         self:Render()
     end
     if self.fadePending then
+        local fadeOption = self.fadePending
         self.fadePending = nil
-        self.fade:FadeIn(0, FADE_IN_MS, ZO_ALPHA_ANIMATION_OPTION_FORCE_ALPHA)
+        self.fade:FadeIn(0, FADE_IN_MS, fadeOption)
     else
         self.control:SetHidden(false)
     end
     if opening then self:UnlockCursor() end
 end
 
-function recap:SetOpen(open)
-    if open == self.open then return end
+function recap:FinishHide()
+    self.closing = nil
+    EVENT_MANAGER:UnregisterForUpdate(NAME)
+    if self.control then self.control:SetHidden(true) end
+    self:SuppressNativePrompt(nil)
+    self:RestoreCursor()
+end
+
+function recap:SetOpen(open, immediate)
+    if open == self.open and not (immediate and self.closing) then return end
     self.open = open
     if open then
         if not self.control then self:CreateView() end
-        self.needsRender, self.fadePending = true, true
+        local reversing = self.closing
+        self.closing = nil
+        if reversing then self.fade:Stop() end
+        self.needsRender = true
+        self.fadePending = reversing and ZO_ALPHA_ANIMATION_OPTION_USE_CURRENT_ALPHA or ZO_ALPHA_ANIMATION_OPTION_FORCE_ALPHA
         local function MarkSoulGemsDirty() self.soulGemsDirty = true end
         MarkSoulGemsDirty()
         EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, MarkSoulGemsDirty)
         EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, MarkSoulGemsDirty)
         EVENT_MANAGER:AddFilterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, REGISTER_FILTER_BAG_ID, BAG_BACKPACK)
-        EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end)
+        if not reversing then EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end) end
         self:Update()
     else
-        EVENT_MANAGER:UnregisterForUpdate(NAME)
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE)
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE)
         self.fadePending = nil
-        if self.control then
-            self.control:SetHidden(true)
-            self.fade:Stop()
+        if not immediate and self.control and not self.control:IsHidden() and self.control:GetAlpha() > 0 then
+            self.closing = true
+            self.fade:FadeOut(0, FADE_OUT_MS, ZO_ALPHA_ANIMATION_OPTION_USE_CURRENT_ALPHA, function()
+                if self.closing then self:FinishHide() end
+            end)
+        else
+            self:FinishHide()
+            if self.fade then self.fade:Stop() end
         end
-        self:SuppressNativePrompt(nil)
-        self:RestoreCursor()
     end
 end
 
@@ -665,7 +686,7 @@ function recap:Reset()
     self.events, self.eventHead, self.eventCount, self.overwrittenAt = {}, 0, 0, nil
     self.deathTime, self.attacks, self.renderedAttacks, self.displayEvents = nil, nil, nil, nil
     self:RestoreSoulGemPreference()
-    self:SetOpen(false)
+    self:SetOpen(false, true)
     if wasDead then DEATH:SetDeathRecapToggleButtonsEnabled(DEATH_RECAP:IsDeathRecapAvailable()) end
 end
 
