@@ -5,12 +5,18 @@ local NAME = "GeurtsWoodlandDeathRecap"
 local MIN_LOOKBACK, MAX_LOOKBACK = 1, 60
 local MAX_EVENTS = 8192
 local EVENT_ROWS = 6
+local EVENT_LIST_TOP, EVENT_ROW_HEIGHT, EVENT_ROW_STEP = 182, 41, 43
+local EVENT_LIST_HEIGHT = EVENT_ROW_HEIGHT + (EVENT_ROWS - 1) * EVENT_ROW_STEP
 local FADE_IN_MS = 2000
-local PANEL_WIDTH, PANEL_HEIGHT = 912, 724
+local PANEL_WIDTH, PANEL_HEIGHT = 912, 768
+local RESPAWN_BUTTON_TOP = 114
 local VIEWPORT_FRACTION, MAX_WIDTH_RATIO = 0.88, 2
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PLAYER = "player"
-local FILLED_SOUL_GEM_ID, CROWN_SOUL_GEM_ID = 33271, 61080
+local SOUL_GEMS = {
+    {id = 33271, name = "Soul Gems", choice = DEFAULT_SOUL_GEM_CHOICE_GOLD, x = 335, width = 249},
+    {id = 61080, name = "Crown Soul Gems", choice = DEFAULT_SOUL_GEM_CHOICE_CROWN, x = 598, width = 286},
+}
 local EVENT_COLUMNS = {
     {key = "time", title = "Before death", x = 385, width = 106, color = "muted"},
     {key = "amount", title = "Amount", x = 501, width = 76, bold = true},
@@ -42,6 +48,14 @@ local eventLabels = {damage = "Damage", healing = "Healing", absorbed = "Absorbe
 
 local function Amount(value)
     return ZO_CommaDelimitNumber(value)
+end
+
+local function GetSoulGemPreference()
+    return GetSetting(SETTING_TYPE_IN_WORLD, IN_WORLD_UI_SETTING_DEFAULT_SOUL_GEM)
+end
+
+local function SetSoulGemPreference(choice)
+    SetSetting(SETTING_TYPE_IN_WORLD, IN_WORLD_UI_SETTING_DEFAULT_SOUL_GEM, choice)
 end
 
 function recap:RecordCombat(result, hitValue, ability, source, abilityId)
@@ -212,11 +226,17 @@ function recap:CreateView()
     for _, column in ipairs(EVENT_COLUMNS) do
         Label(stats, column.title, 28 + column.x, 151, column.width, 29, 14, colors.muted, TEXT_ALIGN_RIGHT)
     end
-    self.emptyMessage = Label(stats, "No events in this time range.", 40, 197, 820, 29, 16, colors.muted)
+    local function ScrollWheel(_, delta) self:ScrollTo(self.eventOffset - 3 * delta) end
+    local list = style.Control(stats, CT_CONTROL, 856, EVENT_LIST_HEIGHT, 28, EVENT_LIST_TOP)
+    TrackWidth(list, stats, 856, 28, EVENT_LIST_TOP)
+    list:SetMouseEnabled(true)
+    list:SetHandler("OnMouseWheel", ScrollWheel)
+    self.eventList = list
+    self.emptyMessage = Label(list, "No events in this time range.", 12, 15, 820, 29, 16, colors.muted)
     self.rows = {}
     for index = 1, EVENT_ROWS do
         local fill = index % 2 == 0 and colors.panel or colors.counterBackground
-        local row = Backdrop(stats, 856, 41, 28, 182 + (index - 1) * 43, fill, fill)
+        local row = Backdrop(list, 856, EVENT_ROW_HEIGHT, 0, (index - 1) * EVENT_ROW_STEP, fill, fill)
         row:SetDrawLayer(DL_CONTROLS)
         local icon = WINDOW_MANAGER:CreateControl(nil, row, CT_TEXTURE)
         icon:SetAnchor(LEFT, row, LEFT, 7, 0)
@@ -228,17 +248,35 @@ function recap:CreateView()
             source = Label(row, "", 44, 21, 327, 18, 14, colors.muted),
         }
         for _, column in ipairs(EVENT_COLUMNS) do
-            view[column.key] = Label(row, "", column.x, 0, column.width, 41, 16,
+            view[column.key] = Label(row, "", column.x, 0, column.width, EVENT_ROW_HEIGHT, 16,
                 colors[column.color], TEXT_ALIGN_RIGHT, column.bold)
         end
         self.rows[index] = view
     end
 
+    self.scrollTrack = Backdrop(stats, 2, EVENT_LIST_HEIGHT, 893, EVENT_LIST_TOP, colors.border, colors.border)
+    self.scrollTrack:SetDrawLayer(DL_CONTROLS)
+    local scrollbar = style.Control(stats, CT_SLIDER, 12, EVENT_LIST_HEIGHT, 888, EVENT_LIST_TOP)
+    TrackWidth(scrollbar, stats, 12, 888, EVENT_LIST_TOP)
+    scrollbar:SetOrientation(ORIENTATION_VERTICAL)
+    scrollbar:SetThumbFlushWithExtents(true)
+    scrollbar:SetThumbTexture(SLIDER_THUMB, SLIDER_THUMB, SLIDER_THUMB, 10, 22, 0, 0, 1, 1)
+    style.Color(scrollbar:GetThumbTextureControl(), colors.green)
+    scrollbar:SetDrawLayer(DL_CONTROLS)
+    scrollbar:SetMouseEnabled(true)
+    scrollbar:SetMinMax(0, 1)
+    scrollbar:SetValueStep(1)
+    scrollbar:SetValue(0)
+    scrollbar:SetHandler("OnValueChanged", function(_, value)
+        if not self.syncingScrollbar then self:ScrollTo(value) end
+    end)
+    scrollbar:SetHandler("OnMouseWheel", ScrollWheel)
+    self.scrollbar = scrollbar
+
     self.pageLabel = Label(stats, "", 28, 442, 590, 28, 15, colors.muted)
     local function CreatePageButton(text, x, direction)
         local button, label = style.Button(stats, 104, 28, x, 442, function()
-            self.eventOffset = self.eventOffset + direction * EVENT_ROWS
-            self:Render()
+            self:ScrollTo(self.eventOffset + direction * EVENT_ROWS)
         end, {rounded = true, stretch = true, text = colors.gold})
         style.SetLabelSize(label, 15)
         label:SetText(text)
@@ -248,16 +286,23 @@ function recap:CreateView()
     self.older = CreatePageButton("Older", 780, 1)
     self.loss = Label(stats, "", 28, 477, 856, 22, 16, colors.muted)
 
-    local footer = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 128, 0, 0)
+    local footer = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 172, 0, 0)
     style.Anchor(footer, BOTTOM, panel, 0, -14)
     Backdrop(footer, 856, 2, 28, 0, colors.border, colors.border):SetDrawLayer(DL_CONTROLS)
-    self.respawnTitle = Label(footer, "", 28, 6, 432, 28, 18, colors.gold, nil, true)
-    self.soulGemLabel = Label(footer, "", 473, 6, 181, 28, 15, colors.text, TEXT_ALIGN_RIGHT)
-    self.crownSoulGemLabel = Label(footer, "", 669, 6, 215, 28, 15, colors.gold, TEXT_ALIGN_RIGHT, true)
+    self.respawnTitle = Label(footer, "", 28, 6, 856, 28, 18, colors.gold, nil, true)
     self.respawnDetail = Label(footer, "", 28, 34, 856, 32, 15, colors.muted)
+    Label(footer, "Soul Gem preference", 28, 69, 295, 32, 16, colors.muted)
+    self.soulGemButtons = {}
+    for _, gem in ipairs(SOUL_GEMS) do
+        local button, label = style.Button(footer, gem.width, 32, gem.x, 69,
+            function() self:PreferSoulGem(gem) end, {rounded = true, stretch = true})
+        style.SetLabelSize(label, 15)
+        TrackWidth(button, footer, gem.width, gem.x, 69)
+        self.soulGemButtons[gem.id] = {control = button, label = label}
+    end
     self.respawnButtons = {}
     for index = 1, 3 do
-        local button, label = style.Button(footer, 276, 46, 28 + (index - 1) * 290, 70,
+        local button, label = style.Button(footer, 276, 46, 28 + (index - 1) * 290, RESPAWN_BUTTON_TOP,
             function() self:ActivateRespawn(index) end, {rounded = true, stretch = true})
         style.SetLabelSize(label, 17)
         button:SetHidden(true)
@@ -290,7 +335,6 @@ function recap:ResizeToViewport()
 end
 
 function recap:Render()
-    local style = self.style
     local totals, events, clipped = self:Summarize()
     local recorded = #events > 0
     local seconds = self.lookbackSeconds
@@ -308,17 +352,44 @@ function recap:Render()
         end
     end
     self.killingBlow:SetText(killingBlow)
+    self.eventHeading:SetText(not recorded and #events > 0 and "Attacks reported by ESO" or "Combat events")
+    self.displayEvents, self.historyClipped = events, clipped
+    self:RenderEvents()
+    local lost = GetNumTelvarStonesLost()
+    self.loss:SetText(lost > 0 and ("Tel Var Stones lost  %s"):format(Amount(lost)) or "")
+    self.renderedAttacks, self.needsRender = self.attacks, false
+end
+
+function recap:ScrollTo(offset)
+    if not self.displayEvents then return end
+    offset = math.max(0, math.min(self.maxEventOffset or 0, math.floor(offset + 0.5)))
+    if offset == self.eventOffset then return end
+    self.eventOffset = offset
+    self:RenderEvents()
+end
+
+function recap:RenderEvents()
+    local style = self.style
+    local events = self.displayEvents
     local count = #events
-    self.eventHeading:SetText(not recorded and count > 0 and "Attacks reported by ESO" or "Combat events")
-    local lastPage = math.max(0, math.ceil(count / EVENT_ROWS) - 1)
-    self.eventOffset = math.max(0, math.min(self.eventOffset, lastPage * EVENT_ROWS))
-    local paginated = count > EVENT_ROWS
-    self.newer:SetHidden(not paginated)
-    self.older:SetHidden(not paginated)
+    local maximum = math.max(0, count - EVENT_ROWS)
+    self.eventOffset = math.min(self.eventOffset, maximum)
+    local scrollable = maximum > 0
+    self.syncingScrollbar = true
+    if self.maxEventOffset ~= maximum then
+        self.maxEventOffset = maximum
+        self.scrollbar:SetMinMax(0, math.max(1, maximum))
+    end
+    self.scrollbar:SetValue(self.eventOffset)
+    self.syncingScrollbar = false
+    self.scrollTrack:SetHidden(not scrollable)
+    self.scrollbar:SetHidden(not scrollable)
+    self.newer:SetHidden(not scrollable)
+    self.older:SetHidden(not scrollable)
     self.newer:SetEnabled(self.eventOffset > 0)
-    self.older:SetEnabled(self.eventOffset + EVENT_ROWS < count)
+    self.older:SetEnabled(self.eventOffset < maximum)
     self.pageLabel:SetText(count > 0 and ("%d–%d of %d%s"):format(self.eventOffset + 1,
-        math.min(self.eventOffset + EVENT_ROWS, count), count, clipped and "  ·  History limit reached" or "") or "")
+        math.min(self.eventOffset + EVENT_ROWS, count), count, self.historyClipped and "  ·  History limit reached" or "") or "")
     self.emptyMessage:SetHidden(count > 0)
     for index, row in ipairs(self.rows) do
         local event = events[self.eventOffset + index]
@@ -345,9 +416,6 @@ function recap:Render()
             style.Color(row.amount, style.colors[eventColors[event.kind]])
         end
     end
-    local lost = GetNumTelvarStonesLost()
-    self.loss:SetText(lost > 0 and ("Tel Var Stones lost  %s"):format(Amount(lost)) or "")
-    self.renderedAttacks, self.needsRender = self.attacks, false
 end
 
 function recap:OwnsRespawnPrompt()
@@ -365,11 +433,15 @@ function recap:SuppressNativePrompt(control)
     end
 end
 
+local function IsRespawnHere(kind, option)
+    return option.slot == 1 and (kind == "Death" or kind == "ImperialPvE")
+end
+
 local function RespawnLabel(kind, option)
     if kind == "Resurrect" then
         return option.slot == 1 and "Accept Revive" or "Decline Revive"
     end
-    if option.slot == 1 and (kind == "Death" or kind == "ImperialPvE") then
+    if IsRespawnHere(kind, option) then
         local cost = option.name ~= GetString(SI_DEATH_PROMPT_HERE) and option.tooltipName or nil
         return "Respawn Here", cost
     end
@@ -403,11 +475,13 @@ function recap:UpdateRespawn()
         end
     end
 
+    self.canChooseSoulGem = false
     local count = #options
     for index, view in ipairs(self.respawnButtons) do
         local option = options[index]
         view.option = option
         if option then
+            if IsRespawnHere(prompt.kind, option) then self.canChooseSoulGem = option.enabled end
             local label, cost = RespawnLabel(prompt.kind, option)
             if cost and detail == "" then detail = cost end
             if option.key ~= "" then label = option.key .. "   " .. label end
@@ -415,7 +489,8 @@ function recap:UpdateRespawn()
                 local gap = 14 * self.widthRatio
                 local width = math.floor((856 * self.widthRatio - (count - 1) * gap) / count)
                 view.control:SetWidth(width)
-                style.Anchor(view.control, TOPLEFT, self.respawnFooter, 28 * self.widthRatio + (index - 1) * (width + gap), 70)
+                style.Anchor(view.control, TOPLEFT, self.respawnFooter, 28 * self.widthRatio + (index - 1) * (width + gap),
+                    RESPAWN_BUTTON_TOP)
             end
             if view.label:GetText() ~= label then view.label:SetText(label) end
             if view.enabled ~= option.enabled then
@@ -431,19 +506,57 @@ function recap:UpdateRespawn()
     if self.respawnDetail:GetText() ~= detail then self.respawnDetail:SetText(detail) end
 end
 
-function recap:UpdateSoulGemCounts()
-    if not self.soulGemsDirty then return end
-    self.soulGemsDirty = false
+function recap:UpdateSoulGems()
+    if self.soulGemsDirty then
+        local counts = {}
+        for _, gem in ipairs(SOUL_GEMS) do counts[gem.id] = 0 end
+        for slot = 0, GetBagSize(BAG_BACKPACK) - 1 do
+            local itemId = GetItemId(BAG_BACKPACK, slot)
+            if counts[itemId] then
+                counts[itemId] = counts[itemId] + GetSlotStackSize(BAG_BACKPACK, slot)
+            end
+        end
+        self.soulGemCounts, self.soulGemsDirty = counts, false
+    end
 
-    local counts = {[FILLED_SOUL_GEM_ID] = 0, [CROWN_SOUL_GEM_ID] = 0}
-    for slot = 0, GetBagSize(BAG_BACKPACK) - 1 do
-        local itemId = GetItemId(BAG_BACKPACK, slot)
-        if counts[itemId] then
-            counts[itemId] = counts[itemId] + GetSlotStackSize(BAG_BACKPACK, slot)
+    local preference = GetSoulGemPreference()
+    local style = self.style
+    for _, gem in ipairs(SOUL_GEMS) do
+        local button = self.soulGemButtons[gem.id]
+        local count = self.soulGemCounts[gem.id]
+        local enabled = self.canChooseSoulGem and count > 0
+        local preferred = preference == tostring(gem.choice)
+        local text = gem.name .. "  " .. Amount(count) .. (preferred and "  · First" or "")
+        if button.label:GetText() ~= text then button.label:SetText(text) end
+        if button.enabled ~= enabled or button.preferred ~= preferred then
+            button.enabled, button.preferred = enabled, preferred
+            button.control:SetEnabled(enabled)
+            style.Color(button.label, enabled and (preferred and style.colors.gold or style.colors.text) or style.colors.muted)
         end
     end
-    self.soulGemLabel:SetText("Soul Gems  " .. Amount(counts[FILLED_SOUL_GEM_ID]))
-    self.crownSoulGemLabel:SetText("Crown Soul Gems  " .. Amount(counts[CROWN_SOUL_GEM_ID]))
+end
+
+function recap:PreferSoulGem(gem)
+    if not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
+    self:UpdateSoulGems()
+    if not self.soulGemButtons[gem.id].enabled then return end
+    local previous, choice = GetSoulGemPreference(), tostring(gem.choice)
+    if previous == choice then return end
+    -- Revive() uses ESO's first-choice setting and does not accept an inventory slot.
+    SetSoulGemPreference(choice)
+    if GetSoulGemPreference() == choice then
+        if previous ~= self.appliedSoulGemChoice then self.previousSoulGemChoice = previous end
+        self.appliedSoulGemChoice = choice
+    end
+    self:UpdateSoulGems()
+end
+
+function recap:RestoreSoulGemPreference()
+    local previous, applied = self.previousSoulGemChoice, self.appliedSoulGemChoice
+    if previous and previous ~= applied and GetSoulGemPreference() == applied then
+        SetSoulGemPreference(previous)
+    end
+    self.previousSoulGemChoice, self.appliedSoulGemChoice = nil, nil
 end
 
 function recap:ActivateRespawn(index)
@@ -458,25 +571,46 @@ function recap:ActivateRespawn(index)
     end
 end
 
+local function IsDeathHudShowing()
+    return HUD_SCENE:IsShowing() or HUD_UI_SCENE:IsShowing()
+end
+
+function recap:UnlockCursor()
+    if IsGameCameraActive() and not IsGameCameraUIModeActive() and SCENE_MANAGER:SetInUIMode(true) then
+        self.ownsCursor = true
+        SCENE_MANAGER:ShowBaseScene()
+    end
+end
+
+function recap:RestoreCursor()
+    if not self.ownsCursor then return end
+    self.ownsCursor = nil
+    if IsDeathHudShowing() and IsGameCameraUIModeActive() and not ZO_Dialogs_IsShowingDialog() then
+        SCENE_MANAGER:SetInUIMode(false)
+    end
+end
+
 function recap:Update()
     if not IsUnitDead(PLAYER) then
         self:Reset()
         return
     end
-    local visible = (HUD_SCENE:IsShowing() or HUD_UI_SCENE:IsShowing()) and not ZO_Dialogs_IsShowingDialog()
+    local visible = IsDeathHudShowing() and not ZO_Dialogs_IsShowingDialog()
         and (not IsSpectatorCameraActive() or IsResurrectPending())
     if not visible then
         self.control:SetHidden(true)
         self:SuppressNativePrompt(nil)
+        if IsSpectatorCameraActive() then self:RestoreCursor() end
         return
     end
 
+    local opening = self.control:IsHidden()
     self:ResizeToViewport()
     local key = ZO_Keybindings_GetHighestPriorityBindingStringFromAction("DEATH_RECAP_TOGGLE")
     local toggleText = key and key ~= "" and (key .. "   Hide death screen") or "Hide death screen"
     if self.toggleLabel:GetText() ~= toggleText then self.toggleLabel:SetText(toggleText) end
     self:UpdateRespawn()
-    self:UpdateSoulGemCounts()
+    self:UpdateSoulGems()
     if self.needsRender or self.attacks ~= self.renderedAttacks then
         self:Render()
     end
@@ -486,6 +620,7 @@ function recap:Update()
     else
         self.control:SetHidden(false)
     end
+    if opening then self:UnlockCursor() end
 end
 
 function recap:SetOpen(open)
@@ -511,6 +646,7 @@ function recap:SetOpen(open)
             self.fade:Stop()
         end
         self:SuppressNativePrompt(nil)
+        self:RestoreCursor()
     end
 end
 
@@ -527,7 +663,8 @@ end
 function recap:Reset()
     local wasDead = self.deathTime ~= nil
     self.events, self.eventHead, self.eventCount, self.overwrittenAt = {}, 0, 0, nil
-    self.deathTime, self.attacks, self.renderedAttacks = nil, nil, nil
+    self.deathTime, self.attacks, self.renderedAttacks, self.displayEvents = nil, nil, nil, nil
+    self:RestoreSoulGemPreference()
     self:SetOpen(false)
     if wasDead then DEATH:SetDeathRecapToggleButtonsEnabled(DEATH_RECAP:IsDeathRecapAvailable()) end
 end
