@@ -1689,17 +1689,7 @@ function GeurtsESOBeastMinimap_ToggleVisibility()
     ResumeRendering()
 end
 
-local function RegisterSettings()
-    local menu = LibAddonMenu2
-    if not menu then return end
-    local panelName = addonName .. "Settings"
-    local panel = menu:RegisterAddonPanel(panelName, {
-        type = "panel",
-        name = "Geurts ESOBeast Minimap",
-        keywords = "Geurts ESO Beast minimap world pin waypoint quest layout",
-        registerForRefresh = true,
-    })
-
+local function CreateSettingsOptions()
     local function Layout()
         FinishLayoutDrag(false)
         applyLayout(settings.mapSize)
@@ -1773,7 +1763,7 @@ local function RegisterSettings()
     end
     pins[#pins + 1] = Checkbox("Keep pin size while zooming", "fixedPinSize", RefreshPinScale,
         "Use the selected pin size at every zoom level.")
-    menu:RegisterOptionControls(panelName, {
+    return {
         Checkbox("Enable minimap and world guides", "enabled", ResumeRendering,
             "Turn the minimap and its 3D guides on or off. Native quest marker artwork is set when the add-on loads."),
         Dropdown("Minimap and world guides visibility", "combatVisibility", combatChoices, combatValues,
@@ -1863,7 +1853,21 @@ local function RegisterSettings()
             { type = "button", name = "Reset map position and size", func = ResetLayout,
                 disabled = function() return mode.active end },
         } },
+    }
+end
+
+local function RegisterSettings()
+    local menu = LibAddonMenu2
+    if not menu then return end
+    local panelName = addonName .. "Settings"
+    local panel = menu:RegisterAddonPanel(panelName, {
+        type = "panel",
+        name = "Geurts ESOBeast Minimap",
+        keywords = "Geurts ESO Beast minimap world pin waypoint quest layout",
+        registerForRefresh = true,
     })
+    menu:RegisterOptionControls(panelName, CreateSettingsOptions())
+    GeurtsESOBeastMinimapSettings = {GetControls = CreateSettingsOptions}
     SLASH_COMMANDS["/beastmapsettings"] = function() menu:OpenToPanel(panel) end
 end
 

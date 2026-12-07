@@ -5924,52 +5924,58 @@ function playerLayout:OpenSettings()
     return true
 end
 
-function playerLayout:BuildToolsSettings()
-    local tools = {name = "Geurts Tools", controls = {
+function playerLayout:BuildCompanionSettings(addon)
+    local name, title = addon.name, addon.title
+    local category = {name = name, controls = {
         { type = "description",
-            text = "Geurts Tools requires the separate Geurts Build Snapshot add-on. Install and enable it to capture character builds or export a guild roster." },
+            text = name .. " requires the separate " .. title .. " add-on. Install and enable it to use these features." },
     }}
-    local provider = GeurtsBuildSnapshotSettings
+    local controls, provider = category.controls, addon.provider
     if provider then
-        local advanced = {name = tools.name}
+        local advanced
         for _, option in ipairs(provider.GetControls()) do
-            if option.type == "submenu" and option.name == "Advanced" then
-                advanced.controls = option.controls
+            if option.type == "submenu" then
+                local destination = controls
+                if option.name == "Advanced" then
+                    advanced = {name = name, controls = {}}
+                    destination = advanced.controls
+                else
+                    destination[#destination + 1] = {type = "header", name = option.name}
+                end
+                for _, setting in ipairs(option.controls) do destination[#destination + 1] = setting end
             else
-                tools.controls[#tools.controls + 1] = option
+                controls[#controls + 1] = option
             end
         end
-        return tools, advanced.controls and advanced
+        return category, advanced
     end
 
     local manager = GetAddOnManager()
     local installed = false
     for index = 1, manager:GetNumAddOns() do
-        if manager:GetAddOnInfo(index) == "GeurtsBuildSnapshot" then
+        if manager:GetAddOnInfo(index) == addon.id then
             installed = true
             break
         end
     end
-    local loaded = SLASH_COMMANDS["/geurtsbuild"] ~= nil
-    if loaded then
-        tools.controls[#tools.controls + 1] = {type = "description",
-            text = "An older Geurts Build Snapshot is active. Update the add-on and reload the UI to use its settings here."}
-        tools.controls[#tools.controls + 1] = {type = "button", name = "Open Build Snapshot settings", func = function()
-            GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
-        end}
+    if addon.openStandalone then
+        controls[#controls + 1] = {type = "description",
+            text = "An older " .. title .. " is active. Update the add-on and reload the UI to use its settings here."}
+        controls[#controls + 1] = {type = "button", name = "Open standalone settings", func = addon.openStandalone}
     elseif installed then
-        tools.controls[#tools.controls + 1] = {type = "description",
-            text = "Geurts Build Snapshot is installed. Enable it in ESO's Add-Ons menu and reload the UI."}
+        controls[#controls + 1] = {type = "description",
+            text = title .. " is installed. Enable it in ESO's Add-Ons menu and reload the UI."}
     else
-        tools.controls[#tools.controls + 1] = {type = "description",
-            text = "Run the ESO Beast installer or extract the separate GeurtsBuildSnapshot ZIP into your AddOns folder. Enable ! Geurts Build Snapshot in ESO and reload the UI."}
+        controls[#controls + 1] = {type = "description",
+            text = "Run the ESO Beast installer or extract the separate " .. addon.id
+                .. " ZIP into your AddOns folder. Enable ! " .. title .. " in ESO and reload the UI."}
     end
     if RequestOpenUnsafeURL then
-        tools.controls[#tools.controls + 1] = {type = "button", name = "Open add-on downloads", func = function()
+        controls[#controls + 1] = {type = "button", name = "Open add-on downloads", func = function()
             RequestOpenUnsafeURL("https://github.com/Geurtsy/GeurtsESOBeastUI/releases/latest")
         end}
     end
-    return tools
+    return category
 end
 
 function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, advancedGroups)
@@ -6041,9 +6047,19 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         end
     end
     local function CreateWindow()
-        local tools, advancedTools = self:BuildToolsSettings()
-        table.insert(features, 1, tools)
-        if advancedTools then advancedGroups[#advancedGroups + 1] = advancedTools end
+        local companions = {
+            {name = "Geurts Tools", title = "Geurts Build Snapshot", id = "GeurtsBuildSnapshot",
+                provider = GeurtsBuildSnapshotSettings, openStandalone = SLASH_COMMANDS["/geurtsbuild"] and function()
+                    GeurtsSettingsMenu.Open("GeurtsBuildSnapshot")
+                end},
+            {name = "Minimap", title = "Geurts ESOBeast Minimap", id = "GeurtsESOBeastMinimap",
+                provider = GeurtsESOBeastMinimapSettings, openStandalone = SLASH_COMMANDS["/beastmapsettings"]},
+        }
+        for index, addon in ipairs(companions) do
+            local category, advancedSettings = self:BuildCompanionSettings(addon)
+            table.insert(features, index, category)
+            if advancedSettings then advancedGroups[#advancedGroups + 1] = advancedSettings end
+        end
         local width, height = 888, 830
         local inset, sidebarWidth, contentX, contentY = 24, 208, 258, 76
         local window = WM:CreateTopLevelWindow(ADDON .. "SettingsWindow")
@@ -6240,11 +6256,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             button:SetHandler("OnClicked", function(_, mouseButton)
                 if mouseButton ~= MOUSE_BUTTON_INDEX_LEFT then return end
                 if activeCategory == results then ClearSearch() end
-                if category.action then
-                    category.action()
-                else
-                    SelectCategory(category)
-                end
+                SelectCategory(category)
             end)
         end
         AddSidebarButton(quickSettings, 0)
@@ -6261,10 +6273,6 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         advancedDivider:SetDimensions(sidebarWidth - 24, 1)
         advancedDivider:SetAnchor(TOPLEFT, navigationContents, TOPLEFT, 8, advancedY - 9)
         AddSidebarButton(advanced, advancedY)
-        local nextY = advancedY + 38
-        if SLASH_COMMANDS["/beastmapsettings"] then
-            AddSidebarButton({name = "Minimap Settings", action = SLASH_COMMANDS["/beastmapsettings"]}, nextY)
-        end
         CALLBACK_MANAGER:RegisterCallback("LAM-RefreshPanel", RefreshControls)
         SelectCategory(quickSettings)
         fragment = ZO_FadeSceneFragment:New(window, true, 100)
