@@ -739,12 +739,73 @@ function matrix.Apply()
     if groupLayout.companion then matrix.PositionCompanion(groupLayout.companion) end
 end
 
+function matrix.AddButtonHover(control, canHighlight)
+    local handler = "GeurtsHudButtonHover"
+    local hoverAlpha = 0.24
+    local isButton = control:GetType() == CT_BUTTON
+    local highlight, animation, lit
+
+    local function ClearHighlight()
+        lit = false
+        if not animation then return end
+        animation:Stop()
+        highlight:SetAlpha(0)
+    end
+
+    local function RefreshHighlight()
+        local state = isButton and control:GetState()
+        local enabled = state ~= BSTATE_DISABLED and state ~= BSTATE_DISABLED_PRESSED
+            and (not canHighlight or canHighlight())
+        if enabled == lit then return end
+        if not enabled then
+            ClearHighlight()
+            return
+        end
+        if not highlight then
+            highlight = matrix.Solid(control, DL_CONTROLS, 1, 1, 1, 1)
+            highlight:SetAnchor(TOPLEFT, control, TOPLEFT, 2, 2)
+            highlight:SetAnchor(BOTTOMRIGHT, control, BOTTOMRIGHT, -2, -2)
+            highlight:SetDrawLevel(2)
+            highlight:SetMouseEnabled(false)
+            highlight:SetInheritAlpha(true)
+            highlight:SetAlpha(0)
+            animation = ZO_AlphaAnimation:New(highlight)
+            animation:SetMinMaxAlpha(0, hoverAlpha)
+        end
+        highlight:SetCenterColor(unpack(ThemeColor(COLORS.gold)))
+        lit = true
+        animation:FadeIn(0, 90)
+    end
+
+    control:SetHandler("OnMouseEnter", function()
+        RefreshHighlight()
+        if isButton or canHighlight then
+            -- A button can become unavailable while the cursor is still on it.
+            control:SetHandler("OnUpdate", RefreshHighlight, handler)
+        end
+    end, handler)
+    control:SetHandler("OnMouseExit", function()
+        control:SetHandler("OnUpdate", nil, handler)
+        lit = false
+        if highlight and highlight:GetAlpha() > 0 then
+            animation:FadeOut(0, 140 / hoverAlpha)
+        else
+            ClearHighlight()
+        end
+    end, handler)
+    control:SetHandler("OnEffectivelyHidden", function()
+        control:SetHandler("OnUpdate", nil, handler)
+        ClearHighlight()
+    end, handler)
+end
+
 local function CreateHudButton(parent, width, height, x, y, onClick, style)
     local button = Control(parent, CT_BUTTON, width, height, x, y)
     button:SetMouseEnabled(true)
     button:SetClickSound(HUD_CLICK_SOUND)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
     matrix.CreateButtonBackdrop(button, width, height, style)
+    if not (style and style.customHover) then matrix.AddButtonHover(button) end
     local fontSize = style and style.fontSize or 11
     local label = Label(button, width, height, 0, 0, fontSize, style and style.text or COLORS.text, TEXT_ALIGN_CENTER, true, true)
     if style and style.stretch then
@@ -3084,6 +3145,9 @@ local function CreateQuickslots(parent)
         keyBackground:SetDrawLayer(DL_CONTROLS)
         slot.key:SetDrawLayer(DL_TEXT)
         slot.keyBackground = keyBackground
+        matrix.AddButtonHover(slot.frame, function()
+            return not settings.lockQuickslotAssignments or IsSlotUsed(index, QUICKSLOT_CATEGORY)
+        end)
         slot.frame.geurtsHandlesRightClick = true
         slot.frame:SetHandler("OnMouseDown", function(_, button)
             if button == MOUSE_BUTTON_INDEX_LEFT then slot.quickslotClick = true end
@@ -3116,6 +3180,11 @@ local function CreateQuickslots(parent)
     local active = CreateIcon(control, activeSize, quickWidth + QUICK_GAP, 0, COLORS.gold)
     active.tooltipSetting = "quickslotTooltips"
     active.key = Label(active.frame, activeSize - 5, 17, 3, 1, 14, COLORS.text, nil, true, true)
+    active.key:SetDrawLayer(DL_TEXT)
+    matrix.AddButtonHover(active.frame, function()
+        local wheelSlot = GetCurrentQuickslot()
+        return not settings.lockQuickslotAssignments and wheelSlot and wheelSlot > 0 or false
+    end)
     active.frame.geurtsHandlesRightClick = true
     active.frame:SetHandler("OnMouseUp", function(_, button, upInside)
         local wheelSlot = GetCurrentQuickslot()
@@ -6359,7 +6428,7 @@ local function CreateUI()
     skillBars = { back = CreateSkillRow(playerWindow, 38), active = CreateSkillRow(playerWindow, ACTIVE_SLOT_SIZE) }
     local panelStyle = {
         Control = Control, Backdrop = Backdrop, Label = Label, Width = SetLayoutWidth,
-        Color = SetThemedColor, Anchor = AnchorControl, Button = CreateHudButton,
+        Color = SetThemedColor, Anchor = AnchorControl, Button = CreateHudButton, Hover = matrix.AddButtonHover,
         RoundPanel = matrix.RoundPanel, SetLabelSize = matrix.SetLabelSize,
         ThemeColor = ThemeColor, Caption = matrix.Caption,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
@@ -6437,6 +6506,7 @@ local function CreateUI()
     }, function() playerLayout:ExpandRightPanel("loot") end)
     GeurtsWoodlandChatBox:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Button = CreateHudButton, Label = Label, Color = SetThemedColor,
+        Hover = matrix.AddButtonHover,
         Anchor = AnchorControl, RoundPanel = matrix.RoundPanel, colors = COLORS, font = matrix.font,
         panels = playerLayout.panels, Inset = playerLayout.HudEdgeInset,
         DockWidth = function() return playerLayout:SideColumnWidth() end,
@@ -6858,6 +6928,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
             button:SetMouseEnabled(true)
             button:SetClickSound(HUD_CLICK_SOUND)
             button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
+            matrix.AddButtonHover(button)
             category.highlight = matrix.Solid(button, DL_BACKGROUND, 0.08, 0.24, 0.15, 0.98)
             category.highlight:SetAnchorFill(button)
             category.highlight:SetHidden(true)

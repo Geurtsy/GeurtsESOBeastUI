@@ -479,7 +479,9 @@ local function BuildFilterRows(style, scroll, rows, sections, width, rowHeight, 
                 local label = style.Label(body, width - labelX, rowHeight, labelX, y, fontSize, colors.text,
                     nil, false, true)
                 label:SetText(name)
+                label:SetDrawLayer(DL_TEXT)
                 label:SetMouseEnabled(true)
+                style.Hover(label)
                 label:SetHandler("OnMouseUp", function(_, mouseButton, inside)
                     if inside and mouseButton == MOUSE_BUTTON_INDEX_LEFT then toggle(category) end
                 end)

@@ -214,6 +214,7 @@ function panel:CreateRow(view)
     EnableWrapping(key)
     EnableWrapping(name)
     local row = {button = button, key = key, name = name, keycap = keycap}
+    style.Hover(button, function() return row.clickable end)
     button:SetHandler("OnMouseEnter", function(control)
         if row.tooltip then ZO_Tooltips_ShowTextTooltip(control, TOP, row.tooltip) end
     end)
@@ -263,6 +264,7 @@ function panel:RenderPrompt(view, prompt)
         row.tooltip = (prompt.title and prompt.title .. "\n" or "") .. option.tooltipName
             .. (prompt.detail and "\n" .. prompt.detail or "")
         row.button:SetHidden(false)
+        row.clickable = option.canClick and option.enabled or false
         row.button:SetMouseEnabled(option.canClick)
         row.keyText = (prompt.kind or self.settings.showInteractionKeyBadges) and option.key or ""
         row.key:SetText(row.keyText)

@@ -273,7 +273,7 @@ function repair:CreateKitRow(index)
         local kit = row.pressed
         row.pressed = nil
         if row.enabled and kit and row.kit.key == kit.key then self:UseKit(kit) end
-    end, { rounded = true })
+    end, { rounded = true, customHover = true })
 
     local function Highlight(color, maxAlpha)
         local highlight = ui.Backdrop(row.button, width - 4, 31, 2, 2, color, color)

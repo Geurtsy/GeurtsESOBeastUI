@@ -174,7 +174,7 @@ function recap:CreateView()
     end
     local function Button(parent, width, height, x, y, onClick, color)
         local button, label = style.Button(parent, width, height, x, y, onClick,
-            {rounded = true, stretch = true, text = color})
+            {rounded = true, stretch = true, text = color, customHover = true})
         local highlight = style.Backdrop(button, width - 6, height - 6, 3, 3, colors.gold, colors.gold)
         highlight:ClearAnchors()
         highlight:SetAnchor(TOPLEFT, button, TOPLEFT, 3, 3)
