@@ -317,18 +317,12 @@ function recap:CreateView()
     scrollbar:SetHandler("OnMouseWheel", ScrollWheel)
     self.scrollbar = scrollbar
 
-    self.pageLabel = Label(stats, "", 28, 442, 590, 28, 15, colors.muted)
-    local function CreatePageButton(text, x, direction)
-        local button, label = Button(stats, 104, 28, x, 442, function()
-            self:ScrollTo(self.eventOffset + direction * EVENT_ROWS)
-        end, colors.gold)
-        style.SetLabelSize(label, 15)
-        label:SetText(text)
-        return TrackWidth(button, stats, 104, x, 442)
-    end
-    self.newer = CreatePageButton("Newer", 668, -1)
-    self.older = CreatePageButton("Older", 780, 1)
-    self.loss = Label(stats, "", 28, 477, 856, 22, 16, colors.muted)
+    self.pageLabel = Label(stats, "", 28, 442, 330, 25, 15, colors.muted)
+    self.equipmentSummary = Label(stats, "", 370, 442, 259, 25, 15, colors.text, nil, true)
+    self.loss = Label(stats, "", 638, 442, 246, 25, 15, colors.muted, TEXT_ALIGN_RIGHT)
+    self.equipmentPieces = Label(stats, "", 28, 469, 856, 35, 13, colors.muted)
+    self.equipmentPieces:SetWrapMode(TEXT_WRAP_MODE_TRUNCATE)
+    self.equipmentPieces:SetMaxLineCount(2)
 
     local footer = style.Control(panel, CT_CONTROL, PANEL_WIDTH, 172, 0, 0)
     style.Anchor(footer, BOTTOM, panel, 0, -14)
@@ -427,10 +421,6 @@ function recap:RenderEvents()
     self.syncingScrollbar = false
     self.scrollTrack:SetHidden(not scrollable)
     self.scrollbar:SetHidden(not scrollable)
-    self.newer:SetHidden(not scrollable)
-    self.older:SetHidden(not scrollable)
-    self:SetButtonEnabled(self.newer, self.eventOffset > 0)
-    self:SetButtonEnabled(self.older, self.eventOffset < maximum)
     self.pageLabel:SetText(count > 0 and ("%d–%d of %d%s"):format(self.eventOffset + 1,
         math.min(self.eventOffset + EVENT_ROWS, count), count, self.historyClipped and "  ·  History limit reached" or "") or "")
     self.emptyMessage:SetHidden(count > 0)
@@ -463,6 +453,27 @@ end
 
 function recap:OwnsRespawnPrompt()
     return self.control and not self.control:IsHidden()
+end
+
+function recap:UpdateEquipmentCondition()
+    if not self.equipmentDirty then return end
+    self.equipmentDirty = false
+    local damaged, pieces = 0, {}
+    local lowest = self.readEquipmentCondition(function(slot, condition)
+        local name = GetString("SI_EQUIPSLOT", slot)
+        if name == "" then name = GetItemName(BAG_WORN, slot) end
+        pieces[#pieces + 1] = ("%s %d%%"):format(name, condition)
+        if condition < 100 then damaged = damaged + 1 end
+    end)
+
+    local total = #pieces
+    local summary = total > 0 and ("Equipment damage  ·  %d/%d"):format(damaged, total) or "No durable equipment"
+    self.equipmentSummary:SetText(summary)
+    local style = self.style
+    style.Color(self.equipmentSummary, lowest == 0 and style.colors.red
+        or damaged > 0 and style.colors.cooldownText or style.colors.text)
+    if DidDeathCauseDurabilityDamage() then pieces[#pieces + 1] = "This death caused wear" end
+    self.equipmentPieces:SetText(table.concat(pieces, "  ·  "))
 end
 
 function recap:SuppressNativePrompt(control)
@@ -659,6 +670,7 @@ function recap:Update()
     if self.toggleLabel:GetText() ~= toggleText then self.toggleLabel:SetText(toggleText) end
     self:UpdateRespawn()
     self:UpdateSoulGems()
+    self:UpdateEquipmentCondition()
     if self.needsRender or self.attacks ~= self.renderedAttacks then
         self:Render()
     end
@@ -690,16 +702,20 @@ function recap:SetOpen(open, immediate)
         if reversing then self.fade:Stop() end
         self.needsRender = true
         self.fadePending = reversing and ZO_ALPHA_ANIMATION_OPTION_USE_CURRENT_ALPHA or ZO_ALPHA_ANIMATION_OPTION_FORCE_ALPHA
-        local function MarkSoulGemsDirty() self.soulGemsDirty = true end
-        MarkSoulGemsDirty()
-        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, MarkSoulGemsDirty)
-        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, MarkSoulGemsDirty)
-        EVENT_MANAGER:AddFilterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, REGISTER_FILTER_BAG_ID, BAG_BACKPACK)
+        local function MarkInventoryDirty() self.soulGemsDirty, self.equipmentDirty = true, true end
+        MarkInventoryDirty()
+        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE, MarkInventoryDirty)
+        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE, function(_, bag)
+            if bag == BAG_BACKPACK then self.soulGemsDirty = true end
+            if bag == BAG_WORN then self.equipmentDirty = true end
+        end)
+        EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_DEATH_INFO_UPDATE, function() self.equipmentDirty = true end)
         if not reversing then EVENT_MANAGER:RegisterForUpdate(NAME, 100, function() self:Update() end) end
         self:Update()
     else
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_FULL_UPDATE)
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_INVENTORY_SINGLE_SLOT_UPDATE)
+        EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_PLAYER_DEATH_INFO_UPDATE)
         self.fadePending = nil
         if not immediate and self.control and not self.control:IsHidden() and self.control:GetAlpha() > 0 then
             self.closing = true
@@ -755,9 +771,10 @@ function recap:Configure(settings)
     end
 end
 
-function recap:Initialize(style, readShield)
+function recap:Initialize(style, readShield, readEquipmentCondition)
     self.style = style
     self.readShield = readShield
+    self.readEquipmentCondition = readEquipmentCondition
     self.open = false
     self:Reset()
     local nativeIsOpen = DEATH_RECAP.IsWindowOpen

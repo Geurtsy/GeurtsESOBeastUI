@@ -1348,12 +1348,13 @@ local function ReadFoodStatus()
     return name, latestEnd > now and latestEnd - now or nil
 end
 
-local function ReadEquipmentCondition()
+local function ReadEquipmentCondition(visitItem)
     local lowest
     for slot = 0, GetBagSize(BAG_WORN) - 1 do
         if DoesItemHaveDurability(BAG_WORN, slot) then
             local condition = GetItemCondition(BAG_WORN, slot)
             lowest = math.min(lowest or 100, condition)
+            if visitItem then visitItem(slot, condition) end
         end
     end
     return lowest
@@ -5763,7 +5764,7 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
     }
     playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle)
-    GeurtsWoodlandDeathRecap:Initialize(panelStyle, ReadShield)
+    GeurtsWoodlandDeathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition)
     GeurtsWoodlandQuestTravel.Initialize(playerLayout.interaction.style, function() return settings.enabled end)
     quickslots = CreateQuickslots(playerWindow)
     GeurtsWoodlandQuickslotPicker:Initialize(root, {
