@@ -153,7 +153,8 @@ local DEFAULTS = {
     hudTheme = "matrix",
     enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360, geurtsyScale = 100, geurtsyChatHeightPercent = 150, geurtsyExpandedRightPanel = "loot",
-    geurtsyAbilityAttributeHeightPercent = 100, geurtsyQuickslotHeightPercent = 100, geurtsyBuffHeightPercent = 100,
+    geurtsyAbilityAttributeHeightPercent = 100, geurtsyQuickslotHeightPercent = 125, geurtsyBuffHeightPercent = 100,
+    geurtsyAbilityAttributeWidthPercent = 100, geurtsyQuickslotWidthPercent = 100, geurtsyBuffWidthPercent = 100,
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
     questCombatVisibility = "always", lootCombatVisibility = "always", cursorCombatVisibility = "always",
@@ -2224,6 +2225,22 @@ local function ReadBuffs(effects, unit, now, isPlayerStrip, targetDebuffs)
     return count
 end
 
+function playerLayout:BuffBarWidth(strip, columns, shown, alignment, step)
+    local intervals = math.min(shown, columns) - 1
+    if intervals < 0 then
+        strip.visibleWidth, strip.widthFit = strip.width, 1
+        return step, strip.width
+    end
+    local widthScale = self:IsMode() and settings.geurtsyBuffWidthPercent / 100 or 1
+    local requestedWidth = (strip.size + intervals * step) * widthScale
+    local horizontalStep = intervals > 0 and math.max(strip.size, (requestedWidth - strip.size) / intervals) or step
+    local rowWidth = strip.size + intervals * horizontalStep
+    local anchorWidth = math.max(strip.width, rowWidth)
+    strip.visibleWidth = alignment == "center" and rowWidth or anchorWidth
+    strip.widthFit = math.min(1, requestedWidth / rowWidth)
+    return horizontalStep, anchorWidth
+end
+
 local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     if not visible then
         if strip.visible ~= false then strip.control:SetHidden(true) end
@@ -2273,10 +2290,11 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
     end
     local shown = math.min(count, limit, #strip.slots)
     local height = shown > 0 and math.ceil(shown / columns) * step - BUFF_GAP or 0
+    local horizontalStep, anchorWidth = step, strip.width
     if isPlayerStrip then
-        strip.visibleWidth = shown > 0 and alignment == "center" and (math.min(shown, columns) * step - BUFF_GAP)
-            or strip.width
+        horizontalStep, anchorWidth = playerLayout:BuffBarWidth(strip, columns, shown, alignment, step)
     end
+    local stripOffset = (strip.width - anchorWidth) / 2
     if strip.height ~= height then strip.control:SetHeight(math.max(1, height)) end
     strip.height = height
     local hasEffects = shown > 0
@@ -2292,9 +2310,10 @@ local function UpdateBuffs(strip, unit, now, visible, isPlayerStrip)
         if effect then
             local row = math.floor((index - 1) / columns)
             local inRow = math.min(columns, shown - row * columns)
-            local freeWidth = strip.width - inRow * step + BUFF_GAP
+            local freeWidth = anchorWidth - strip.size - (inRow - 1) * horizontalStep
             local firstX = alignment == "right" and freeWidth or (alignment == "center" and freeWidth / 2 or 0)
-            AnchorControl(slot.cell, TOPLEFT, strip.control, firstX + ((index - 1) % columns) * step, row * step)
+            local x = stripOffset + firstX + ((index - 1) % columns) * horizontalStep
+            AnchorControl(slot.cell, TOPLEFT, strip.control, x, row * step)
             local overflow = showOverflow and index == shown and count > shown or false
             if slot.overflow ~= overflow then slot.icon:SetHidden(overflow) end
             slot.overflow = overflow
@@ -5114,11 +5133,12 @@ function playerLayout:PositionModePanels()
     local skillPreferred = self.panels:Scale("abilities") * mix(0.94, 0.94 * 1.22, progress)
     local attributePreferred = mix(skillPreferred, self.panels:Scale("attributes") * 1.24, progress)
     local explorationWidth = math.min(skillWidth * skillPreferred, (widthLimit - gapX) / 2)
-    local frameWidth = math.min(mix(explorationWidth, widthLimit, center),
+    local referenceFrameWidth = math.min(mix(explorationWidth, widthLimit, center),
         (widthLimit - (1 - center) * gapX) / (2 - center))
+    local frameWidth = referenceFrameWidth * settings.geurtsyAbilityAttributeWidthPercent / 100
 
     local quickWidth, quickHeight, quickPadding, gutter = self:QuickslotMetrics()
-    local preferredQuickScale = math.min(self.panels:Scale("quickslots"), 0.85 * frameWidth / quickWidth)
+    local preferredQuickScale = math.min(self.panels:Scale("quickslots"), 0.85 * referenceFrameWidth / quickWidth)
     local nameHeight = settings.showPlayerName and PLAYER_NAME_HEIGHT or 0
     local buffWidth = controlLayout[playerBuffs.control].width
     if nameHeight > 0 then buffWidth = math.max(buffWidth, controlLayout[playerName].width) end
@@ -5135,11 +5155,14 @@ function playerLayout:PositionModePanels()
     local maximumFrameHeight = math.max((available - quickHeight * preferredQuickScale) / rows, available / (rows + 0.6))
     local preferredFrameHeight = math.max(skillHeight * skillPreferred, attributeHeight * attributePreferred)
     local referenceFrameHeight = mix(math.min(preferredFrameHeight, maximumFrameHeight), maximumFrameHeight, progress)
-    local quickFrameScale = math.min(preferredQuickScale, 0.6 * referenceFrameHeight / quickHeight)
+    local referenceQuickScale = math.min(preferredQuickScale, 0.6 * referenceFrameHeight / quickHeight)
     local mainHeightScale = settings.geurtsyAbilityAttributeHeightPercent / 100
     local frameHeight = referenceFrameHeight * mainHeightScale
-    local quickFrameHeight = math.min(quickHeight * quickFrameScale * settings.geurtsyQuickslotHeightPercent / 100,
-        0.9 * frameHeight)
+    local quickFrameScale = math.min(referenceQuickScale * settings.geurtsyQuickslotWidthPercent / 100,
+        0.9 * frameWidth / quickWidth)
+    local maximumQuickHeight = frameHeight - math.min(gapY, frameHeight / 2)
+    local quickFrameHeight = math.min(quickHeight * referenceQuickScale * settings.geurtsyQuickslotHeightPercent / 100,
+        maximumQuickHeight)
     local quickScale = math.min(quickFrameScale, quickFrameHeight / quickHeight)
     local quickInset = (quickFrameHeight / quickScale - quickHeight) / 2
     local skillScale = math.min(skillPreferred * mainHeightScale, frameWidth / skillWidth, frameHeight / skillHeight)
@@ -5148,7 +5171,9 @@ function playerLayout:PositionModePanels()
     local nameScale = buffScale
     local nameFrameHeight = nameHeight * nameScale
     local visibleBuffWidth = playerBuffs.visibleWidth or buffWidth
-    buffScale = math.min(buffScale * settings.geurtsyBuffHeightPercent / 100, widthLimit / visibleBuffWidth)
+    local buffWidthLimit = widthLimit * math.max(1, settings.geurtsyBuffWidthPercent / 100)
+    buffScale = math.min(buffScale * settings.geurtsyBuffHeightPercent / 100 * (playerBuffs.widthFit or 1),
+        buffWidthLimit / visibleBuffWidth)
     local buffHeight = playerBuffs.height * buffScale + nameFrameHeight
 
     local attributesBottom = (frameHeight + gapY) * stack
@@ -6719,10 +6744,16 @@ local function RegisterSettings()
         { name = "Game Panel", controls = {
             Slider("Abilities and Attributes height (%)", "geurtsyAbilityAttributeHeightPercent", 50, 150,
                 "Sets the shared height of the Ability Bar and Attributes Panel in Geurtsy Mode.", 5),
-            Slider("Quick Slot Bar height (%)", "geurtsyQuickslotHeightPercent", 50, 150,
+            Slider("Abilities and Attributes width (%)", "geurtsyAbilityAttributeWidthPercent", 50, 150,
+                "Sets the shared width of the Ability Bar and Attributes Panel in Geurtsy Mode.", 5),
+            Slider("Quick Slot Bar height (%)", "geurtsyQuickslotHeightPercent", 50, 200,
                 "Sets the Quick Slot Bar height in Geurtsy Mode. It stays shorter than Abilities and Attributes.", 5),
+            Slider("Quick Slot Bar width (%)", "geurtsyQuickslotWidthPercent", 50, 150,
+                "Sets the Quick Slot Bar width in Geurtsy Mode. It stays narrower than Abilities and Attributes.", 5),
             Slider("Buff Bar height (%)", "geurtsyBuffHeightPercent", 50, 150,
                 "Changes the height of player buff icons in Geurtsy Mode. Icons stay within the Game Panel width.", 5),
+            Slider("Buff Bar width (%)", "geurtsyBuffWidthPercent", 50, 150,
+                "Spreads player buffs across a wider or narrower row. Icons stay square and resize if needed to fit.", 5),
         } },
         { name = "Player Attributes", controls = {
             Checkbox("Player attributes", "showAttributes", "Magicka, Health, Stamina, and their secondary meters."),
@@ -7496,6 +7527,14 @@ local function OnLoaded(_, addonName)
     }
     for key in pairs(partyBuffSettings) do defaults[key] = nil end
     settings = ZO_SavedVars:NewAccountWide("GeurtsWoodlandHUDSavedVariables", 1, nil, defaults)
+    if not settings.geurtsyQuickslotHeightDefaultMigrated then
+        if settings.geurtsyQuickslotHeightPercent == 100 then
+            settings.geurtsyQuickslotHeightPercent = DEFAULTS.geurtsyQuickslotHeightPercent
+        elseif settings.geurtsyQuickslotHeightPercent == 150 then
+            settings.geurtsyQuickslotHeightPercent = 190
+        end
+        settings.geurtsyQuickslotHeightDefaultMigrated = true
+    end
     if not settings.geurtsyChatHeightDefaultMigrated then
         if settings.geurtsyChatHeightPercent == 100 then
             settings.geurtsyChatHeightPercent = DEFAULTS.geurtsyChatHeightPercent
