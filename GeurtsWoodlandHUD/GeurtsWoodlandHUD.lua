@@ -150,7 +150,7 @@ local THEMES = {
 
 local DEFAULTS = {
     hudTheme = "matrix",
-    enabled = true, geurtsyMode = false, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
+    enabled = true, geurtsyMode = true, lockHudLayout = false, autoArrangeHud = true, showPlayerName = false, showAttributes = true, showGroup = true, showBuffs = true,
     geurtsyTransitionMs = 360, geurtsyScale = 100,
     buffsCombatVisibility = "always", quickslotsCombatVisibility = "always", upkeepCombatVisibility = "always",
     skillCombatVisibility = "always", skillExpiryCombatVisibility = "always",
@@ -5302,9 +5302,8 @@ function playerLayout:LayoutMinimapStack()
         return
     end
 
-    local questReserve = math.min(available / 2, questTracker:MinimumDockHeight(width))
-    lootLog:DockTo(minimap, width, available - questReserve)
-    local lootHeight = lootLog.panel:GetBottom() - lootLog.panel:GetTop()
+    local lootHeight = available * 0.75
+    lootLog:DockTo(minimap, width, lootHeight)
     questTracker:DockTo(lootLog.panel, width, available - lootHeight)
 end
 

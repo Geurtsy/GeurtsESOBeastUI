@@ -597,12 +597,6 @@ function tracker:DockScale(width)
     return width and math.min(scale, width / MIN_WIDTH) or scale
 end
 
-function tracker:MinimumDockHeight(width)
-    local settings = self.settings
-    local footer = FooterHeight(settings.showQuestMarkerFilterButton, settings.showQuestViewButton, true)
-    return (2 * INSET + ReadLayout(settings).rowHeight + footer) * self:DockScale(width)
-end
-
 function tracker:DockTo(anchor, width, height)
     if self.dock == anchor and self.dockWidth == width and self.dockHeight == height then return end
     self.dock, self.dockWidth, self.dockHeight = anchor, width, height

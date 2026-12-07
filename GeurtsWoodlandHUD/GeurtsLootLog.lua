@@ -396,9 +396,13 @@ function log:MaximumHeight()
 end
 
 function log:LayoutHeight()
-    local requested = tonumber(self.settings.lootLogHeight) or HEIGHT
-    if requested ~= requested then requested = HEIGHT end
-    local height = math.max(MIN_HEIGHT, math.min(self:MaximumHeight(), requested))
+    local maximum = self:MaximumHeight()
+    local height = maximum
+    if not self.dock then
+        local requested = tonumber(self.settings.lootLogHeight) or HEIGHT
+        if requested ~= requested then requested = HEIGHT end
+        height = math.max(MIN_HEIGHT, math.min(maximum, requested))
+    end
     self.panel:SetHeight(height * (self.dock and 1 or self.style.pulseScale))
     if height == self.height then return end
     self.height = height
