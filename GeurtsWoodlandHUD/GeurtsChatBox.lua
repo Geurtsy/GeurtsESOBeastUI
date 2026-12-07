@@ -3,12 +3,13 @@ GeurtsWoodlandChatBox = {}
 local chat = GeurtsWoodlandChatBox
 local NAME = "GeurtsWoodlandChatBox"
 local NEW_TAB_DIALOG = NAME .. "CreateTab"
+local EMOTE_DIALOG = NAME .. "Emotes"
 local HISTORY_SAVED_VARIABLES = "GeurtsWoodlandHUDChatHistory"
 local WIDTH, HEIGHT = 402, 232
 local MESSAGE_LIMIT, TAB_LIMIT = 300, 16
 local BUTTON_HEIGHT, GAP, ICON_WIDTH = 30, 5, 34
 local TAB_MIN_WIDTH, TAB_MAX_WIDTH = 68, 124
-local FILTER_WIDTH, COMPACT_FILTER_WIDTH = 136, 74
+local FILTER_WIDTH, COMPACT_FILTER_WIDTH, EMOTE_WIDTH = 136, 74, 70
 local BUTTON_STYLE = {stretch = true, fontSize = 14}
 local ICON_STYLE = {stretch = true, fontSize = 17}
 local COMPOSER_INSET = 2
@@ -246,6 +247,11 @@ function chat:Initialize(root, settings, style)
         if self.filterTab then self:CloseFilters() else self:OpenFilters(self.saved.tabs[self.selected]) end
     end, BUTTON_STYLE)
 
+    local emoteButton, emoteLabel = style.Button(self.tabBar, EMOTE_WIDTH, BUTTON_HEIGHT, 0, 0,
+        function() self:OpenEmoteDialog() end, BUTTON_STYLE)
+    self.emoteButton = emoteButton
+    emoteLabel:SetText("Emotes")
+
     self:CreateMessageView(window)
 
     local composer = style.Backdrop(window, 1, 24, 0, 0, colors.panel, colors.border)
@@ -366,18 +372,22 @@ function chat:LayoutTabs()
     local oneIcon = ICON_WIDTH + GAP
     local twoIcons = ICON_WIDTH + oneIcon
     local minTabsWidth = TAB_MIN_WIDTH + GAP + (#tabs > 1 and twoIcons or ICON_WIDTH)
-    local fullLabel = rowWidth >= 300
+    local fullLabel = rowWidth - EMOTE_WIDTH - GAP >= 340
     local filterWidth = fullLabel and FILTER_WIDTH or COMPACT_FILTER_WIDTH
-    local available = rowWidth - filterWidth - GAP
-    local filterY = 0
+    local available = rowWidth - filterWidth - EMOTE_WIDTH - 2 * GAP
+    local actionY = 0
     if available < minTabsWidth then
-        available, filterWidth, fullLabel = rowWidth, FILTER_WIDTH, true
-        filterY = BUTTON_HEIGHT + GAP
+        fullLabel = rowWidth >= FILTER_WIDTH + EMOTE_WIDTH + GAP
+        available = rowWidth
+        filterWidth = fullLabel and FILTER_WIDTH or COMPACT_FILTER_WIDTH
+        actionY = BUTTON_HEIGHT + GAP
     end
-    self.tabBar:SetHeight(BUTTON_HEIGHT + filterY)
+    self.tabBar:SetHeight(BUTTON_HEIGHT + actionY)
     self.filterButton:SetWidth(filterWidth)
     self.filterButton:ClearAnchors()
-    self.filterButton:SetAnchor(TOPRIGHT, self.tabBar, TOPRIGHT, 0, filterY)
+    self.filterButton:SetAnchor(TOPRIGHT, self.tabBar, TOPRIGHT, 0, actionY)
+    self.emoteButton:ClearAnchors()
+    self.emoteButton:SetAnchor(TOPRIGHT, self.filterButton, TOPLEFT, -GAP, 0)
     self.filterLabel:SetText(fullLabel and "Filter Channels" or "Filters")
     local slots = #tabs
     local width = math.floor((available - ICON_WIDTH) / slots) - GAP
@@ -587,17 +597,32 @@ function chat:SetChannelFilters(filters)
     RefreshFilterRows(self.filterRows, tab)
 end
 
-function chat:CreateNewTabDialog()
-    local style, colors = self.style, self.style.colors
-    local width, height, inset, columnGap = 936, 650, 24, 16
-    local nameY, listY, footerY, footerHeight = 70, 130, 584, 42
-    local window = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. "NewTab", GuiRoot, "ZO_CustomDialogFrame")
+local function CreateCenteredDialog(style, suffix, width, height)
+    local colors = style.colors
+    local window = WINDOW_MANAGER:CreateControlFromVirtual(NAME .. suffix, GuiRoot, "ZO_CustomDialogFrame")
     window:SetResizeToFitDescendents(false)
     window:GetNamedChild("BG"):SetHidden(true)
     local content = style.Control(window, CT_CONTROL, width, height, 0, 0)
     style.Anchor(content, CENTER, window, 0, 0)
     local background = style.Backdrop(content, width, height, 0, 0, colors.panel, colors.border)
     style.RoundPanel(background)
+
+    local function FitToScreen()
+        local availableWidth = math.max(1, GuiRoot:GetWidth() - 32)
+        local availableHeight = math.max(1, GuiRoot:GetHeight() - 32)
+        local scale = math.min(1, availableWidth / width, availableHeight / height)
+        content:SetScale(scale)
+        window:SetDimensions(width * scale, height * scale)
+    end
+    window:RegisterForEvent(EVENT_SCREEN_RESIZED, FitToScreen)
+    return window, content, FitToScreen
+end
+
+function chat:CreateNewTabDialog()
+    local style, colors = self.style, self.style.colors
+    local width, inset, columnGap = 936, 24, 16
+    local nameY, listY, footerY, footerHeight = 70, 130, 584, 42
+    local window, content, FitToScreen = CreateCenteredDialog(style, "NewTab", width, 650)
     local title = style.Label(content, width - 2 * inset, 34, inset, 20, 24, colors.gold, nil, true, true)
     title:SetText("New Chat Tab")
     local nameLabel = style.Label(content, 100, 40, inset, nameY, 16, colors.text, nil, true, true)
@@ -669,14 +694,6 @@ function chat:CreateNewTabDialog()
     edit:SetHandler("OnEscape", Cancel)
     edit:SetHandler("OnEnter", Create)
 
-    local function FitToScreen()
-        local availableWidth = math.max(1, GuiRoot:GetWidth() - 32)
-        local availableHeight = math.max(1, GuiRoot:GetHeight() - 32)
-        local scale = math.min(1, availableWidth / width, availableHeight / height)
-        content:SetScale(scale)
-        window:SetDimensions(width * scale, height * scale)
-    end
-    window:RegisterForEvent(EVENT_SCREEN_RESIZED, FitToScreen)
     ZO_Dialogs_RegisterCustomDialog(NEW_TAB_DIALOG, {
         customControl = window,
         setup = function(_, draft)
@@ -708,6 +725,156 @@ function chat:OpenNewTabDialog()
         edit:TakeFocus()
         edit:SetSelection(0, zo_strlen(edit:GetText()))
     end
+end
+
+local function IsEmoteAvailable(index)
+    if not index or index < 1 then return false end
+    local collectibleId = GetEmoteCollectibleId(index)
+    return not collectibleId or collectibleId == 0 or IsCollectibleUnlocked(collectibleId)
+end
+
+local function ReadEmotes()
+    local emotes = {}
+    for index = 1, GetNumEmotes() do
+        local commands, _, id, name = GetEmoteInfo(index)
+        local command = commands and commands:match("%S+")
+        if command and IsEmoteAvailable(index) then
+            name = name ~= "" and zo_strformat(SI_PLAYER_EMOTE_NAME, name) or command
+            emotes[#emotes + 1] = {
+                id = id, name = name, command = command, sortName = zo_strlower(name),
+                search = zo_strlower(name .. " " .. commands),
+            }
+        end
+    end
+    table.sort(emotes, function(left, right)
+        if left.sortName == right.sortName then return left.command < right.command end
+        return left.sortName < right.sortName
+    end)
+    return emotes
+end
+
+function chat:CreateEmoteDialog()
+    local style, colors = self.style, self.style.colors
+    local width, inset, visibleRows, rowHeight, rowStep = 500, 18, 9, 34, 38
+    local listY = 99
+    local listHeight = (visibleRows - 1) * rowStep + rowHeight
+    local footerY = listY + listHeight + 12
+    local rowWidth = width - 2 * inset - 24
+    local window, content, FitToScreen = CreateCenteredDialog(style, "EmotePicker", width, footerY + 52)
+    local title = style.Label(content, width - 2 * inset, 30, inset, 13, 22, colors.gold, nil, true, true)
+    title:SetText("Emotes")
+
+    local searchFrame = style.Backdrop(content, width - 2 * inset, 36, inset, 51, colors.counterBackground,
+        colors.border)
+    local search = self:CreateEdit(searchFrame, "EmoteSearch")
+    search:SetAnchor(TOPLEFT, searchFrame, TOPLEFT, 8, 2)
+    search:SetAnchor(BOTTOMRIGHT, searchFrame, BOTTOMRIGHT, -8, -2)
+    search:SetFont(string.format(style.font, 15))
+    search:SetDefaultText("Search emote name or command")
+
+    local slider = style.Control(content, CT_SLIDER, 14, listHeight, inset + rowWidth + 6, listY)
+    slider:SetOrientation(ORIENTATION_VERTICAL)
+    slider:SetValueStep(1)
+    slider:SetThumbFlushWithExtents(true)
+    slider:SetMouseEnabled(true)
+    local thumb = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
+    slider:SetThumbTexture(thumb, thumb, thumb, 10, 15, 0, 0, 1, 1)
+    style.Color(slider:GetThumbTextureControl(), colors.green)
+    local empty = style.Label(content, rowWidth, rowHeight, inset, listY + (listHeight - rowHeight) / 2,
+        16, colors.text, TEXT_ALIGN_CENTER, false, true)
+    empty:SetText("No matching emotes")
+
+    local emotes, matches, rows = {}, {}, {}
+    local function Render(offset)
+        offset = math.floor(offset)
+        for index, row in ipairs(rows) do
+            local emote = matches[offset + index]
+            row.emote = emote
+            row.button:SetHidden(not emote)
+            if emote then
+                row.name:SetText(emote.name)
+                row.command:SetText(emote.command)
+            end
+        end
+        empty:SetHidden(#matches > 0)
+    end
+    local function Scroll(_, delta)
+        slider:SetValue(zo_clamp(slider:GetValue() - delta, 0, math.max(0, #matches - visibleRows)))
+    end
+    local function Filter()
+        local query = zo_strlower(Trim(search:GetText()))
+        matches = {}
+        for _, emote in ipairs(emotes) do
+            if emote.search:find(query, 1, true) then matches[#matches + 1] = emote end
+        end
+        slider:SetMinMax(0, math.max(1, #matches - visibleRows))
+        slider:SetValue(0)
+        slider:SetHidden(#matches <= visibleRows)
+        Render(0)
+    end
+    local function Cancel()
+        ZO_Dialogs_ReleaseDialog(EMOTE_DIALOG)
+    end
+
+    content:SetMouseEnabled(true)
+    content:SetHandler("OnMouseWheel", Scroll)
+    slider:SetHandler("OnMouseWheel", Scroll)
+    slider:SetHandler("OnValueChanged", function(_, offset) Render(offset) end)
+
+    for slot = 1, visibleRows do
+        local row = {}
+        row.button, row.name = style.Button(content, rowWidth, rowHeight, inset, listY + (slot - 1) * rowStep,
+            function()
+                local emote = row.emote
+                local index = emote and GetEmoteIndex(emote.id)
+                if IsEmoteAvailable(index) and ZO_Dialogs_ReleaseDialogOnButtonPress(EMOTE_DIALOG) then
+                    PlayEmoteByIndex(index)
+                end
+            end, {stretch = true, fontSize = 15})
+        row.button:SetHandler("OnMouseWheel", Scroll)
+        row.name:ClearAnchors()
+        row.name:SetAnchor(TOPLEFT, row.button, TOPLEFT, 10, 0)
+        row.name:SetWidth(rowWidth - 176)
+        row.name:SetHorizontalAlignment(TEXT_ALIGN_LEFT)
+        row.command = style.Label(row.button, 148, rowHeight, rowWidth - 158, 0, 13, colors.muted,
+            TEXT_ALIGN_RIGHT, false, true)
+        row.command:SetDrawLayer(DL_TEXT)
+        rows[slot] = row
+    end
+    local _, close = style.Button(content, 94, 36, width - inset - 94, footerY, Cancel, BUTTON_STYLE)
+    close:SetText(GetString(SI_DIALOG_CLOSE))
+    search:SetHandler("OnTextChanged", Filter)
+    search:SetHandler("OnEscape", Cancel)
+
+    ZO_Dialogs_RegisterCustomDialog(EMOTE_DIALOG, {
+        customControl = window,
+        setup = function()
+            FitToScreen()
+            emotes = ReadEmotes()
+            search:SetText("")
+            Filter()
+        end,
+        finishedCallback = function() search:LoseFocus() end,
+    })
+    PLAYER_EMOTE_MANAGER:RegisterCallback("EmoteListUpdated", function()
+        if ZO_Dialogs_IsShowing(EMOTE_DIALOG) then
+            emotes = ReadEmotes()
+            Filter()
+        end
+    end)
+    self.emoteDialog, self.emoteSearch = window, search
+end
+
+function chat:OpenEmoteDialog()
+    if not self.active or ZO_Dialogs_IsShowingDialog() then return end
+    ClearMenu()
+    self:CloseChannelPicker()
+    self:CloseFilters()
+    self:FinishRename(false)
+    self:HideMessageTooltip()
+    if self.native:IsTextEntryOpen() then self.native:CloseTextEntry(true) end
+    if not self.emoteDialog then self:CreateEmoteDialog() end
+    if ZO_Dialogs_ShowDialog(EMOTE_DIALOG) then self.emoteSearch:TakeFocus() end
 end
 
 function chat:BeginRename(index)
@@ -1125,6 +1292,7 @@ function chat:SetEnabled(enabled, native, locked)
             self:CloseFilters()
             self:CloseChannelPicker()
             if self.newTabDialog then ZO_Dialogs_ReleaseDialog(NEW_TAB_DIALOG) end
+            if self.emoteDialog then ZO_Dialogs_ReleaseDialog(EMOTE_DIALOG) end
             self:RestoreNative()
             self:RestoreComposer()
             for control, hidden in pairs(self.hiddenContainers) do control:SetHidden(hidden) end
