@@ -1854,7 +1854,8 @@ function playerLayout:CreatePerformanceMonitor()
         control = panel,
         fps = Label(panel, 42, height, 42, 0, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
         ping = Label(panel, 68, height, 134, 0, 14, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
-        details = details, collapsedHeight = height, expandedHeight = height + detailHeight,
+        details = details, baseWidth = width, layoutWidth = width,
+        collapsedHeight = height, expandedHeight = height + detailHeight,
         history = {}, bars = {}, graphHeight = 38, maxFrameMs = 50,
     }
     self.performanceMonitor = monitor
@@ -1874,20 +1875,29 @@ function playerLayout:CreatePerformanceMonitor()
     toggle:SetHandler("OnEffectivelyHidden", ZO_Tooltips_HideTextTooltip)
 
     local rule = matrix.Solid(details, DL_BACKGROUND, 0.17, 0.36, 0.24, 1)
-    rule:SetDimensions(width - 28, 1)
-    AnchorControl(rule, TOPLEFT, details, 14, 0)
+    rule:SetHeight(1)
+    rule:SetAnchor(TOPLEFT, details, TOPLEFT, 14, 0)
+    rule:SetAnchor(TOPRIGHT, details, TOPRIGHT, -14, 0)
     matrix.Caption(Label(details, 142, 16, 14, 4, 12, COLORS.gold, nil, true, true), "Frame time")
-    Label(details, 42, 16, width - 56, 4, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true):SetText("30 s")
+    local historySpan = Label(details, 42, 16, 0, 0, 11, COLORS.muted, TEXT_ALIGN_RIGHT, false, true)
+    AnchorControl(historySpan, TOPRIGHT, details, -14, 4)
+    historySpan:SetText("30 s")
 
     local bucketCount, barStep = 60, 3 -- One column per half-second over 30 seconds.
     local graphWidth = bucketCount * barStep
     local graph = Backdrop(details, graphWidth, monitor.graphHeight, 14, 24, COLORS.counterBackground, COLORS.border)
     local guideY = monitor.graphHeight * (1 - (1000 / 60) / monitor.maxFrameMs)
     local guide = matrix.Solid(graph, DL_BACKGROUND, 0.28, 0.48, 0.35, 0.65)
-    guide:SetDimensions(graphWidth, 1)
-    AnchorControl(guide, TOPLEFT, graph, 0, guideY)
-    Label(details, 40, 13, 200, 18, 10, COLORS.muted, nil, false, true):SetText("50+ ms")
-    Label(details, 40, 13, 200, 18 + guideY, 10, COLORS.muted, nil, false, true):SetText("16.7")
+    guide:SetHeight(1)
+    guide:SetAnchor(TOPLEFT, graph, TOPLEFT, 0, guideY)
+    guide:SetAnchor(TOPRIGHT, graph, TOPRIGHT, 0, guideY)
+    monitor.graph, monitor.graphInset = graph, width - graphWidth
+    local ceiling = Label(details, 40, 13, 0, 0, 10, COLORS.muted, nil, false, true)
+    AnchorControl(ceiling, TOPRIGHT, details, -8, 18)
+    ceiling:SetText("50+ ms")
+    local baseline = Label(details, 40, 13, 0, 0, 10, COLORS.muted, nil, false, true)
+    AnchorControl(baseline, TOPRIGHT, details, -8, 18 + guideY)
+    baseline:SetText("16.7")
     for index = 1, bucketCount do
         local bar = matrix.Solid(graph, DL_CONTROLS, 0, 0, 0, 0)
         bar:SetWidth(barStep - 1)
@@ -1897,7 +1907,8 @@ function playerLayout:CreatePerformanceMonitor()
         monitor.history[index] = {frameMs = 0, ping = 0}
     end
     matrix.Caption(Label(details, 110, 16, 14, 65, 12, COLORS.gold, nil, true, true), "Peak ping")
-    monitor.peakPing = Label(details, 78, 16, width - 92, 65, 13, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    monitor.peakPing = Label(details, 78, 16, 0, 0, 13, COLORS.text, TEXT_ALIGN_RIGHT, true, true)
+    AnchorControl(monitor.peakPing, TOPRIGHT, details, -14, 65)
     self:ApplyPerformanceMonitorExpansion()
 
     panel:SetHandler("OnUpdate", function(_, now) self:SamplePerformanceFrame(now) end)
@@ -1964,10 +1975,35 @@ function playerLayout.LeftHudInset()
         height > 0 and pixels * GuiRoot:GetHeight() / height or pixels
 end
 
+function playerLayout:SizePerformanceMonitor()
+    local monitor = self.performanceMonitor
+    local scale = self.panels:Scale("performanceMonitor") * self.panels:ModeScale()
+    local width = monitor.baseWidth
+    if self:IsMode() then
+        local cardWidth = groupLayout:DockCardWidth()
+        -- Fit the counters and the full graph even when the group shrinks above chat.
+        scale = math.min(scale, cardWidth / width)
+        width = cardWidth / scale
+    end
+    if monitor.control:GetScale() ~= scale then monitor.control:SetScale(scale) end
+    if monitor.layoutWidth == width then return end
+
+    monitor.layoutWidth = width
+    monitor.control:SetWidth(width)
+    monitor.details:SetWidth(width)
+    local graphWidth = width - monitor.graphInset
+    monitor.graph:SetWidth(graphWidth)
+    local barStep = graphWidth / #monitor.bars
+    for index, bar in ipairs(monitor.bars) do
+        bar:SetWidth(barStep - 1)
+        AnchorControl(bar, BOTTOMLEFT, monitor.graph, (index - 1) * barStep, 0)
+    end
+end
+
 function playerLayout:PositionPerformanceMonitor()
     local panel = self.performanceMonitor.control
     local position = settings.performanceMonitorPosition
-    panel:SetScale(self.panels:Scale("performanceMonitor") * self.panels:ModeScale())
+    self:SizePerformanceMonitor()
     if self:IsMode() then
         local x, y = self.LeftHudInset()
         AnchorControl(panel, TOPLEFT, root, x, y)
@@ -4632,6 +4668,16 @@ function groupLayout:ConfiguredScale()
     return settings.scale * settings.groupHeight / 10000 * panels:ModeScale() * panels:Scale("group")
 end
 
+function groupLayout:DockCardWidth()
+    local paddingX = self.FramePadding()
+    local width = (GROUP_CARD_WIDTH + 2 * paddingX) * self.widthRatio
+    if self.size == 0 and self.companionVisible then
+        width = width * playerLayout.panels:Scale("companion")
+    end
+    local scale = groupWindow:IsHidden() and self:ConfiguredScale() or groupWindow:GetScale()
+    return width * scale
+end
+
 function groupLayout:FitAboveChat(scale, left, right, bottom)
     local chat = playerLayout:IsMode() and matrix.VisibleChatFrame()
     if not chat then return scale end
@@ -4691,6 +4737,7 @@ function groupLayout:PositionFrames()
     groupWindow:SetHeight(totalHeight)
     local fittedScale = self:FitAboveChat(scale, visibleLeft, visibleRight, visibleBottom)
     if groupWindow:GetScale() ~= fittedScale then groupWindow:SetScale(fittedScale) end
+    if mode then playerLayout:SizePerformanceMonitor() end
 end
 
 function groupLayout:ReadMembers(rosterSize, ownTag)
@@ -4813,7 +4860,10 @@ local function UpdateGroup(now, refreshBuffs)
     playerLayout.trace.Sample("group-frames", "size", size, "companion-visible", groupLayout.companionVisible == true)
     local visible = size > 0 or groupLayout.companionVisible
     groupWindow:SetHidden(not visible)
-    if not visible then return end
+    if not visible then
+        if mode then playerLayout:SizePerformanceMonitor() end
+        return
+    end
     groupHeading:SetHidden(size == 0 or not settings.showGroupHeading)
     local countFormat = mode and "GROUP   %d OF %d" or "GROUP   %d / %d"
     groupHeading:SetText(size < rosterSize and string.format(countFormat, size, rosterSize) or string.format("GROUP   %d", size))
