@@ -2,6 +2,7 @@ GeurtsWoodlandChatBox = {}
 
 local chat = GeurtsWoodlandChatBox
 local NAME = "GeurtsWoodlandChatBox"
+local HISTORY_SAVED_VARIABLES = "GeurtsWoodlandHUDChatHistory"
 local WIDTH, HEIGHT = 402, 232
 local MESSAGE_LIMIT, TAB_LIMIT = 300, 16
 local TAB_HEIGHT, GAP, SMALL_BUTTON = 21, 4, 26
@@ -19,9 +20,32 @@ local function IsGuildCategory(category)
     return category >= CHAT_CATEGORY_GUILD_1 and category <= CHAT_CATEGORY_OFFICER_5
 end
 
+local function LoadHistory()
+    local history = ZO_SavedVars:NewCharacterIdSettings(HISTORY_SAVED_VARIABLES, 1, nil, {}, GetWorldName())
+    local stored = history.messages
+    local messages = {}
+    if type(stored) == "table" then
+        local maxCategory = GetNumChatCategories()
+        for index = math.max(1, #stored - MESSAGE_LIMIT + 1), #stored do
+            local entry = stored[index]
+            if type(entry) == "table" and type(entry.text) == "string" and entry.text ~= ""
+                and type(entry.category) == "number" and entry.category >= 1 and entry.category <= maxCategory
+                and entry.category == math.floor(entry.category) then
+                local r, g, b = entry.r, entry.g, entry.b
+                if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
+                    r, g, b = GetChatCategoryColor(entry.category)
+                end
+                messages[#messages + 1] = {text = entry.text, category = entry.category, r = r, g = g, b = b}
+            end
+        end
+    end
+    history.messages = messages
+    return messages
+end
+
 function chat:Initialize(root, settings, style)
     self.root, self.settings, self.style = root, settings, style
-    self.messages, self.buttons, self.hiddenContainers = {}, {}, {}
+    self.messages, self.buttons, self.hiddenContainers = LoadHistory(), {}, {}
     settings.chatBox = settings.chatBox or {}
     self.saved = settings.chatBox
 
@@ -405,6 +429,7 @@ function chat:FinishRename(accept)
 end
 
 function chat:AddMessage(message, category, color)
+    if not self.settings.enabled or not self.settings.showMatrixChat or self.settings.hudTheme ~= "matrix" then return end
     if type(message) ~= "string" or message == "" then return end
     category = category or CHAT_CATEGORY_SYSTEM
     local r, g, b
