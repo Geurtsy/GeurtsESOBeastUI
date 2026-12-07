@@ -316,7 +316,7 @@ local matrix = {
         halfSpan = 54, step = 5, headingWidth = 100, tickLabelWidth = 34,
         directions = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"},
     },
-    chat = { originalAlpha = {}, originalInheritance = {}, buffers = {}, labelFonts = {} },
+    chat = { originalAlpha = {}, originalInheritance = {}, buffers = {}, labelFonts = {}, tabFaces = {} },
     resourcePaddingX = 18, resourcePaddingY = 8,
     skillPaddingX = 18, skillPaddingY = 12,
     panelPulseScale = 1.045,
@@ -618,6 +618,90 @@ function matrix.SampleWhite(texture)
     texture:SetTextureCoords(0.20, 0.30, 0.40, 0.60)
 end
 
+function matrix.CreateButtonBackdrop(button, width, height, style)
+    local backdrop = Backdrop(button, width, height, 0, 0, COLORS.panel, style and style.border or COLORS.border)
+    if style and style.rounded then
+        matrix.RoundPanel(backdrop, 4, false)
+    else
+        local bevel = GeurtsSettingsMenu.BevelButton(button, ADDON, true)
+        SetThemedColor(bevel, COLORS.bevel)
+    end
+    if style and style.stretch then
+        backdrop:ClearAnchors()
+        backdrop:SetAnchorFill(button)
+    end
+    return backdrop
+end
+
+function matrix.CreateChatTabFace(tab, isAdd)
+    -- Keep the native hit target, label, layout and handlers for tab selection and management.
+    local control = WM:CreateControl(nil, tab, CT_CONTROL)
+    control:SetMouseEnabled(false)
+    control:SetHeight(20)
+    control:SetAnchor(LEFT, tab, LEFT, 2, 0)
+    control:SetAnchor(RIGHT, tab, RIGHT, -2, 0)
+    local backdrop = matrix.CreateButtonBackdrop(control, 1, 1, {stretch = true})
+    local label
+    if isAdd then
+        label = Label(control, 1, 1, 0, 0, 18, COLORS.text, TEXT_ALIGN_CENTER, true, true)
+        label:ClearAnchors()
+        label:SetAnchorFill(control)
+        label:SetDrawLayer(DL_TEXT)
+        label:SetMouseEnabled(false)
+        label:SetText("+")
+    end
+    local face = {control = control, backdrop = backdrop, label = label}
+    matrix.chat.tabFaces[tab] = face
+    return face
+end
+
+function matrix.MuteChatChrome(control)
+    local originalAlpha = matrix.chat.originalAlpha
+    if control and originalAlpha[control] == nil then
+        originalAlpha[control] = control:GetAlpha()
+        control:SetAlpha(0)
+    end
+end
+
+function matrix.UpdateChatTabFaces(container)
+    local faces = matrix.chat.tabFaces
+    local selected = container.tabGroup and container.tabGroup:GetClickedButton()
+    local addTab = container.newWindowTab
+
+    local function UpdateFace(tab, isAdd)
+        local face = faces[tab] or matrix.CreateChatTabFace(tab, isAdd)
+        face.control:SetHidden(false)
+        local disabled = isAdd and ZO_TabButton_IsDisabled(tab)
+        local clicked = tab == selected
+        local highlighted = clicked or (not disabled and not tab:IsHidden() and MouseIsOver(tab))
+        if face.clicked ~= clicked or face.highlighted ~= highlighted then
+            local colors = themedBackdrops[face.backdrop]
+            colors.center = highlighted and COLORS.primaryWeapon or COLORS.panel
+            colors.edge = clicked and COLORS.primaryWeaponEdge or COLORS.border
+            matrix.PaintPanel(face.backdrop, ThemeColor(colors.center), ThemeColor(colors.edge))
+            face.clicked, face.highlighted = clicked, highlighted
+        end
+        if isAdd then
+            matrix.MuteChatChrome(tab:GetNamedChild("Icon"))
+            matrix.MuteChatChrome(tab:GetNamedChild("Highlight"))
+            if face.disabled ~= disabled then
+                SetThemedColor(face.label, disabled and COLORS.muted or COLORS.text)
+                face.disabled = disabled
+            end
+        end
+    end
+
+    local windows = container.windows
+    for _, window in ipairs(windows) do
+        if window.tab then UpdateFace(window.tab, false) end
+    end
+    if addTab then UpdateFace(addTab, true) end
+    for tab, face in pairs(faces) do
+        local window = windows[tab.index]
+        if tab ~= addTab and (not window or window.tab ~= tab) then face.control:SetHidden(true) end
+    end
+end
+
 function matrix.UpdateChatPadding(container)
     local chat = matrix.chat
     local window = container.control
@@ -837,8 +921,6 @@ function matrix.CreateChatFrame(system, container, editBackdrop)
         if chat.active then matrix.UpdateChatText(system, container, true) end
     end)
 
-    chat.tabUnderline = matrix.Solid(chat.body, DL_CONTROLS, 0.40, 1, 0.64, 0.95)
-    chat.tabUnderline:SetHidden(true)
     if chat.divider then
         local rule = matrix.Solid(chat.body, DL_CONTROLS, 0.27, 0.54, 0.38, 0.82)
         rule:SetAnchor(TOPLEFT, chat.divider, TOPLEFT, 0, 1)
@@ -926,6 +1008,7 @@ function matrix.UpdateChatFrame()
             control:SetAlpha(alpha)
             chat.originalAlpha[control] = nil
         end
+        for _, face in pairs(chat.tabFaces) do face.control:SetHidden(true) end
         chat.editBackdrop:SetCenterColor(unpack(chat.editCenter))
         chat.editBackdrop:SetEdgeColor(unpack(chat.editEdge))
         chat.window:SetClampedToScreenInsets(unpack(chat.originalInsets))
@@ -966,24 +1049,10 @@ function matrix.UpdateChatFrame()
     matrix.UpdateChatOpacity(container)
     matrix.UpdateChatText(system, container)
 
-    local function MuteChrome(control)
-        if control and chat.originalAlpha[control] == nil then
-            chat.originalAlpha[control] = control:GetAlpha()
-            control:SetAlpha(0)
-        end
-    end
-    MuteChrome(container.backdrop)
-    MuteChrome(chat.divider)
-    MuteChrome(BUI_Chat_Edge)
-
-    local selected = container.tabGroup and container.tabGroup:GetClickedButton()
-    if selected and selected ~= chat.selectedTab then
-        chat.tabUnderline:ClearAnchors()
-        chat.tabUnderline:SetAnchor(TOPLEFT, selected, BOTTOMLEFT, 5, -3)
-        chat.tabUnderline:SetAnchor(BOTTOMRIGHT, selected, BOTTOMRIGHT, -5, -1)
-    end
-    chat.selectedTab = selected
-    chat.tabUnderline:SetHidden(not selected or selected:IsHidden())
+    matrix.MuteChatChrome(container.backdrop)
+    matrix.MuteChatChrome(chat.divider)
+    matrix.MuteChatChrome(BUI_Chat_Edge)
+    matrix.UpdateChatTabFaces(container)
 end
 
 function playerLayout:AttributePadding()
@@ -1010,17 +1079,9 @@ local function CreateHudButton(parent, width, height, x, y, onClick, style)
     button:SetMouseEnabled(true)
     button:SetClickSound(HUD_CLICK_SOUND)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
-    local backdrop = Backdrop(button, width, height, 0, 0, COLORS.panel, style and style.border or COLORS.border)
-    if style and style.rounded then
-        matrix.RoundPanel(backdrop, 4, false)
-    else
-        local bevel = GeurtsSettingsMenu.BevelButton(button, ADDON, true)
-        SetThemedColor(bevel, COLORS.bevel)
-    end
+    matrix.CreateButtonBackdrop(button, width, height, style)
     local label = Label(button, width, height, 0, 0, 11, style and style.text or COLORS.text, TEXT_ALIGN_CENTER, true, true)
     if style and style.stretch then
-        backdrop:ClearAnchors()
-        backdrop:SetAnchorFill(button)
         label:ClearAnchors()
         label:SetAnchorFill(button)
     end
