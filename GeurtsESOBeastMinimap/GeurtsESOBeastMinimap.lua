@@ -1900,7 +1900,7 @@ local function SetRenderingReady(ready)
 end
 
 local function Update()
-    if not playerActive or jumpPending then return end
+    if jumpPending or not (playerActive or questWorldGuides.jumpRecovering) then return end
     if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then
         trace.Sample("waiting-for-world")
         if renderingReady then
@@ -1912,6 +1912,11 @@ local function Update()
         return
     end
     if GetFrameTimeMilliseconds() < worldResumeAt then return end
+    if questWorldGuides.jumpRecovering then
+        questWorldGuides.jumpRecovering = false
+        playerActive, inCombat = true, IsUnitInCombat("player")
+        trace.Event("jump-recovery-world-ready")
+    end
     if not mode.active and not ShowsForCombat(settings.combatVisibility) then
         if renderingReady then
             SetRenderingReady(false)
@@ -1967,7 +1972,7 @@ end
 
 local function ResumeRendering()
     SuspendRendering()
-    if (settings.enabled or mode.active) and playerActive and not jumpPending then
+    if (settings.enabled or mode.active) and (playerActive or questWorldGuides.jumpRecovering) and not jumpPending then
         EVENT_MANAGER:RegisterForUpdate(addonName, updateMs, Update)
     end
 end
@@ -2329,6 +2334,7 @@ local function OnLoad(_, name)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
         questOffers.Invalidate()
+        questWorldGuides.jumpRecovering = false
         playerActive, jumpPending, inCombat = true, false, IsUnitInCombat("player")
         ResumeRendering()
     end)
@@ -2336,6 +2342,7 @@ local function OnLoad(_, name)
         local disconnected = event == EVENT_DISCONNECTED_FROM_SERVER
         if disconnected then jumpPending = false end
         trace.Event(disconnected and "server-disconnected" or "player-deactivated")
+        questWorldGuides.jumpRecovering = false
         playerActive = false
         SuspendRendering()
     end
@@ -2343,6 +2350,7 @@ local function OnLoad(_, name)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_DISCONNECTED_FROM_SERVER, Deactivate)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PREPARE_FOR_JUMP, function()
         trace.Event("prepare-for-jump")
+        questWorldGuides.jumpRecovering = false
         jumpPending = true
         SuspendRendering()
     end)
@@ -2350,8 +2358,8 @@ local function OnLoad(_, name)
         trace.Event("jump-failed", "reason", reason, "pending", jumpPending == true, "active", playerActive)
         if not jumpPending then return end
         jumpPending = false
-        playerActive = IsPlayerActivated()
-        if playerActive then ResumeRendering() end
+        questWorldGuides.jumpRecovering = true
+        ResumeRendering()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_LINKED_WORLD_POSITION_CHANGED, function()
         trace.Event("linked-world-position-changed", "active", playerActive, "jump-pending", jumpPending)
