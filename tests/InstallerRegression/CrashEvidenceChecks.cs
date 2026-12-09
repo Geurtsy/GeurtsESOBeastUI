@@ -147,11 +147,18 @@ internal static class CrashEvidenceChecks
         var newer = Path.Combine(saved, "GeurtsESOBeastMinimap.lua");
         File.WriteAllText(newer, "GeurtsESOBeastMinimapVerboseLog =\n{\n    [\"entries\"] = {},\n}\n");
         File.SetLastWriteTimeUtc(newer, occurredAt.UtcDateTime.AddSeconds(2));
+        var performance = Path.Combine(saved, "GeurtsESOBeastPerformance.lua");
+        const string performanceHistory = "GeurtsESOBeastPerformanceVerboseLog =\n{\n    [\"message\"] = \"video tooltips initialized\",\n}\n";
+        File.WriteAllText(performance, performanceHistory);
+        File.SetLastWriteTimeUtc(performance, occurredAt.UtcDateTime.AddSeconds(-1));
 
-        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 1, "Expected one pre-crash add-on history.");
-        var snapshot = Directory.GetFiles(archive, "*.verbose.log", SearchOption.AllDirectories).Single();
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 2, "Expected the two pre-crash add-on histories.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var snapshot = Path.Combine(bundle, "GeurtsWoodlandHUD.verbose.log");
         Require(File.ReadAllText(snapshot).ReplaceLineEndings("\n").TrimEnd() == history.ReplaceLineEndings("\n"),
             "Saved diagnostic history was lost or included adjacent private data.");
+        Require(File.ReadAllText(Path.Combine(bundle, "GeurtsESOBeastPerformance.verbose.log")).ReplaceLineEndings("\n") == performanceHistory,
+            "The Performance add-on diagnostic history was lost.");
         Require(File.GetLastWriteTimeUtc(snapshot) == File.GetLastWriteTimeUtc(file), "The save timestamp was lost.");
         Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0, "The history snapshot was copied twice.");
         Console.WriteLine("Passed: saved only the eligible ESOBeast history without LibDebugLogger");

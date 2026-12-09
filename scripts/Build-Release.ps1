@@ -76,10 +76,10 @@ $snapshotArchive = New-AddonArchive 'GeurtsBuildSnapshot' "GeurtsBuildSnapshot-$
 
 $performanceVersion = Get-AddonVersion 'GeurtsESOBeastPerformance'
 $performanceArchive = New-AddonArchive 'GeurtsESOBeastPerformance' "GeurtsESOBeastPerformance-$performanceVersion.zip" @(
-    'GeurtsESOBeastPerformance.txt', 'GeurtsESOBeastPerformance.lua', 'VideoSettings.lua'
+    'GeurtsESOBeastPerformance.txt', 'GeurtsESOBeastLog.lua', 'GeurtsESOBeastPerformance.lua', 'VideoSettings.lua'
 )
 
-$loggerCopies = @('GeurtsWoodlandHUD', 'GeurtsESOBeastMinimap', 'GeurtsBuildSnapshot') | ForEach-Object {
+$loggerCopies = @('GeurtsWoodlandHUD', 'GeurtsESOBeastMinimap', 'GeurtsBuildSnapshot', 'GeurtsESOBeastPerformance') | ForEach-Object {
     (Get-FileHash -LiteralPath (Join-Path $root "$_/GeurtsESOBeastLog.lua")).Hash
 }
 if (@($loggerCopies | Select-Object -Unique).Count -ne 1) { throw 'The shared ESO Beast logger copies differ.' }

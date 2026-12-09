@@ -17,7 +17,8 @@ internal static class CrashEvidenceArchive
     private const int LogLimit = 8 * 1024 * 1024;
     private const int SavedVariablesLimit = 64 * 1024 * 1024;
     private const int VerboseHistoryLimit = 512 * 1024;
-    private static readonly string[] AddonLogs = ["GeurtsWoodlandHUD", "GeurtsESOBeastMinimap", "GeurtsBuildSnapshot"];
+    private static readonly string[] AddonLogs =
+        ["GeurtsWoodlandHUD", "GeurtsESOBeastMinimap", "GeurtsBuildSnapshot", "GeurtsESOBeastPerformance"];
     private static readonly string WindowsReportArchive = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft", "Windows", "WER", "ReportArchive");
     private static readonly (string Path, bool RetainTail)[] SessionFiles =
