@@ -24,13 +24,24 @@ local function SortItems(a, b)
     return a.slot < b.slot
 end
 
+local function SameItemId(a, b)
+    if a and b then return AreId64sEqual(a, b) end
+    return a == b
+end
+
 local function SameStack(a, b)
     return a and b and a.bag == b.bag and a.slot == b.slot and a.link == b.link
+        and SameItemId(a.id, b.id)
+end
+
+local function IsCurrentStack(item)
+    return IsInventoryBag(item.bag) and GetItemLink(item.bag, item.slot) == item.link
+        and SameItemId(item.id, GetItemUniqueId(item.bag, item.slot))
 end
 
 function picker:HideTooltip()
     if not self.tooltipOwner then return end
-    ClearTooltip(ItemTooltip)
+    if ItemTooltip:GetOwner() == self.tooltipOwner then ClearTooltip(ItemTooltip) end
     self.tooltipOwner = nil
 end
 
@@ -81,6 +92,7 @@ function picker:Refresh()
                 if count > 0 then
                     items[#items + 1] = {
                         bag = bag, slot = slot, count = count, icon = icon, link = GetItemLink(bag, slot),
+                        id = GetItemUniqueId(bag, slot),
                         name = zo_strformat(SI_TOOLTIP_ITEM_NAME, GetItemName(bag, slot)),
                     }
                 end
@@ -117,8 +129,8 @@ function picker:UseItem(item)
         return
     end
     local bag, slot = item.bag, item.slot
-    if not IsInventoryBag(bag) or GetItemLink(bag, slot) ~= item.link
-        or GetItemType(bag, slot) ~= self.category.itemType then
+    if not IsCurrentStack(item) or GetItemType(bag, slot) ~= self.category.itemType then
+        trace.Event("use-aborted", "reason", "stack-changed")
         self:Refresh()
         self.status:SetText("Inventory changed. Choose an item again.")
         return
@@ -136,7 +148,10 @@ function picker:UseItem(item)
         self.status:SetText("This item is on cooldown.")
         return
     end
-    if not CallSecureProtected("UseItem", bag, slot) then
+    local category = self.category.title
+    local accepted = CallSecureProtected("UseItem", bag, slot)
+    trace.Event("use-requested", "category", category, "accepted", accepted == true)
+    if not accepted then
         self.status:SetText("ESO couldn't use this item right now.")
         return
     end
@@ -189,6 +204,7 @@ function picker:Initialize(parent, ui)
             if SameStack(row.item, item) then
                 self:UseItem(item)
             else
+                trace.Event("use-aborted", "reason", "row-changed")
                 self.status:SetText("Inventory changed. Choose an item again.")
             end
         end, { rounded = true })
@@ -198,7 +214,7 @@ function picker:Initialize(parent, ui)
         row.button:SetHandler("OnMouseWheel", Scroll)
         row.button:SetHandler("OnMouseEnter", function(control)
             local item = row.item
-            if not item or GetItemLink(item.bag, item.slot) ~= item.link then return end
+            if not self.category or not item or not CanReadInventory() or not IsCurrentStack(item) then return end
             self:HideTooltip()
             self.tooltipOwner = control
             InitializeTooltip(ItemTooltip, control, LEFT, 6, 0, RIGHT)
