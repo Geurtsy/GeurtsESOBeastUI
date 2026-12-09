@@ -1,0 +1,75 @@
+namespace GeurtsESOBeastUI;
+
+internal sealed record EsoCrashEvidence(DateTimeOffset OccurredAt, DateTimeOffset RetryUntil, EsoProcessExit? Exit,
+    EsoApplicationHang? Hang, DateTimeOffset? LogCutoff, Guid? WindowsReportId, EsoReporterObservation? Reporter,
+    EsoApplicationError? WindowsError)
+{
+    internal EsoProcessIdentity? Process =>
+        Exit is { } exit ? new EsoProcessIdentity(exit.ProcessId, exit.StartedAt)
+        : WindowsError is { } error ? error.Process
+        : Hang is { } hang ? new EsoProcessIdentity(hang.ProcessId, hang.StartedAt)
+        : Reporter is { Client: { } client, ClientStartedAt: { } started } ? new EsoProcessIdentity(client.Id, started)
+        : null;
+}
+
+internal sealed class EsoCrashEvidenceQueue
+{
+    private static readonly TimeSpan NearbyWindow = TimeSpan.FromSeconds(3);
+    private readonly Dictionary<DateTimeOffset, EsoCrashEvidence> pending = [];
+
+    internal void Schedule(DateTimeOffset occurredAt, DateTimeOffset observedAt, EsoProcessExit? exit = null,
+        EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
+        EsoReporterObservation? reporterObservation = null, EsoApplicationError? windowsError = null)
+    {
+        var incoming = new EsoCrashEvidence(occurredAt, observedAt + CrashEvidenceArchive.RetryWindow, exit, hang,
+            logCutoff, windowsReportId, reporterObservation, windowsError);
+        var matching = pending.Values.Where(existing => CanCombine(existing, incoming))
+            .OrderBy(existing => (existing.OccurredAt - occurredAt).Duration()).ToArray();
+        var existing = matching.FirstOrDefault(item => MatchesWindowsError(item, incoming))
+            ?? matching.FirstOrDefault(item => MatchesReporter(item, incoming));
+        if (existing is null)
+        {
+            var nearby = matching.Where(item => (item.OccurredAt - occurredAt).Duration() <= NearbyWindow).ToArray();
+            var eligible = nearby.Where(item => (exit is null || item.Reporter is null)
+                && (reporterObservation is null || item.Exit is null));
+            existing = eligible.FirstOrDefault(item => incoming.Process is { } process && item.Process == process);
+            if (existing is null && nearby.Length == 1) existing = eligible.SingleOrDefault();
+        }
+
+        var bundleTime = existing?.OccurredAt ?? occurredAt;
+        // Bundle directory names have millisecond precision.
+        while (existing is null && pending.Keys.Any(time =>
+            time.ToUnixTimeMilliseconds() == bundleTime.ToUnixTimeMilliseconds()))
+            bundleTime = bundleTime.AddMilliseconds(1);
+        pending[bundleTime] = new EsoCrashEvidence(bundleTime, incoming.RetryUntil, exit ?? existing?.Exit,
+            hang ?? existing?.Hang, logCutoff ?? existing?.LogCutoff, windowsReportId ?? existing?.WindowsReportId,
+            reporterObservation ?? existing?.Reporter, windowsError ?? existing?.WindowsError);
+    }
+
+    private static bool CanCombine(EsoCrashEvidence existing, EsoCrashEvidence incoming) =>
+        (existing.Process is null || incoming.Process is null || existing.Process == incoming.Process)
+        && (incoming.Exit is null || existing.Exit is null)
+        && (incoming.Hang is null || existing.Hang is null)
+        && (incoming.WindowsReportId is null || existing.WindowsReportId is null || existing.WindowsReportId == incoming.WindowsReportId)
+        && (incoming.Reporter is null || existing.Reporter is null)
+        && (incoming.WindowsError is null || existing.WindowsError is null || existing.WindowsError == incoming.WindowsError)
+        && (incoming.Exit is not { } exit || existing.WindowsError?.Matches(exit) != false)
+        && (existing.Exit is not { } previousExit || incoming.WindowsError?.Matches(previousExit) != false);
+
+    private static bool MatchesWindowsError(EsoCrashEvidence existing, EsoCrashEvidence incoming) =>
+        (incoming.Exit is { } exit && existing.WindowsError?.Matches(exit) == true)
+        || (existing.Exit is { } previousExit && incoming.WindowsError?.Matches(previousExit) == true);
+
+    private static bool MatchesReporter(EsoCrashEvidence existing, EsoCrashEvidence incoming) =>
+        (incoming.Exit is { } exit && existing.Reporter?.Matches(exit) == true)
+        || (existing.Exit is { } previousExit && incoming.Reporter?.Matches(previousExit) == true);
+
+    internal EsoCrashEvidence[] GetPending(DateTimeOffset now)
+    {
+        foreach (var item in pending.Values.Where(item => item.RetryUntil <= now).ToArray())
+            pending.Remove(item.OccurredAt);
+        return pending.Values.ToArray();
+    }
+
+    internal void Clear() => pending.Clear();
+}

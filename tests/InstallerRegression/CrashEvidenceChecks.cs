@@ -19,6 +19,7 @@ internal static class CrashEvidenceChecks
         CheckReporterOnly(Path.Combine(root, "reporter-only"));
         CheckReporterBundleRetention(Path.Combine(root, "reporter-retention"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
+        CheckEvidenceProcessIsolation();
     }
 
     private static void CheckInstalledAddonSnapshot(string root)
@@ -272,6 +273,52 @@ internal static class CrashEvidenceChecks
             && File.Exists(Path.Combine(bundle, "reporter-observation.json")),
             "The early dump and later client exit were not archived together.");
         Console.WriteLine("Passed: correlated the delayed ESO exit using the reporter's observed game process");
+    }
+
+    private static void CheckEvidenceProcessIsolation()
+    {
+        var occurredAt = DateTimeOffset.UtcNow.AddSeconds(-10);
+        var observedAt = occurredAt.AddSeconds(8);
+        var first = new EsoProcessIdentity(42, occurredAt.AddMinutes(-16));
+        var second = new EsoProcessIdentity(43, occurredAt.AddMinutes(-15));
+        var gamePath = @"C:\Game\game\client\eso64.exe";
+        var queue = new EsoCrashEvidenceQueue();
+        var hang = new EsoApplicationHang(first.ProcessId, first.StartedAt, occurredAt);
+        var fault = new EsoApplicationError(second, occurredAt.AddSeconds(1), "0xc0000005");
+        var exit = new EsoProcessExit(second.ProcessId, second.StartedAt, occurredAt.AddSeconds(7), 1, gamePath);
+        queue.Schedule(occurredAt, observedAt, hang: hang);
+        queue.Schedule(fault.OccurredAt, observedAt, windowsError: fault);
+        queue.Schedule(exit.OccurredAt, observedAt, exit);
+        var evidence = queue.GetPending(observedAt);
+        Require(evidence.Length == 2
+            && evidence.Single(item => item.Hang == hang).WindowsError is null
+            && evidence.Single(item => item.WindowsError == fault).Exit == exit,
+            "Nearby evidence crossed process identities or a delayed matching exit was lost.");
+
+        var ambiguous = new EsoReporterObservation(occurredAt.AddSeconds(2), gamePath, null);
+        queue.Schedule(ambiguous.OccurredAt, observedAt, reporterObservation: ambiguous);
+        evidence = queue.GetPending(observedAt);
+        Require(evidence.Length == 3 && evidence.Single(item => item.Reporter == ambiguous).Process is null,
+            "An ambiguous reporter observation was attached to an arbitrary process.");
+
+        queue.Clear();
+        var samePidNewLaunch = new EsoProcessIdentity(first.ProcessId, first.StartedAt.AddMinutes(1));
+        var otherExit = exit with { ProcessId = samePidNewLaunch.ProcessId, StartedAt = samePidNewLaunch.StartedAt };
+        var originalFault = new EsoApplicationError(first, occurredAt.AddSeconds(1), "0xc0000005");
+        var matchingHang = new EsoApplicationHang(samePidNewLaunch.ProcessId, samePidNewLaunch.StartedAt,
+            otherExit.OccurredAt.AddSeconds(1));
+        queue.Schedule(occurredAt, observedAt, hang: hang);
+        queue.Schedule(originalFault.OccurredAt, observedAt, windowsError: originalFault);
+        queue.Schedule(otherExit.OccurredAt, observedAt, otherExit);
+        queue.Schedule(matchingHang.OccurredAt, observedAt, hang: matchingHang);
+        evidence = queue.GetPending(observedAt);
+        Require(evidence.Length == 2
+            && evidence.Single(item => item.Hang == hang).WindowsError == originalFault
+            && evidence.Single(item => item.Hang == matchingHang).Exit == otherExit,
+            "An ESO process reused after restart was confused with its predecessor.");
+        Require(queue.GetPending(observedAt + CrashEvidenceArchive.RetryWindow).Length == 0,
+            "The evidence queue retained expired matches.");
+        Console.WriteLine("Passed: correlated crash records by process identity and isolated ambiguous evidence");
     }
 
     private static void CheckSavedHistory(string root)
