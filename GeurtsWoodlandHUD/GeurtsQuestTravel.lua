@@ -104,7 +104,7 @@ local function CanTravel()
 end
 
 local function ConfirmTravel(node, name, questName, origin, session)
-    trace.Event("confirm-travel", "wayshrine", session ~= nil)
+    trace.Event("confirm-travel", "node", node, "origin", origin, "wayshrine", session ~= nil)
     if not CanTravel() or (origin and ActiveWayshrine() ~= origin) then
         Alert("You cannot travel to a wayshrine right now.")
         return
@@ -561,7 +561,10 @@ function travel.Initialize(style, pickerEnabled)
     SecurePostHook(ESO_Dialogs.FAST_TRAVEL_CONFIRM, "finishedCallback", function(dialog)
         local data = dialog.data
         local session = data and data.geurtsShrineSession
-        if not session or shrineSession ~= session then return end
+        if not session then return end
+        trace.Event("wayshrine-confirmation-finished", "node", data.nodeIndex,
+            "confirmed", data.confirmedFastTravel == true, "session-current", shrineSession == session)
+        if shrineSession ~= session then return end
         if data.confirmedFastTravel then
             shrineSession = nil
         else

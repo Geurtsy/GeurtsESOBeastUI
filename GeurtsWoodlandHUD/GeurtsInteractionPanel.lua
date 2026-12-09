@@ -569,8 +569,8 @@ function panel:GetTravelView(dialog, nativeButtons)
                 nativeButton:OnClicked()
             end
         end, {border = index == 1 and style.colors.green or style.colors.border, rounded = true, stretch = true})
-        label:SetText(index == 1 and GetString(SI_DIALOG_CONFIRM) or GetString(SI_DIALOG_CANCEL))
-        view.buttons[index] = {control = button, label = label, native = nativeButton}
+        local name = GetString(index == 1 and SI_DIALOG_CONFIRM or SI_DIALOG_CANCEL)
+        view.buttons[index] = {control = button, label = label, native = nativeButton, name = name}
     end
 
     control:SetMouseEnabled(true)
@@ -636,8 +636,6 @@ local function LayoutTravel(style, view, quest, destination, cost, insufficient)
         row.control:SetDimensions(buttonWidth, buttonHeight)
         row.control:ClearAnchors()
         row.control:SetAnchor(TOPRIGHT, view.control, TOPRIGHT, -pad, buttonY)
-        FitTravelText(style, row.label, row.label:GetText(), buttonWidth - 4,
-            math.max(9, math.min(13, math.floor(buttonHeight - 2))))
         buttonY = buttonY + buttonHeight + gap
     end
 end
@@ -744,6 +742,14 @@ function panel:UpdateTravel()
     local colors = self.style.colors
     for index, row in ipairs(view.buttons) do
         local enabled = TravelButtonEnabled(row.native)
+        local key = ReadLabel(row.native.keyLabel)
+        local text = key and (key .. "  " .. row.name) or row.name
+        local buttonWidth, buttonHeight = row.control:GetDimensions()
+        if row.label:GetText() ~= text or row.labelWidth ~= buttonWidth or row.labelHeight ~= buttonHeight then
+            row.labelWidth, row.labelHeight = buttonWidth, buttonHeight
+            FitTravelText(self.style, row.label, text, buttonWidth - 4,
+                math.max(9, math.min(13, math.floor(buttonHeight - 2))))
+        end
         if row.enabled ~= enabled then
             row.enabled = enabled
             row.control:SetEnabled(enabled)
