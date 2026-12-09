@@ -66,6 +66,7 @@ local function StartDiagnostics(addon, packageName)
     local lastSample = GetFrameTimeMilliseconds()
     local lastActive, lastLoading, lastZone
     local guiProgress = {}
+    local transitionId, transition = 0, nil
     local errors, firstErrorAt, suppressedErrors = {}, nil, 0
     local errorWindowMs, maxErrorSignatures = 2000, 16
 
@@ -92,25 +93,56 @@ local function StartDiagnostics(addon, packageName)
     end
 
     local function Capture(event, ...)
-        trace.Event(event, "zone", PlayerZone(), "active", IsPlayerActivated(),
+        local context = transition and string.format("transition %d elapsed-ms %d", transitionId,
+            math.max(0, GetGameTimeMilliseconds() - transition.startedAt))
+        trace.Event(event, context, "zone", PlayerZone(), "active", IsPlayerActivated(),
             "loading", SCENE_MANAGER.isLoadingScreenShown == true, "dead", IsUnitDead("player"),
             "combat", IsUnitInCombat("player"), "fps", math.floor(GetFramerate() + 0.5), "ping", GetLatency(), ...)
     end
 
-    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PREPARE_FOR_JUMP, function(_, destination, _description, _texture, displayType)
+    local function StartTransition(source)
+        if transition then return end
+        transitionId = transitionId + 1
+        transition = {startedAt = GetGameTimeMilliseconds()}
         guiProgress = {}
+        Capture("transition-started", "source", source)
+    end
+
+    local function FinishTransition(outcome)
+        if not transition then return end
+        Capture("transition-finished", "outcome", outcome)
+        transition = nil
+    end
+
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PREPARE_FOR_JUMP, function(_, destination, _description, _texture, displayType)
+        StartTransition("prepare-for-jump")
         Capture("prepare-for-jump", "destination", destination, "display-type", displayType)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_ACTIVATED, function(_, initial)
         Capture("player-activated", "initial", initial)
+        if transition then
+            transition.activated = true
+            if not SCENE_MANAGER.isLoadingScreenShown then FinishTransition("activated") end
+        end
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_DEACTIVATED, function()
         if firstErrorAt then FlushRepeatedErrors() end
-        guiProgress = {}
+        StartTransition("player-deactivated")
         Capture("player-deactivated")
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_JUMP_FAILED, function(_, reason)
         Capture("jump-failed", "reason", reason)
+        FinishTransition("jump-failed")
+    end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_DISCONNECTED_FROM_SERVER, function()
+        Capture("server-disconnected")
+        FinishTransition("server-disconnected")
+    end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LOGOUT_DEFERRED, function(_, deferMilliseconds, quitRequested)
+        Capture("logout-deferred", "delay-ms", deferMilliseconds, "quit-requested", quitRequested)
+    end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LOGOUT_DISALLOWED, function(_, quitRequested)
+        Capture("logout-disallowed", "quit-requested", quitRequested)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_UPDATE_GUI_LOADING_PROGRESS, function(_, guiName, loaded, total)
         if total <= 0 then return end
@@ -185,6 +217,8 @@ local function StartDiagnostics(addon, packageName)
         local active, loading, zone = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true, PlayerZone()
         local now = GetFrameTimeMilliseconds()
         FlushExpiredErrors(now)
+        if loading and not lastLoading then StartTransition("loading-screen") end
+        local returned = transition and active and not loading and (transition.activated or lastLoading)
         if active ~= lastActive or loading ~= lastLoading or zone ~= lastZone then
             lastActive, lastLoading, lastZone = active, loading, zone
             lastSample = now
@@ -193,6 +227,7 @@ local function StartDiagnostics(addon, packageName)
             lastSample = now
             Capture("heartbeat")
         end
+        if returned then FinishTransition(transition.activated and "activated" or "loading-ended") end
     end)
     Capture("diagnostics-start", "package", packageName, "client", GetESOVersionString(), "api", GetAPIVersion())
 end
