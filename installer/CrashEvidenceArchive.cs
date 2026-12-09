@@ -1,10 +1,12 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace GeurtsESOBeastUI;
 
 internal static class CrashEvidenceArchive
 {
     private const string BundleFormat = "yyyyMMdd-HHmmss.fff";
+    private const string ExitRecord = "process-exit.json";
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
@@ -15,7 +17,16 @@ internal static class CrashEvidenceArchive
         (Path.Combine("SavedVariables", "LibDebugLogger.lua"), false),
     ];
 
-    internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot)
+    internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null)
+    {
+        var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
+        var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
+        written += CaptureSessionFiles(addOnsPath, (exit?.OccurredAt ?? occurredAt).UtcDateTime, bundle);
+        if (written > 0) PruneBundles(archiveRoot);
+        return written;
+    }
+
+    private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, string bundle)
     {
         if (addOnsPath is null || !string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(addOnsPath)),
             "AddOns", StringComparison.OrdinalIgnoreCase)) return 0;
@@ -23,8 +34,6 @@ internal static class CrashEvidenceArchive
         var profile = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(addOnsPath));
         if (profile is null || !File.Exists(Path.Combine(profile, "UserSettings.txt"))) return 0;
 
-        var utc = occurredAt.UtcDateTime;
-        var bundle = Path.Combine(archiveRoot, utc.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = 0;
         var errors = Path.Combine(profile, "Errors");
         if (Directory.Exists(errors))
@@ -49,8 +58,36 @@ internal static class CrashEvidenceArchive
                 written++;
         }
 
-        if (written > 0) PruneBundles(archiveRoot);
         return written;
+    }
+
+    private static bool WriteProcessExit(string bundle, EsoProcessExit exit)
+    {
+        var target = Path.Combine(bundle, ExitRecord);
+        if (File.Exists(target)) return false;
+
+        Directory.CreateDirectory(bundle);
+        var temporary = target + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
+                JsonSerializer.Serialize(stream, new
+                {
+                    exit.ProcessId,
+                    exit.StartedAt,
+                    exit.OccurredAt,
+                    exit.ExitCode,
+                    ExitCodeHex = $"0x{unchecked((uint)exit.ExitCode):X8}"
+                });
+            File.Move(temporary, target);
+            return true;
+        }
+        catch (IOException) when (File.Exists(target)) { return false; }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private static bool IsReporterFile(FileInfo file) =>
@@ -126,7 +163,8 @@ internal static class CrashEvidenceArchive
             {
                 foreach (var file in directory.EnumerateFiles())
                 {
-                    if (IsReporterFile(file) || SessionFiles.Any(source =>
+                    if (file.Name.Equals(ExitRecord, StringComparison.OrdinalIgnoreCase)
+                        || IsReporterFile(file) || SessionFiles.Any(source =>
                         string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)
                         || (source.RetainTail && string.Equals(Path.GetFileName(TailPath(source.Path)),
                             file.Name, StringComparison.OrdinalIgnoreCase))))

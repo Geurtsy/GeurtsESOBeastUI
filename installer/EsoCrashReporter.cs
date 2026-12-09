@@ -41,12 +41,17 @@ internal static class EsoCrashReporter
         using var processExits = new EsoProcessExitMonitor();
         var events = new ConcurrentQueue<CrashSummary>();
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
-        var evidence = new Dictionary<DateTimeOffset, DateTimeOffset>();
+        var evidence = new Dictionary<DateTimeOffset, (DateTimeOffset RetryUntil, EsoProcessExit? Exit)>();
 
-        void ScheduleEvidence(DateTimeOffset occurredAt, DateTimeOffset observedAt)
+        void ScheduleEvidence(DateTimeOffset occurredAt, DateTimeOffset observedAt, EsoProcessExit? exit = null)
         {
-            if (!evidence.Keys.Any(time => (time - occurredAt).Duration() <= TimeSpan.FromSeconds(3)))
-                evidence[occurredAt] = observedAt.AddSeconds(15);
+            var existing = evidence.FirstOrDefault(entry => (entry.Key - occurredAt).Duration() <= TimeSpan.FromSeconds(3)
+                && (exit is null || entry.Value.Exit is null));
+            if (existing.Key == default || exit is not null)
+            {
+                var bundleTime = existing.Key == default ? occurredAt : existing.Key;
+                evidence[bundleTime] = (observedAt.AddSeconds(15), exit);
+            }
         }
         EventLogWatcher? windows = null;
         CancellationTokenSource? enabled = null;
@@ -107,19 +112,19 @@ internal static class EsoCrashReporter
                     ScheduleEvidence(report.OccurredAt, now);
                     events.TryDequeue(out _);
                 }
-                foreach (var (occurredAt, exitCode) in processExits.Observe(running))
+                foreach (var exit in processExits.Observe(running))
                 {
-                    UpdaterSettings.Log($"ESO client exited with code {exitCode} at {occurredAt:O}. Checking for local crash evidence.");
-                    ScheduleEvidence(occurredAt, now);
+                    UpdaterSettings.Log($"ESO client exited with code {exit.ExitCode} at {exit.OccurredAt:O}. Checking for local crash evidence.");
+                    ScheduleEvidence(exit.OccurredAt, now, exit);
                 }
-                foreach (var (occurredAt, retryUntil) in evidence.ToArray())
+                foreach (var (occurredAt, (retryUntil, exit)) in evidence.ToArray())
                 {
                     if (now >= retryUntil)
                     {
                         evidence.Remove(occurredAt);
                         continue;
                     }
-                    TryCaptureEvidence(settings, occurredAt);
+                    TryCaptureEvidence(settings, occurredAt, exit);
                 }
                 if (reporter is not null && now - reporter.OccurredAt > TimeSpan.FromSeconds(30))
                 {
@@ -147,11 +152,11 @@ internal static class EsoCrashReporter
         }
     }
 
-    private static void TryCaptureEvidence(UpdaterSettings settings, DateTimeOffset occurredAt)
+    private static void TryCaptureEvidence(UpdaterSettings settings, DateTimeOffset occurredAt, EsoProcessExit? exit)
     {
         try
         {
-            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot) > 0)
+            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot, exit) > 0)
                 UpdaterSettings.Log("Preserved local ESO crash evidence.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

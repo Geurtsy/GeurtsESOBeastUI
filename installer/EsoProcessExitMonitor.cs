@@ -3,11 +3,13 @@ using System.Diagnostics;
 
 namespace GeurtsESOBeastUI;
 
+internal readonly record struct EsoProcessExit(int ProcessId, DateTimeOffset StartedAt, DateTimeOffset OccurredAt, int ExitCode);
+
 internal sealed class EsoProcessExitMonitor : IDisposable
 {
     private readonly Dictionary<(int Id, long Started), Process> tracked = [];
 
-    internal IEnumerable<(DateTimeOffset OccurredAt, int ExitCode)> Observe(
+    internal IEnumerable<EsoProcessExit> Observe(
         IReadOnlySet<(int Id, long Started)> running)
     {
         foreach (var key in running)
@@ -30,12 +32,13 @@ internal sealed class EsoProcessExitMonitor : IDisposable
 
         foreach (var (key, process) in tracked.ToArray())
         {
-            (DateTimeOffset OccurredAt, int ExitCode)? failure = null;
+            EsoProcessExit? failure = null;
             try
             {
                 if (!process.HasExited) continue;
                 var exitCode = process.ExitCode;
-                if (exitCode != 0) failure = (new DateTimeOffset(process.ExitTime), exitCode);
+                if (exitCode != 0)
+                    failure = new EsoProcessExit(key.Id, new DateTimeOffset(process.StartTime), new DateTimeOffset(process.ExitTime), exitCode);
             }
             catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
 
