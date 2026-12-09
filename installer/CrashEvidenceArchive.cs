@@ -10,12 +10,15 @@ internal static class CrashEvidenceArchive
     private const string BundleFormat = "yyyyMMdd-HHmmss.fff";
     private const string ExitRecord = "process-exit.json";
     private const string HangRecord = "application-hang.json";
+    private const string WindowsReport = "windows-report.json";
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
     private const int SavedVariablesLimit = 64 * 1024 * 1024;
     private const int VerboseHistoryLimit = 512 * 1024;
     private static readonly string[] AddonLogs = ["GeurtsWoodlandHUD", "GeurtsESOBeastMinimap", "GeurtsBuildSnapshot"];
+    private static readonly string WindowsReportArchive = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft", "Windows", "WER", "ReportArchive");
     private static readonly (string Path, bool RetainTail)[] SessionFiles =
     [
         (Path.Combine("Logs", "interface.log"), true),
@@ -24,17 +27,33 @@ internal static class CrashEvidenceArchive
     ];
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
-        EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null)
+        EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null)
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
         if (hang is not null && WriteRecord(Path.Combine(bundle, HangRecord), stream => JsonSerializer.Serialize(stream, hang)))
             written++;
+        if (windowsReportId is { } reportId && CopyWindowsReport(bundle, reportId, occurredAt)) written++;
         var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle);
         if (written > 0) PruneBundles(archiveRoot);
         return written;
+    }
+
+    private static bool CopyWindowsReport(string bundle, Guid reportId, DateTimeOffset occurredAt)
+    {
+        var target = Path.Combine(bundle, WindowsReport);
+        if (File.Exists(target)) return false;
+        try
+        {
+            var report = EsoWindowsCrashReport.Find(WindowsReportArchive, reportId, occurredAt);
+            return report is not null && WriteRecord(target, stream => JsonSerializer.Serialize(stream, report));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle)
@@ -257,6 +276,7 @@ internal static class CrashEvidenceArchive
                 {
                     if (file.Name.Equals(ExitRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(HangRecord, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(WindowsReport, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)

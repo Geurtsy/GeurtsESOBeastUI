@@ -1,0 +1,69 @@
+namespace GeurtsESOBeastUI;
+
+internal sealed record EsoWindowsCrashReport(
+    string? GameVersion, string? GameBuild, string? FaultModule, string? ModuleVersion,
+    string? ExceptionCode, string? FaultSignature, IReadOnlyList<string> GraphicsModules)
+{
+    private const int ReportLimit = 512 * 1024;
+    private static readonly HashSet<string> GraphicsModulesToKeep = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "d3d11.dll", "dxgi.dll", "nvwgf2umx.dll", "nvldumdx.dll", "amdxx64.dll", "atidxx64.dll",
+        "igd10iumd64.dll", "gameoverlayrenderer64.dll", "nvspcap64.dll", "nvppex.dll",
+        "discordhook64.dll", "RTSSHooks64.dll", "graphics-hook64.dll", "reshade64.dll",
+    };
+
+    internal static EsoWindowsCrashReport? Find(string root, Guid reportId, DateTimeOffset occurredAt)
+    {
+        if (!Directory.Exists(root)) return null;
+        var utc = occurredAt.UtcDateTime;
+        foreach (var directory in new DirectoryInfo(root).EnumerateDirectories("AppCrash_eso*.exe_*")
+            .Where(item => (item.Attributes & FileAttributes.ReparsePoint) == 0
+                && item.LastWriteTimeUtc >= utc.AddMinutes(-1) && item.LastWriteTimeUtc <= utc.AddMinutes(2)))
+        {
+            var report = new FileInfo(Path.Combine(directory.FullName, "Report.wer"));
+            if (!report.Exists || report.Length <= 0 || report.Length > ReportLimit
+                || (report.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
+            var length = report.Length;
+            var savedAt = report.LastWriteTimeUtc;
+            using var stream = new FileStream(report.FullName, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            if (Read(reader, reportId) is { } result && stream.Length == length
+                && File.GetLastWriteTimeUtc(report.FullName) == savedAt)
+                return result;
+        }
+        return null;
+    }
+
+    private static EsoWindowsCrashReport? Read(TextReader reader, Guid reportId)
+    {
+        var signature = new string?[8];
+        var modules = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchesId = false;
+        while (reader.ReadLine() is { } line)
+        {
+            var equals = line.IndexOf('=');
+            if (equals <= 0) continue;
+            var key = line[..equals];
+            var value = line[(equals + 1)..];
+            if (key == "IntegratorReportIdentifier")
+                matchesId = Guid.TryParse(value, out var parsed) && parsed == reportId;
+            else if (key.Length == 12 && key.StartsWith("Sig[", StringComparison.Ordinal)
+                && key.AsSpan(5).SequenceEqual("].Value") && key[4] is >= '0' and <= '7' && value.Length <= 128)
+                signature[key[4] - '0'] = value;
+            else if (key.StartsWith("LoadedModule[", StringComparison.Ordinal))
+            {
+                var module = Path.GetFileName(value);
+                if (GraphicsModulesToKeep.Contains(module)) modules.Add(module.ToLowerInvariant());
+            }
+        }
+
+        if (!matchesId || (!string.Equals(signature[0], "eso64.exe", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(signature[0], "eso.exe", StringComparison.OrdinalIgnoreCase))
+            || signature[3] is null || signature[6] is null || signature[7] is null)
+            return null;
+        return new EsoWindowsCrashReport(signature[1], signature[2], signature[3], signature[4], signature[6],
+            signature[7], modules.Order(StringComparer.Ordinal).ToArray());
+    }
+}

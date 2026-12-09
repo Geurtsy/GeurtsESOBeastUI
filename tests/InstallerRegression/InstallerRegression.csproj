@@ -10,6 +10,7 @@
     <Compile Include="../../installer/GitHubReleases.cs" Link="GitHubReleases.cs" />
     <Compile Include="../../installer/CrashEvidenceArchive.cs" Link="CrashEvidenceArchive.cs" />
     <Compile Include="../../installer/EsoApplicationHang.cs" Link="EsoApplicationHang.cs" />
+    <Compile Include="../../installer/EsoWindowsCrashReport.cs" Link="EsoWindowsCrashReport.cs" />
     <Compile Include="../../installer/EsoProcessExitMonitor.cs" Link="EsoProcessExitMonitor.cs" />
   </ItemGroup>
 </Project>

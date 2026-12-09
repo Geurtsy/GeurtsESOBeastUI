@@ -46,18 +46,20 @@ internal static class EsoCrashReporter
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var recentGames = new Dictionary<(int Id, long Started), DateTimeOffset>();
         var evidence = new Dictionary<DateTimeOffset, (DateTimeOffset RetryUntil, EsoProcessExit? Exit,
-            EsoApplicationHang? Hang, DateTimeOffset? LogCutoff)>();
+            EsoApplicationHang? Hang, DateTimeOffset? LogCutoff, Guid? WindowsReportId)>();
 
         void ScheduleEvidence(DateTimeOffset occurredAt, DateTimeOffset observedAt, EsoProcessExit? exit = null,
-            EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null)
+            EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null)
         {
             var existing = evidence.FirstOrDefault(entry => (entry.Key - occurredAt).Duration() <= TimeSpan.FromSeconds(3)
-                && (exit is null || entry.Value.Exit is null) && (hang is null || entry.Value.Hang is null));
-            if (existing.Key == default || exit is not null || hang is not null)
+                && (exit is null || entry.Value.Exit is null) && (hang is null || entry.Value.Hang is null)
+                && (windowsReportId is null || entry.Value.WindowsReportId is null || entry.Value.WindowsReportId == windowsReportId));
+            if (existing.Key == default || exit is not null || hang is not null || windowsReportId is not null)
             {
                 var bundleTime = existing.Key == default ? occurredAt : existing.Key;
                 evidence[bundleTime] = (observedAt + CrashEvidenceArchive.RetryWindow, exit ?? existing.Value.Exit,
-                    hang ?? existing.Value.Hang, logCutoff ?? existing.Value.LogCutoff);
+                    hang ?? existing.Value.Hang, logCutoff ?? existing.Value.LogCutoff,
+                    windowsReportId ?? existing.Value.WindowsReportId);
             }
         }
         EventLogWatcher? windows = null;
@@ -122,7 +124,7 @@ internal static class EsoCrashReporter
                 while (events.TryDequeue(out var report))
                 {
                     lastWindowsCrash = report.OccurredAt;
-                    ScheduleEvidence(report.OccurredAt, now);
+                    ScheduleEvidence(report.OccurredAt, now, windowsReportId: report.WindowsReportId);
                     pendingSummaries.Enqueue(report);
                 }
                 foreach (var exit in processExits.Observe(running))
@@ -142,14 +144,14 @@ internal static class EsoCrashReporter
                     ScheduleEvidence(hang.OccurredAt, now, hang: hang, logCutoff: logCutoff);
                     UpdaterSettings.Log("Windows recorded an ESO application hang. Checking for local diagnostic evidence.");
                 }
-                foreach (var (occurredAt, (retryUntil, exit, hang, logCutoff)) in evidence.ToArray())
+                foreach (var (occurredAt, (retryUntil, exit, hang, logCutoff, windowsReportId)) in evidence.ToArray())
                 {
                     if (now >= retryUntil)
                     {
                         evidence.Remove(occurredAt);
                         continue;
                     }
-                    TryCaptureEvidence(settings, occurredAt, exit, hang, logCutoff);
+                    TryCaptureEvidence(settings, occurredAt, exit, hang, logCutoff, windowsReportId);
                 }
                 while (pendingSummaries.TryPeek(out var summary) && TryQueue(summary))
                     pendingSummaries.Dequeue();
@@ -181,11 +183,11 @@ internal static class EsoCrashReporter
     }
 
     private static void TryCaptureEvidence(UpdaterSettings settings, DateTimeOffset occurredAt, EsoProcessExit? exit,
-        EsoApplicationHang? hang, DateTimeOffset? logCutoff)
+        EsoApplicationHang? hang, DateTimeOffset? logCutoff, Guid? windowsReportId)
     {
         try
         {
-            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot, exit, hang, logCutoff) > 0)
+            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot, exit, hang, logCutoff, windowsReportId) > 0)
                 UpdaterSettings.Log("Preserved local ESO crash evidence.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

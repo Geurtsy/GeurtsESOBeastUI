@@ -2,6 +2,7 @@ using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Xml.Linq;
 
 namespace GeurtsESOBeastUI;
@@ -10,6 +11,9 @@ internal sealed record CrashSummary(
     DateTimeOffset OccurredAt, bool ReporterOnly, string? ClientVersion, string? ClientBuild,
     string? Module, string? ModuleVersion, string? ExceptionCode, string? Offset, string? HudVersion, string? MinimapVersion)
 {
+    [JsonIgnore]
+    internal Guid? WindowsReportId { get; init; }
+
     private static readonly HashSet<string> KnownModules = new(StringComparer.OrdinalIgnoreCase)
     {
         "eso64.exe", "eso.exe", "ntdll.dll", "kernelbase.dll", "kernel32.dll", "d3d11.dll", "dxgi.dll",
@@ -22,7 +26,10 @@ internal sealed record CrashSummary(
             .ToDictionary(element => element.Attribute("Name")?.Value ?? "", element => element.Value, StringComparer.Ordinal);
         string? Field(string name) => data.GetValueOrDefault(name);
         return Create(record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow, false, Field("AppVersion"), Field("AppTimeStamp"),
-            Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings);
+            Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings) with
+        {
+            WindowsReportId = Guid.TryParse(Field("IntegratorReportId"), out var id) ? id : null
+        };
     }
 
     internal static CrashSummary Create(DateTimeOffset time, bool reporterOnly, string? clientVersion, string? build,

@@ -8,6 +8,7 @@ internal static class CrashEvidenceChecks
         CheckSavedHistory(Path.Combine(root, "saved-history"));
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
+        CheckWindowsReport(Path.Combine(root, "windows-report"));
     }
 
     private static void CheckSavedHistory(string root)
@@ -112,6 +113,38 @@ internal static class CrashEvidenceChecks
             && observedHang.RootElement.GetProperty("StartedAt").GetDateTimeOffset() == startedAt,
             "Archived evidence lost the process identity or exception code.");
         Console.WriteLine("Passed: retained Windows hang and exit records without a game profile");
+    }
+
+    private static void CheckWindowsReport(string root)
+    {
+        var reportId = Guid.NewGuid();
+        var occurredAt = DateTimeOffset.UtcNow.AddSeconds(-5);
+        var unrelatedReport = Directory.CreateDirectory(Path.Combine(root, "AppCrash_eso64.exe_unrelated")).FullName;
+        var matchedReport = Directory.CreateDirectory(Path.Combine(root, "AppCrash_eso64.exe_matched")).FullName;
+        var fields = $"""
+            ReportIdentifier={reportId}
+            Sig[0].Value=eso64.exe
+            Sig[1].Value=1.0.0.1
+            Sig[2].Value=6aebcc71
+            Sig[3].Value=StackHash_2264
+            Sig[4].Value=0.0.0.0
+            Sig[6].Value=c0000005
+            Sig[7].Value=PCH_96_FROM_unknown
+            LoadedModule[0]=C:/fixture-private-directory/gameoverlayrenderer64.dll
+            LoadedModule[1]=C:/fixture-private-directory/dxgi.dll
+            LoadedModule[2]=C:/fixture-private-directory/other.dll
+            """;
+        File.WriteAllText(Path.Combine(unrelatedReport, "Report.wer"),
+            $"IntegratorReportIdentifier={Guid.NewGuid()}\n" + fields);
+        Require(EsoWindowsCrashReport.Find(root, reportId, occurredAt) is null, "An unrelated Windows report was accepted.");
+        File.WriteAllText(Path.Combine(matchedReport, "Report.wer"), $"IntegratorReportIdentifier={reportId}\n" + fields);
+        var report = EsoWindowsCrashReport.Find(root, reportId, occurredAt);
+        Require(report is not null && report.FaultModule == "StackHash_2264" && report.ExceptionCode == "c0000005"
+            && report.GraphicsModules.SequenceEqual(new[] { "dxgi.dll", "gameoverlayrenderer64.dll" }),
+            "The matching Windows crash report did not preserve the allowlisted diagnostic fields.");
+        Require(!JsonSerializer.Serialize(report).Contains("fixture-private-directory", StringComparison.Ordinal),
+            "The crash archive exposed a user directory.");
+        Console.WriteLine("Passed: matched the Windows report identifier and kept fault and graphics fields without paths");
     }
 
     private static void Require(bool condition, string message)
