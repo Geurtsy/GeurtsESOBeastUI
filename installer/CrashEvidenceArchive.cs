@@ -129,19 +129,21 @@ internal static class CrashEvidenceArchive
             var file = new FileInfo(Path.Combine(profile, relative));
             var target = Path.Combine(bundle, file.Name);
             // Native logs can have creation dates from a previous run even when ESO overwrites them.
-            if (retainTail && startedAt is { } sessionStart)
+            if (startedAt is { } sessionStart)
             {
                 if (MarkPreviousLog(target, sessionStart)) written++;
-                if (MarkPreviousLog(TailPath(target), sessionStart)) written++;
+                if (retainTail && MarkPreviousLog(TailPath(target), sessionStart)) written++;
             }
             var earliest = retainTail ? startedAt ?? utc.AddHours(-4) : utc.AddHours(-4);
             if (file.Exists && InTimeRange(file, earliest, latestLog)
-                && CopySnapshot(file, target, LogLimit, retainTail))
+                && CopySnapshot(file, SessionLogPath(target, file.LastWriteTimeUtc, startedAt), LogLimit, retainTail))
                 written++;
         }
         foreach (var addon in AddonLogs)
         {
-            if (CopyAddonLog(profile, addon, utc.AddHours(-4), latestLog, bundle)) written++;
+            var target = Path.Combine(bundle, AddonLogName(addon));
+            if (startedAt is { } sessionStart && MarkPreviousLog(target, sessionStart)) written++;
+            if (CopyAddonLog(profile, addon, utc.AddHours(-4), latestLog, target, startedAt)) written++;
         }
         if (WriteInstalledAddons(addOnsPath, bundle)) written++;
 
@@ -160,9 +162,9 @@ internal static class CrashEvidenceArchive
 
     private static string AddonLogName(string addon) => addon + ".verbose.log";
 
-    private static bool CopyAddonLog(string profile, string addon, DateTime earliest, DateTime latest, string bundle)
+    private static bool CopyAddonLog(string profile, string addon, DateTime earliest, DateTime latest, string target,
+        DateTime? startedAt)
     {
-        var target = Path.Combine(bundle, AddonLogName(addon));
         var file = new FileInfo(Path.Combine(profile, "SavedVariables", addon + ".lua"));
         if (!file.Exists || !InTimeRange(file, earliest, latest)) return false;
 
@@ -172,6 +174,7 @@ internal static class CrashEvidenceArchive
             if (length <= 0 || length > SavedVariablesLimit || (file.Attributes & FileAttributes.ReparsePoint) != 0)
                 return false;
             var writtenAt = file.LastWriteTimeUtc;
+            target = SessionLogPath(target, writtenAt, startedAt);
             if (File.Exists(target) && File.GetLastWriteTimeUtc(target) >= writtenAt) return false;
             using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (input.Length != length) return false;
@@ -263,6 +266,11 @@ internal static class CrashEvidenceArchive
 
     private static string PreviousSessionName(string name) => "previous-session-" + name;
 
+    private static string SessionLogPath(string path, DateTime writtenAt, DateTime? startedAt) =>
+        startedAt is { } sessionStart && writtenAt < sessionStart
+            ? Path.Combine(Path.GetDirectoryName(path)!, PreviousSessionName(Path.GetFileName(path)))
+            : path;
+
     private static bool MarkPreviousLog(string path, DateTime sessionStart)
     {
         var file = new FileInfo(path);
@@ -352,12 +360,13 @@ internal static class CrashEvidenceArchive
                         || file.Name.Equals(HangRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(ApplicationErrorRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(WindowsReport, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(ReporterObservationRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(LauncherExitRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(InstalledAddonsRecord, StringComparison.OrdinalIgnoreCase)
-                        || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
+                        || AddonLogs.Any(addon => IsSessionLogName(file.Name, AddonLogName(addon)))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
-                        string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)
-                        || (source.RetainTail && IsNativeLogVariant(source.Path, file.Name))))
+                        IsSessionLogName(file.Name, Path.GetFileName(source.Path))
+                        || (source.RetainTail && IsSessionLogName(file.Name, Path.GetFileName(TailPath(source.Path))))))
                         file.Delete();
                 }
                 directory.Delete();
@@ -366,12 +375,7 @@ internal static class CrashEvidenceArchive
         }
     }
 
-    private static bool IsNativeLogVariant(string sourcePath, string name)
-    {
-        var full = Path.GetFileName(sourcePath);
-        var tail = Path.GetFileName(TailPath(sourcePath));
-        return name.Equals(tail, StringComparison.OrdinalIgnoreCase)
-            || name.Equals(PreviousSessionName(full), StringComparison.OrdinalIgnoreCase)
-            || name.Equals(PreviousSessionName(tail), StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsSessionLogName(string name, string current) =>
+        name.Equals(current, StringComparison.OrdinalIgnoreCase)
+        || name.Equals(PreviousSessionName(current), StringComparison.OrdinalIgnoreCase);
 }

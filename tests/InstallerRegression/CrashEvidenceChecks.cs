@@ -7,6 +7,7 @@ internal static class CrashEvidenceChecks
     internal static void Run(string root)
     {
         CheckSavedHistory(Path.Combine(root, "saved-history"));
+        CheckSavedHistorySession(Path.Combine(root, "saved-history-session"));
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
@@ -16,6 +17,7 @@ internal static class CrashEvidenceChecks
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterOnly(Path.Combine(root, "reporter-only"));
+        CheckReporterBundleRetention(Path.Combine(root, "reporter-retention"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
     }
 
@@ -211,6 +213,25 @@ internal static class CrashEvidenceChecks
         Console.WriteLine("Passed: retained separate local reporter observations without dumps, files, or known game processes");
     }
 
+    private static void CheckReporterBundleRetention(string archive)
+    {
+        var first = DateTimeOffset.UtcNow.AddMinutes(-10);
+        for (var index = 0; index < 15; index++)
+        {
+            var occurredAt = first.AddSeconds(index);
+            var reporter = new EsoReporterObservation(occurredAt, string.Empty, null);
+            Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, reporter: reporter) == 1,
+                "A distinct reporter-only crash was not archived.");
+        }
+
+        var bundles = Directory.GetDirectories(archive).Order(StringComparer.Ordinal).ToArray();
+        Require(bundles.Length == 12, "Reporter-only bundles escaped the local retention limit.");
+        using var oldest = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundles[0], "reporter-observation.json")));
+        Require(oldest.RootElement.GetProperty("OccurredAt").GetDateTimeOffset() == first.AddSeconds(3),
+            "Retention did not keep the most recent reporter observations.");
+        Console.WriteLine("Passed: pruned old reporter-only crash bundles");
+    }
+
     private static void CheckReporterProcessMatch(string root)
     {
         var reporterAt = new DateTimeOffset(2026, 12, 10, 1, 56, 29, TimeSpan.FromHours(8));
@@ -304,6 +325,51 @@ internal static class CrashEvidenceChecks
         Require(File.GetLastWriteTimeUtc(snapshot) == File.GetLastWriteTimeUtc(file), "The save timestamp was lost.");
         Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0, "The history snapshot was copied twice.");
         Console.WriteLine("Passed: saved only the eligible ESOBeast history without LibDebugLogger");
+    }
+
+    private static void CheckSavedHistorySession(string root)
+    {
+        const string addon = "GeurtsWoodlandHUD";
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var saved = Directory.CreateDirectory(Path.Combine(profile, "SavedVariables")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var occurredAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var startedAt = occurredAt.AddMinutes(-10);
+        var historic = startedAt.UtcDateTime.AddMinutes(-1);
+        var addonSave = Path.Combine(saved, addon + ".lua");
+        var optionalSave = Path.Combine(saved, "LibDebugLogger.lua");
+        const string previous = "GeurtsWoodlandHUDVerboseLog =\n{\n    [\"message\"] = \"previous session\",\n}\n";
+        File.WriteAllText(addonSave, previous);
+        File.SetLastWriteTimeUtc(addonSave, historic);
+        File.WriteAllText(optionalSave, "previous optional diagnostic");
+        File.SetLastWriteTimeUtc(optionalSave, historic);
+
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 2,
+            "Saved history was lost before the crashed process was identified.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var currentAddon = Path.Combine(bundle, addon + ".verbose.log");
+        var previousAddon = Path.Combine(bundle, "previous-session-" + addon + ".verbose.log");
+        var currentOptional = Path.Combine(bundle, "LibDebugLogger.lua");
+        var previousOptional = Path.Combine(bundle, "previous-session-LibDebugLogger.lua");
+        var reporter = new EsoReporterObservation(occurredAt, string.Empty, (42, startedAt.LocalDateTime.Ticks));
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporter: reporter) == 3
+            && !File.Exists(currentAddon) && !File.Exists(currentOptional),
+            "A saved history from before the matching client started remained in its current evidence.");
+        Require(File.ReadAllText(previousAddon).ReplaceLineEndings("\n") == previous
+            && File.ReadAllText(previousOptional) == "previous optional diagnostic",
+            "The prior saved histories were not preserved.");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporter: reporter) == 0,
+            "Repeated capture rewrote prior-session artifacts.");
+
+        File.WriteAllText(addonSave, previous.Replace("previous session", "current session", StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(addonSave, occurredAt.UtcDateTime.AddSeconds(-2));
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporter: reporter) == 1
+            && File.ReadAllText(currentAddon).Contains("current session", StringComparison.Ordinal)
+            && File.ReadAllText(previousAddon).Contains("previous session", StringComparison.Ordinal),
+            "A fresh save after the matched client started replaced or inherited the prior-session label.");
+        Console.WriteLine("Passed: distinguished saved histories written before and after the matched ESO client start");
     }
 
     private static void CheckLateReporterFiles(string root)

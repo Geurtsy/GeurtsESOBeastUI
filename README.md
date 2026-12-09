@@ -36,6 +36,7 @@ ESO controls when the log histories are written to **SavedVariables**. A native 
 crash reporting enabled, the Windows watcher keeps up to 12 recent evidence folders under
 **%LOCALAPPDATA%/GeurtsESOBeastUI/CrashEvidence**. These hold available ESO reporter files and the last written game
 logs, including the diagnostic sections of ESOBeast's last saved histories and LibDebugLogger when installed.
+Files last saved before a known client start use the `previous-session-` prefix.
 The watcher saves local crash reporter observations and process exit records even when ESO produces no logs or dump.
 These files stay local.
 The watcher logs its own activity to
