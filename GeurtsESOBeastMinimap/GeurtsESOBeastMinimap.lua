@@ -1800,7 +1800,10 @@ local function UpdateMinimap(worldReady)
         ReadData()
     end
     local project, measureDistance
-    if worldReady then project, measureDistance = worldGuide.CreateProjector(px, py) end
+    -- Read the player's map type after synchronization, before using world coordinates.
+    if worldReady and not IsUnitInDungeon("player") and GetMapContentType() ~= MAP_CONTENT_DUNGEON then
+        project, measureDistance = worldGuide.CreateProjector(px, py)
+    end
     pan.playerX, pan.playerY, pan.heading, pan.measureDistance = px, py, heading, measureDistance
     pan.Draw()
     return project
@@ -1914,10 +1917,6 @@ local function Update()
     local worldReady = questWorldGuides.IsWorldReady()
     if worldReady then minimap.questMarkers.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
-    if IsUnitInDungeon("player") or (project and GetMapContentType() == MAP_CONTENT_DUNGEON) then
-        ReleaseWorldGuides()
-        return
-    end
     local camera = settings.enabled and project and ShowsForCombat(settings.worldCombatVisibility)
         and readWorldCamera and readWorldCamera(false, settings.showWorldPinHover)
     if not camera then
