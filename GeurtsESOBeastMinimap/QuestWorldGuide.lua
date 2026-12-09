@@ -222,7 +222,7 @@ function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
         end
     end)
 
-    return function(selection)
+    local function Show(selection)
         local title = selection and selection.title
         local quest = selection and selection.quest
         clickableSelection = selection and selection.destination and selection or nil
@@ -247,6 +247,11 @@ function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
         label:SetHidden(not title)
         hint:SetHidden(not (quest or clickableSelection))
         button:SetHidden(not clickableSelection)
+    end
+
+    return Show, function(questIndex)
+        local quest = clickableSelection and clickableSelection.quest
+        if quest and quest.index == questIndex then Show() end
     end
 end
 
@@ -352,9 +357,18 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
         tooltip, tooltipController, shownPin, shownIndex = nil, nil, nil, nil
     end
 
+    local function IsShownQuestCurrent()
+        return not shownIndex or (IsValidQuestIndex(shownIndex)
+            and GetJournalQuestId(shownIndex) == shownPin.quest.id)
+    end
+
     action:SetHandler("OnClicked", function(_, mouseButton)
-        if mouseButton == MOUSE_BUTTON_INDEX_LEFT and shownPin and tooltip:GetOwner() == anchor
-            and not tooltip:IsControlHidden() and setDestination(shownPin.destination) then
+        if mouseButton ~= MOUSE_BUTTON_INDEX_LEFT or not shownPin then return end
+        if not IsShownQuestCurrent() then
+            Close()
+            return
+        end
+        if tooltip:GetOwner() == anchor and not tooltip:IsControlHidden() and setDestination(shownPin.destination) then
             Close()
         end
     end)
@@ -428,10 +442,11 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
 
     return Toggle, function(keepOpen)
         if not shownPin then return end
-        if not keepOpen or tooltip:GetOwner() ~= anchor or tooltip:IsControlHidden()
-            or (shownIndex and (not IsValidQuestIndex(shownIndex)
-                or GetJournalQuestId(shownIndex) ~= shownPin.quest.id)) then
+        if not keepOpen or tooltip:GetOwner() ~= anchor or tooltip:IsControlHidden() or not IsShownQuestCurrent() then Close() end
+    end, function(questIndex)
+        if shownIndex and shownIndex == questIndex then
             Close()
+            return true
         end
     end
 end

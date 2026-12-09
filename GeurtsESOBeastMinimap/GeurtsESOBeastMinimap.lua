@@ -966,14 +966,16 @@ local function CreateUI()
         readWorldCamera = worldGuide.CreateCameraReader(root, addonName .. "WorldCamera")
         local hud = GeurtsESOBeast.hud or GeurtsWoodlandHUD
         local toggleTooltip
-        toggleTooltip, questWorldGuides.UpdateTooltip = worldGuide.CreatePinTooltip(root, addonName .. "QuestTooltipAnchor",
-            hud and hud.questTracker, questWorldGuides.SetDestination)
-        updateWorldPinLabel = worldGuide.CreateHoverLabel(root, addonName .. "WorldPinLabel", colors.text, function(pin)
-            if not renderingReady or not questWorldGuides.IsWorldReady() or not IsPlayerActivated()
-                or SCENE_MANAGER.isLoadingScreenShown or jumpPending then return end
-            trace.Event("world-pin-details", "quest", pin.quest and pin.quest.id)
-            toggleTooltip(pin)
-        end)
+        toggleTooltip, questWorldGuides.UpdateTooltip, questWorldGuides.InvalidateTooltipQuest =
+            worldGuide.CreatePinTooltip(root, addonName .. "QuestTooltipAnchor", hud and hud.questTracker,
+                questWorldGuides.SetDestination)
+        updateWorldPinLabel, questWorldGuides.InvalidateHoverQuest =
+            worldGuide.CreateHoverLabel(root, addonName .. "WorldPinLabel", colors.text, function(pin)
+                if not renderingReady or not questWorldGuides.IsWorldReady() or not IsPlayerActivated()
+                    or SCENE_MANAGER.isLoadingScreenShown or jumpPending then return end
+                trace.Event("world-pin-details", "quest", pin.quest and pin.quest.id)
+                toggleTooltip(pin)
+            end)
     end
     updateWaypointWorldGuide = worldGuide.Create(root,
         "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue, settings)
@@ -2290,7 +2292,7 @@ local function OnLoad(_, name)
         questOffers.Invalidate()
         dataAt = 0
     end
-    for _, event in ipairs({EVENT_QUEST_ADDED, EVENT_QUEST_COMPLETE, EVENT_QUEST_REMOVED,
+    for _, event in ipairs({EVENT_QUEST_ADDED, EVENT_QUEST_COMPLETE,
             EVENT_COMPANION_ACTIVATED, EVENT_COMPANION_DEACTIVATED, EVENT_COMPANION_RAPPORT_UPDATE}) do
         EVENT_MANAGER:RegisterForEvent(addonName, event, RefreshQuestOffers)
     end
@@ -2300,7 +2302,7 @@ local function OnLoad(_, name)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_TRACKING_UPDATE, function(_, trackType)
         if trackType == TRACK_TYPE_QUEST then dataAt = 0 end
     end)
-    local function InvalidateQuestObjectives(questIndex)
+    local function InvalidateQuestObjectives(event, questIndex)
         for index, quest in ipairs(questData or {}) do
             if quest.index == questIndex then
                 table.remove(questData, index)
@@ -2308,13 +2310,20 @@ local function OnLoad(_, name)
             end
         end
         dataAt = 0
+        if questWorldGuides.InvalidateHoverQuest then questWorldGuides.InvalidateHoverQuest(questIndex) end
+        if questWorldGuides.InvalidateTooltipQuest and questWorldGuides.InvalidateTooltipQuest(questIndex) then
+            trace.Event("world-pin-details-invalidated", "journal-index", questIndex, "event", event)
+        end
     end
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADVANCED, function(_, questIndex)
-        InvalidateQuestObjectives(questIndex)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADVANCED, InvalidateQuestObjectives)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_CONDITION_OVERRIDE_TEXT_CHANGED, InvalidateQuestObjectives)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, function(event, _, questIndex)
+        InvalidateQuestObjectives(event, questIndex)
+        RefreshQuestOffers()
     end)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_CONDITION_COUNTER_CHANGED, function(_, questIndex, ...)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_CONDITION_COUNTER_CHANGED, function(event, questIndex, ...)
         local completionChanged, siblingChanged = select(13, ...)
-        if completionChanged or siblingChanged then InvalidateQuestObjectives(questIndex) end
+        if completionChanged or siblingChanged then InvalidateQuestObjectives(event, questIndex) end
     end)
     WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
