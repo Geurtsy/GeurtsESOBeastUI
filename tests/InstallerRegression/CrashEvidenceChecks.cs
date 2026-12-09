@@ -191,7 +191,8 @@ internal static class CrashEvidenceChecks
         var startedAt = first.AddMinutes(-15);
         const string gamePath = @"C:\Private\ESO\eso64.exe";
         var matched = new EsoReporterObservation(first, gamePath, (42, startedAt.LocalDateTime.Ticks));
-        var unmatched = new EsoReporterObservation(second, gamePath, null);
+        var unmatched = EsoReporterObservation.Create(second, gamePath,
+            new Dictionary<(int Id, long Started), DateTimeOffset>());
 
         Require(CrashEvidenceArchive.Capture(null, first, archive, reporter: matched) == 1
             && CrashEvidenceArchive.Capture(null, second, archive, reporter: unmatched) == 1,
@@ -218,16 +219,15 @@ internal static class CrashEvidenceChecks
     private static void CheckReporterFreshness()
     {
         var now = DateTimeOffset.UtcNow;
-        Require(EsoReporterObservation.IsFresh(now, now, now)
-            && EsoReporterObservation.IsFresh(now.AddSeconds(-59), now, now.AddSeconds(-1)),
-            "A fresh reporter observed near an ESO client was skipped.");
-        Require(!EsoReporterObservation.IsFresh(now.AddMinutes(-1), now, now)
-            && !EsoReporterObservation.IsFresh(now.AddHours(-2), now, now),
+        Require(EsoReporterObservation.IsWithinDetectionWindow(now, now)
+            && EsoReporterObservation.IsWithinDetectionWindow(now.AddSeconds(-59), now)
+            && !EsoReporterObservation.IsWithinDetectionWindow(DateTimeOffset.MinValue, now),
+            "A fresh reporter or game sample was skipped, or a missing sample was treated as recent.");
+        Require(!EsoReporterObservation.IsWithinDetectionWindow(now.AddMinutes(-1), now)
+            && !EsoReporterObservation.IsWithinDetectionWindow(now.AddHours(-2), now),
             "An old crash reporter was admitted because a new ESO client was running.");
-        Require(!EsoReporterObservation.IsFresh(now.AddSeconds(1), now, now)
-            && !EsoReporterObservation.IsFresh(now.AddSeconds(-2), now, DateTimeOffset.MinValue)
-            && !EsoReporterObservation.IsFresh(now.AddSeconds(-2), now, now.AddMinutes(-1)),
-            "A report outside the observation window for this ESO client was admitted.");
+        Require(!EsoReporterObservation.IsWithinDetectionWindow(now.AddSeconds(1), now),
+            "A report outside the observation window was admitted.");
         Require(EsoReporterObservation.OutsideDetectionWindow(now.AddMinutes(-1), now)
             && !EsoReporterObservation.OutsideDetectionWindow(now.AddSeconds(-59), now),
             "Reporter deduplication expired before the observation window closed.");

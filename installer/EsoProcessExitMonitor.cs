@@ -42,13 +42,8 @@ internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt
     internal DateTimeOffset? ClientStartedAt =>
         Client is { } process ? new DateTimeOffset(new DateTime(process.Started, DateTimeKind.Local)) : null;
 
-    internal static bool IsFresh(DateTimeOffset startedAt, DateTimeOffset observedAt, DateTimeOffset lastGameObservedAt)
-    {
-        var reporterAge = observedAt - startedAt;
-        var timeSinceGame = observedAt - lastGameObservedAt;
-        return reporterAge >= TimeSpan.Zero && reporterAge < DetectionWindow
-            && timeSinceGame >= TimeSpan.Zero && timeSinceGame < DetectionWindow;
-    }
+    internal static bool IsWithinDetectionWindow(DateTimeOffset timestamp, DateTimeOffset now) =>
+        timestamp <= now && !OutsideDetectionWindow(timestamp, now);
 
     internal static bool OutsideDetectionWindow(DateTimeOffset startedAt, DateTimeOffset now) =>
         now - startedAt >= DetectionWindow;

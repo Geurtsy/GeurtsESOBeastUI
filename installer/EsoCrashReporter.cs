@@ -100,11 +100,14 @@ internal static class EsoCrashReporter
                 {
                     var occurredAt = new DateTimeOffset(current.Started);
                     var observedAt = DateTimeOffset.UtcNow;
-                    if (!EsoReporterObservation.IsFresh(occurredAt, observedAt, lastGame)
+                    if (!EsoReporterObservation.IsWithinDetectionWindow(occurredAt, observedAt)
                         || !seenReporters.Add((current.Id, current.Started))) continue;
-                    reporter = CrashSummary.Create(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
                     evidence.Schedule(occurredAt, observedAt,
                         reporterObservation: EsoReporterObservation.Create(occurredAt, current.Game, recentGames));
+                    if (EsoReporterObservation.IsWithinDetectionWindow(lastGame, observedAt))
+                        reporter = CrashSummary.Create(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                    else
+                        UpdaterSettings.Log("ESO's crash reporter appeared without an observed game client. Checking local crash evidence.");
                 }
                 seenReporters.RemoveWhere(process =>
                     EsoReporterObservation.OutsideDetectionWindow(new DateTimeOffset(process.Started), now));
