@@ -4,6 +4,7 @@ local ROWS_PER_PAGE = 7
 local LIST_TOP, ROW_STEP, INSET = 48, 38, 14
 local STATUS_SPACE, PAGE_SPACE = 26, 40
 local picker = {}
+local trace = GeurtsESOBeast.log.For("HUD", "Consumables")
 local categories = {
     food = { itemType = ITEMTYPE_FOOD, title = "Eat", empty = "No food in your inventory" },
     drink = { itemType = ITEMTYPE_DRINK, title = "Drink", empty = "No drinks in your inventory" },
@@ -11,6 +12,10 @@ local categories = {
 
 local function IsInventoryBag(bag)
     return bag == BAG_BACKPACK or (bag == BAG_VENGEANCE and IsCurrentCampaignVengeanceRuleset())
+end
+
+local function CanReadInventory()
+    return IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
 end
 
 local function SortItems(a, b)
@@ -67,6 +72,7 @@ end
 
 function picker:Refresh()
     if not self.category then return end
+    if not CanReadInventory() then self:Close() return end
     local items = {}
     local function ReadBag(bag)
         for slot in ZO_IterateBagSlots(bag) do
@@ -89,6 +95,7 @@ function picker:Refresh()
 end
 
 function picker:Open(kind)
+    if not CanReadInventory() then return end
     local category = categories[kind]
     if self.category == category then
         self:Close()
@@ -100,10 +107,15 @@ function picker:Open(kind)
     self.empty:SetText(category.empty)
     self.status:SetText("")
     self:Refresh()
-    self.control:SetHidden(false)
+    self.control:SetHidden(not self.category)
 end
 
 function picker:UseItem(item)
+    if not self.category or not CanReadInventory() then
+        trace.Event("use-aborted", "reason", "world-transition")
+        self:Close()
+        return
+    end
     local bag, slot = item.bag, item.slot
     if not IsInventoryBag(bag) or GetItemLink(bag, slot) ~= item.link
         or GetItemType(bag, slot) ~= self.category.itemType then

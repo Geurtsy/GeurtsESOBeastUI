@@ -6270,6 +6270,8 @@ function playerLayout.SuspendForTransition(event)
     activeCharacter = false
     playerLayout.mode.debugCombat = nil
     playerLayout.interaction:ClosePlayerDialog()
+    hud.consumables:Close()
+    hud.equipmentRepair:Suspend()
     indicatorLayout.target:Forget()
     hud.questTravel.Suspend()
     UpdateRunning()
