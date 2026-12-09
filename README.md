@@ -101,7 +101,7 @@ Follow the ESOUI coding and release rules in [AGENTS.md](AGENTS.md). The HUD loa
 
 Update the add-on version and AddOnVersion fields in **GeurtsWoodlandHUD/GeurtsWoodlandHUD.txt**, commit, and push a matching tag such as **v1.0.111**. Bump the optional add-ons' own manifest versions when changing them. For installer changes, bump `Version` in **installer/GeurtsESOBeastUISetup.csproj**. The workflow verifies all three add-on ZIPs with the Windows installer before publishing them with the installer and its version metadata.
 
-To build locally on Windows with the .NET 10 SDK, run **./scripts/Build-Release.ps1**. The release files appear in **artifacts**.
+To build locally on Windows, install the .NET 10 SDK and Python, then run `python -m pip install lupa==2.8` and `./scripts/Build-Release.ps1`. The build compiles the packaged Lua files against Lua 5.1, and the release files appear in **artifacts**.
 
 After GitHub publishes the release, Actions submits each newer add-on ZIP to its existing ESOUI listing. ESOUI still reviews the upload before distributing it through Minion. Set the repository Actions secret named `ESOUI_API_TOKEN` using a token from the [ESOUI API Token Manager](https://www.esoui.com/downloads/filecpl.php?action=apitokens).
 
