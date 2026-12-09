@@ -6,6 +6,7 @@ namespace GeurtsESOBeastUI;
 
 internal static class CrashEvidenceArchive
 {
+    internal static readonly TimeSpan RetryWindow = TimeSpan.FromMinutes(1);
     private const string BundleFormat = "yyyyMMdd-HHmmss.fff";
     private const string ExitRecord = "process-exit.json";
     private const int BundleLimit = 12;
@@ -42,14 +43,22 @@ internal static class CrashEvidenceArchive
         var errors = Path.Combine(profile, "Errors");
         if (Directory.Exists(errors))
         {
-            var recent = new DirectoryInfo(errors).EnumerateFiles()
-                .Where(file => IsReporterFile(file) && InTimeRange(file, utc.AddSeconds(-15), utc.AddSeconds(10)))
+            var reporterFiles = new DirectoryInfo(errors).EnumerateFiles().Where(IsReporterFile).ToArray();
+            var crashIds = reporterFiles.Where(file => IsFromCrash(file, utc))
+                .Select(file => Path.GetFileNameWithoutExtension(file.Name))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (Directory.Exists(bundle))
+            {
+                foreach (var archived in new DirectoryInfo(bundle).EnumerateFiles().Where(IsReporterFile))
+                    crashIds.Add(Path.GetFileNameWithoutExtension(archived.Name));
+            }
+            var recent = reporterFiles.Where(file => crashIds.Contains(Path.GetFileNameWithoutExtension(file.Name)))
                 .OrderByDescending(file => file.LastWriteTimeUtc)
                 .Take(4);
             foreach (var file in recent)
             {
                 var target = Path.Combine(bundle, file.Name);
-                if (CopySnapshot(file, target, DumpLimit)) written++;
+                if (CopySnapshot(file, target, DumpLimit, refresh: true)) written++;
             }
         }
 
@@ -160,20 +169,35 @@ internal static class CrashEvidenceArchive
     private static bool InTimeRange(FileInfo file, DateTime start, DateTime end) =>
         file.LastWriteTimeUtc >= start && file.LastWriteTimeUtc <= end;
 
+    private static bool IsFromCrash(FileInfo file, DateTime utc)
+    {
+        var start = utc.AddSeconds(-15);
+        var end = utc.AddSeconds(10);
+        // A dump created during the crash can keep growing after the reporter's initial window.
+        return InTimeRange(file, start, end) || (file.CreationTimeUtc >= start && file.CreationTimeUtc <= end);
+    }
+
     private static string TailPath(string path) => Path.ChangeExtension(path, ".tail.log");
 
-    private static bool CopySnapshot(FileInfo file, string target, long limit, bool retainTail = false)
+    private static bool CopySnapshot(FileInfo file, string target, long limit, bool retainTail = false, bool refresh = false)
     {
         string? temporary = null;
         try
         {
-            if (File.Exists(target) || (retainTail && File.Exists(TailPath(target)))
+            if ((!refresh && File.Exists(target)) || (retainTail && File.Exists(TailPath(target)))
                 || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
             var length = file.Length;
             var copyTail = length > limit;
             if (length <= 0 || (copyTail && !retainTail)) return false;
             if (copyTail) target = TailPath(target);
             var writtenAt = file.LastWriteTimeUtc;
+            if (refresh && File.Exists(target))
+            {
+                var previous = new FileInfo(target);
+                if (previous.LastWriteTimeUtc > writtenAt ||
+                    (previous.LastWriteTimeUtc == writtenAt && previous.Length == length))
+                    return false;
+            }
             using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (input.Length != length) return false;
             if (copyTail) input.Position = length - limit;
@@ -194,7 +218,7 @@ internal static class CrashEvidenceArchive
             if (input.Length != length || (File.Exists(file.FullName) && File.GetLastWriteTimeUtc(file.FullName) != writtenAt))
                 return false;
             File.SetLastWriteTimeUtc(temporary, writtenAt);
-            File.Move(temporary, target);
+            File.Move(temporary, target, overwrite: refresh);
             temporary = null;
             return true;
         }

@@ -51,7 +51,7 @@ internal static class EsoCrashReporter
             if (existing.Key == default || exit is not null)
             {
                 var bundleTime = existing.Key == default ? occurredAt : existing.Key;
-                evidence[bundleTime] = (observedAt.AddSeconds(15), exit);
+                evidence[bundleTime] = (observedAt + CrashEvidenceArchive.RetryWindow, exit);
             }
         }
         EventLogWatcher? windows = null;
