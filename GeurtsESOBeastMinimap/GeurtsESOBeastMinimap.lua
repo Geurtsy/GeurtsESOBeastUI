@@ -1900,13 +1900,23 @@ local function SetRenderingReady(ready)
     minimapFragment:Refresh()
 end
 
+local function ResetWorldGuides()
+    walkingRoutes.Reset()
+    pan.Reset()
+    trace.Event("reset-world-guides")
+    map, questData, poiData, focus, dataAt, syncAt = nil, nil, nil, nil, 0, 0
+    worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
+    ReleaseWorldGuides()
+end
+
 local function Update()
     if jumpPending or not (playerActive or questWorldGuides.jumpRecovering) then return end
     if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then
         trace.Sample("waiting-for-world")
         if renderingReady then
             SetRenderingReady(false)
-            ReleaseWorldGuides()
+            viewport:SetHidden(true)
+            ResetWorldGuides()
             trace.Event("render-suspended-during-loading")
         end
         worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
@@ -1963,15 +1973,6 @@ local function Update()
     if questWorldGuides.UpdateTooltip then
         questWorldGuides.UpdateTooltip(settings.showWorldPinHover and IsGameCameraUIModeActive())
     end
-end
-
-local function ResetWorldGuides()
-    walkingRoutes.Reset()
-    pan.Reset()
-    trace.Event("reset-world-guides")
-    map, questData, poiData, focus, dataAt, syncAt = nil, nil, nil, nil, 0, 0
-    worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
-    ReleaseWorldGuides()
 end
 
 local function SuspendRendering()
