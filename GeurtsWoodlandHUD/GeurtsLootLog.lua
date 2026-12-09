@@ -176,10 +176,22 @@ end
 
 local function CombatDividerSpace(entries, index)
     local entry, previous = entries[index], entries[index - 1]
-    if entry and previous and (entry.combatSession or 0) ~= (previous.combatSession or 0) then
+    if not entry or not previous then return 0 end
+    if (entry.combatSession or 0) ~= (previous.combatSession or 0) then return DIVIDER_SPACE end
+    if entry.characterId and entry.characterId ~= "" and previous.characterId and previous.characterId ~= "" then
+        if entry.characterId ~= previous.characterId then return DIVIDER_SPACE end
+    elseif entry.character and previous.character and entry.character ~= previous.character then
         return DIVIDER_SPACE
     end
     return 0
+end
+
+local function NextCombatSession(entries)
+    local latest = 0
+    for _, entry in ipairs(entries) do
+        latest = math.max(latest, tonumber(entry.combatSession) or 0)
+    end
+    return latest + 1
 end
 
 function log:MaximumOffset()
@@ -392,7 +404,10 @@ end
 function log:RegisterEvents()
     local function UpdateCombatState(_, inCombat)
         -- Start a group on entry so rewards picked up after the fight stay with it.
-        if inCombat and not self.inCombat then self.combatSession = self.combatSession + 1 end
+        if inCombat and not self.inCombat then
+            self.combatSession = self.combatSession + 1
+            trace.Sample("combat-group-started", "group", self.combatSession)
+        end
         self.inCombat = inCombat
     end
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_COMBAT_STATE, UpdateCombatState)
@@ -712,9 +727,9 @@ function log:Initialize(parent, settings, style, expand)
     if type(settings.lootLogDisplayedCurrencies) ~= "table" then settings.lootLogDisplayedCurrencies = {[CURT_MONEY] = true} end
     self.currencyLabels = {}
     self.entries = settings.lootLogEntries
-    self.combatSession = self.entries[1] and self.entries[1].combatSession or 0
     self.inCombat = false
     self:Trim()
+    self.combatSession = NextCombatSession(self.entries)
     self:RebuildView()
 
     local colors = style.colors
