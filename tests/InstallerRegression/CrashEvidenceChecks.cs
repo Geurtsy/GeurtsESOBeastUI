@@ -112,7 +112,19 @@ internal static class CrashEvidenceChecks
             && EsoProcessIdentity.FromWindowsEvent("0x189f", $"0x{occurredAt.AddSeconds(1).UtcDateTime.ToFileTimeUtc():x}", occurredAt) is null
             && EsoProcessIdentity.FromWindowsEvent("0x189f", "0x7fffffffffffffff", occurredAt) is null,
             "Invalid Windows process fields were accepted.");
-        var error = new EsoApplicationError(process, occurredAt, "0xc0000005");
+        var fields = new Dictionary<string, string>
+        {
+            ["ProcessId"] = "0x189f",
+            ["ProcessCreationTime"] = $"0x{startedAt.UtcDateTime.ToFileTimeUtc():x}",
+            ["AppVersion"] = "1.0.0.1",
+            ["ModuleName"] = "unknown",
+            ["ModuleVersion"] = "0.0.0.0",
+            ["ExceptionCode"] = "C0000005",
+            ["FaultingOffset"] = "00007ff7cd6adac0",
+            ["AppPath"] = @"C:\private-application-fault-fixture\game\client\eso64.exe",
+        };
+        var error = EsoApplicationError.Read(fields, occurredAt)
+            ?? throw new InvalidOperationException("The Windows fault event was not decoded.");
         var exit = new EsoProcessExit(6303, startedAt, occurredAt.AddSeconds(30), 1);
         Require(error.Matches(exit), "A delayed ESO exit failed to match the Windows application fault.");
         Require(!error.Matches(exit with { ProcessId = 6304 })
@@ -122,11 +134,22 @@ internal static class CrashEvidenceChecks
         Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit, windowsError: error) == 2,
             "The Windows fault metadata was lost when no WER report was available.");
         var bundle = Directory.GetDirectories(archive).Single();
-        using var stored = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "application-error.json")));
+        var faultJson = File.ReadAllText(Path.Combine(bundle, "application-error.json"));
+        using var stored = JsonDocument.Parse(faultJson);
         Require(stored.RootElement.GetProperty("Process").GetProperty("ProcessId").GetInt32() == 6303
             && stored.RootElement.GetProperty("Process").GetProperty("StartedAt").GetDateTimeOffset() == startedAt
             && stored.RootElement.GetProperty("ExceptionCode").GetString() == "0xc0000005",
             "The local archive did not preserve the Windows fault identity and exception code.");
+        Require(stored.RootElement.GetProperty("ApplicationVersion").GetString() == "1.0.0.1"
+            && stored.RootElement.GetProperty("FaultModule").GetString() == "unknown"
+            && stored.RootElement.GetProperty("ModuleVersion").GetString() == "0.0.0.0"
+            && stored.RootElement.GetProperty("FaultOffset").GetString() == "0x00007ff7cd6adac0"
+            && !faultJson.Contains("private-application-fault-fixture", StringComparison.Ordinal),
+            "The local archive omitted Windows fault details or included the executable path.");
+        fields["ModuleName"] = fields["AppPath"];
+        fields["FaultingOffset"] = "invalid";
+        Require(EsoApplicationError.Read(fields, occurredAt) is { FaultModule: null, FaultOffset: null },
+            "An invalid fault offset or full module path entered local metadata.");
         Console.WriteLine("Passed: captured and matched Windows ESO fault records without a WER report");
     }
 

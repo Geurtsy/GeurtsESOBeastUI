@@ -1,12 +1,41 @@
+using System.Globalization;
+
 namespace GeurtsESOBeastUI;
 
-internal sealed record EsoApplicationError(EsoProcessIdentity Process, DateTimeOffset OccurredAt, string? ExceptionCode)
+internal sealed record EsoApplicationError(EsoProcessIdentity Process, DateTimeOffset OccurredAt, string? ExceptionCode,
+    string? ApplicationVersion = null, string? FaultModule = null, string? ModuleVersion = null, string? FaultOffset = null)
 {
     internal static readonly TimeSpan ExitMatchWindow = TimeSpan.FromMinutes(2);
 
     internal bool Matches(EsoProcessExit exit) =>
         Process == new EsoProcessIdentity(exit.ProcessId, exit.StartedAt)
         && (exit.OccurredAt - OccurredAt).Duration() < ExitMatchWindow;
+
+    internal static EsoApplicationError? Read(IReadOnlyDictionary<string, string> fields, DateTimeOffset occurredAt)
+    {
+        string? Field(string name) => fields.GetValueOrDefault(name);
+        if (EsoProcessIdentity.FromWindowsEvent(Field("ProcessId"), Field("ProcessCreationTime"), occurredAt) is not { } process)
+            return null;
+
+        var module = Field("ModuleName")?.Trim();
+        if (module is not { Length: > 0 and <= 128 }
+            || !module.All(character => char.IsAsciiLetterOrDigit(character) || character is ' ' or '.' or '-' or '_'))
+            module = null;
+        return new EsoApplicationError(process, occurredAt, NormalizeHex(Field("ExceptionCode"), 8),
+            NormalizeVersion(Field("AppVersion")), module, NormalizeVersion(Field("ModuleVersion")),
+            NormalizeHex(Field("FaultingOffset"), 16));
+    }
+
+    private static string? NormalizeVersion(string? value) =>
+        Version.TryParse(value, out var version) ? version.ToString() : null;
+
+    private static string? NormalizeHex(string? value, int digits)
+    {
+        if (value?.StartsWith("0x", StringComparison.OrdinalIgnoreCase) == true) value = value[2..];
+        if (!ulong.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var parsed)
+            || (digits == 8 && parsed > uint.MaxValue)) return null;
+        return "0x" + parsed.ToString(digits == 8 ? "x8" : "x16", CultureInfo.InvariantCulture);
+    }
 }
 
 internal sealed record EsoWindowsCrashReport(

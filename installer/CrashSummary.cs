@@ -28,13 +28,11 @@ internal sealed record CrashSummary(
             .ToDictionary(element => element.Attribute("Name")?.Value ?? "", element => element.Value, StringComparer.Ordinal);
         string? Field(string name) => data.GetValueOrDefault(name);
         var occurredAt = new DateTimeOffset(record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow);
-        var process = EsoProcessIdentity.FromWindowsEvent(Field("ProcessId"), Field("ProcessCreationTime"), occurredAt);
         return Create(occurredAt, false, Field("AppVersion"), Field("AppTimeStamp"),
             Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings) with
         {
             WindowsReportId = Guid.TryParse(Field("IntegratorReportId"), out var id) ? id : null,
-            WindowsError = process is { } identity ? new EsoApplicationError(identity, occurredAt,
-                PublicHex(Field("ExceptionCode"), 8)) : null
+            WindowsError = EsoApplicationError.Read(data, occurredAt)
         };
     }
 
