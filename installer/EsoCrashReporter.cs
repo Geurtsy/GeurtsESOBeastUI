@@ -40,6 +40,7 @@ internal static class EsoCrashReporter
         using var github = new GitHubCrashIssues();
         using var processExits = new EsoProcessExitMonitor();
         var events = new ConcurrentQueue<CrashSummary>();
+        var pendingSummaries = new Queue<CrashSummary>();
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var evidence = new Dictionary<DateTimeOffset, (DateTimeOffset RetryUntil, EsoProcessExit? Exit)>();
 
@@ -77,6 +78,7 @@ internal static class EsoCrashReporter
                         enabled.Dispose();
                         enabled = null;
                         events.Clear();
+                        pendingSummaries.Clear();
                         evidence.Clear();
                         processExits.Clear();
                         reporter = null;
@@ -106,11 +108,11 @@ internal static class EsoCrashReporter
                 }
                 seenReporters.RemoveWhere(process => now.UtcDateTime - process.Started > TimeSpan.FromDays(1));
 
-                while (events.TryPeek(out var report) && TryQueue(report))
+                while (events.TryDequeue(out var report))
                 {
                     lastWindowsCrash = report.OccurredAt;
                     ScheduleEvidence(report.OccurredAt, now);
-                    events.TryDequeue(out _);
+                    pendingSummaries.Enqueue(report);
                 }
                 foreach (var exit in processExits.Observe(running))
                 {
@@ -126,6 +128,9 @@ internal static class EsoCrashReporter
                     }
                     TryCaptureEvidence(settings, occurredAt, exit);
                 }
+                while (pendingSummaries.TryPeek(out var summary) && TryQueue(summary))
+                    pendingSummaries.Dequeue();
+
                 if (reporter is not null && now - reporter.OccurredAt > TimeSpan.FromSeconds(30))
                 {
                     if ((reporter.OccurredAt - lastWindowsCrash).Duration() <= TimeSpan.FromSeconds(45) || TryQueue(reporter))
@@ -253,7 +258,7 @@ internal static class EsoCrashReporter
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            UpdaterSettings.Log("The crash report queue is unavailable. Capture will retry.");
+            UpdaterSettings.Log("The crash summary queue is unavailable. Queueing will retry.");
             return false;
         }
     }
