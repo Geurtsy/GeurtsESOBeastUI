@@ -510,14 +510,24 @@ internal static class CrashEvidenceChecks
         var archive = Path.Combine(root, "archive");
         var occurredAt = DateTimeOffset.UtcNow.AddSeconds(-5);
         var startedAt = occurredAt.AddMinutes(-6);
+        var reportId = Guid.NewGuid();
         var xml = $"""
             <Event><EventData>
                 <Data Name="ProcessId">0x2a</Data>
                 <Data Name="StartTime">0x{startedAt.UtcDateTime.ToFileTimeUtc():x}</Data>
+                <Data Name="AppVersion">1.2.3.4</Data>
+                <Data Name="HangType">Unknown</Data>
+                <Data Name="TerminationTime">648</Data>
+                <Data Name="ReportId">{reportId}</Data>
+                <Data Name="ExeFileName">C:\private-installation-hang-fixture\ESO\eso64.exe</Data>
             </EventData></Event>
             """;
         var hang = EsoApplicationHang.Read(xml, occurredAt)
             ?? throw new InvalidOperationException("The Windows hang event was not decoded.");
+        var invalidOptional = EsoApplicationHang.Read(xml.Replace(">648<", ">-1<", StringComparison.Ordinal)
+            .Replace(reportId.ToString(), "invalid-report", StringComparison.Ordinal), occurredAt);
+        Require(invalidOptional is { TerminationTime: null, ReportId: null },
+            "Invalid optional hang metadata removed the event or was treated as valid.");
         var sample = new EsoProcessSample(occurredAt.AddSeconds(-3), 2_148_000_000, 3_219_000_000, 7284, 46050d);
         hang = hang with { RecentSamples = [sample] };
         var exit = new EsoProcessExit(42, startedAt, occurredAt, unchecked((int)0xC0000005), RecentSamples: [sample]);
@@ -525,11 +535,18 @@ internal static class CrashEvidenceChecks
             "Hang or exit metadata was lost when the game profile was absent.");
         var bundle = Directory.GetDirectories(archive).Single();
         using var observedExit = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "process-exit.json")));
-        using var observedHang = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "application-hang.json")));
+        var hangJson = File.ReadAllText(Path.Combine(bundle, "application-hang.json"));
+        using var observedHang = JsonDocument.Parse(hangJson);
         Require(observedExit.RootElement.GetProperty("ExitCodeHex").GetString() == "0xC0000005"
             && observedHang.RootElement.GetProperty("ProcessId").GetInt32() == 42
             && observedHang.RootElement.GetProperty("StartedAt").GetDateTimeOffset() == startedAt,
             "Archived evidence lost the process identity or exception code.");
+        Require(observedHang.RootElement.GetProperty("ApplicationVersion").GetString() == "1.2.3.4"
+            && observedHang.RootElement.GetProperty("HangType").GetString() == "Unknown"
+            && observedHang.RootElement.GetProperty("TerminationTime").GetUInt32() == 648
+            && observedHang.RootElement.GetProperty("ReportId").GetGuid() == reportId
+            && !hangJson.Contains("private-installation-hang-fixture", StringComparison.Ordinal),
+            "Archived hang evidence lost Windows metadata or included the executable path.");
         var savedSample = observedExit.RootElement.GetProperty("RecentSamples")[0];
         Require(savedSample.GetProperty("SampledAt").GetDateTimeOffset() == sample.SampledAt
             && savedSample.GetProperty("WorkingSetBytes").GetInt64() == sample.WorkingSetBytes
