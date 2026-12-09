@@ -104,27 +104,28 @@ local function CanTravel()
 end
 
 local function ConfirmTravel(node, name, questName, origin, session)
-    trace.Event("confirm-travel", "node", node, "origin", origin, "wayshrine", session ~= nil)
-    if not CanTravel() or (origin and ActiveWayshrine() ~= origin) then
+    trace.Event("confirm-travel", "node", node, "origin", origin or 0, "wayshrine", origin ~= nil,
+        "picker", session ~= nil)
+    local allowed = CanTravel()
+    if not allowed or (origin and ActiveWayshrine() ~= origin) then
+        trace.Event("travel-confirmation-blocked", "reason", allowed and "origin-changed" or "travel-unavailable")
         Alert("You cannot travel to a wayshrine right now.")
         return
     end
     if origin == node then
+        trace.Event("travel-confirmation-blocked", "reason", "already-at-wayshrine", "node", node)
         ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "You are already at the closest wayshrine.")
         return
     end
-    if not origin then
-        local cooldown = GetRecallCooldown()
-        if cooldown > 0 then
-            Alert(zo_strformat(SI_FAST_TRAVEL_RECALL_COOLDOWN, name,
-                ZO_FormatTimeMilliseconds(cooldown, TIME_FORMAT_STYLE_DESCRIPTIVE, TIME_FORMAT_PRECISION_SECONDS)))
-            return
-        end
-    end
     local dialogName = origin and "FAST_TRAVEL_CONFIRM" or "RECALL_CONFIRM"
-    ZO_Dialogs_ShowPlatformDialog(dialogName,
-        {nodeIndex = node, geurtsQuestName = questName, geurtsShrineSession = session}, {mainTextParams = {name}})
-    return ZO_Dialogs_FindDialog(dialogName) ~= nil
+    local data = {nodeIndex = node, geurtsQuestName = questName, geurtsShrineSession = session}
+    local surcharge = not origin and GetRecallCooldown() or 0
+    ZO_Dialogs_ShowPlatformDialog(dialogName, data, {mainTextParams = {name}})
+    local dialog = ZO_Dialogs_FindDialog(dialogName)
+    local displayed = dialog ~= nil and dialog.data == data
+    trace.Event("travel-confirmation-requested", "dialog", dialogName, "node", node, "surcharge-ms", surcharge,
+        "displayed", displayed)
+    return displayed
 end
 
 local function FindWorldMapWaypointWayshrine(mapId, x, y)
@@ -365,7 +366,7 @@ local function IsAimingAtWayshrine()
 end
 
 function travel.Open(questIndex, questId, session)
-    trace.Event("travel-request", "wayshrine", session ~= nil)
+    trace.Event("travel-request", "picker", session ~= nil)
     if ZO_Dialogs_IsShowingDialog()
         or (session and (shrineSession ~= session or ActiveWayshrine() ~= session.origin)) then return end
     if not IsValidQuestIndex(questIndex) or GetJournalQuestId(questIndex) ~= questId then
