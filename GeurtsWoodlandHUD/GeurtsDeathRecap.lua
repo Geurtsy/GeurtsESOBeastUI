@@ -1,6 +1,7 @@
 local hud = GeurtsESOBeast.hud
 hud.deathRecap = {}
 local recap = hud.deathRecap
+local trace = GeurtsESOBeast.log.For("HUD", "DeathRecap")
 
 local NAME = "GeurtsWoodlandDeathRecap"
 local MIN_LOOKBACK, MAX_LOOKBACK = 1, 60
@@ -70,6 +71,7 @@ function recap:RecordCombat(result, hitValue, ability, source, abilityId)
     local index = self.eventHead % MAX_EVENTS + 1
     local entry = self.events[index]
     if entry then
+        if not self.overwrittenAt then trace.Event("combat-history-wrapped", "capacity", MAX_EVENTS) end
         self.overwrittenAt = entry.time
     else
         entry = {}
@@ -708,6 +710,7 @@ function recap:ActivateRespawn(index)
     if current and shown and current.button == shown.button and current.enabled
         and (prompt.kind == "Resurrect") == IsResurrectPending()
         and (prompt.kind ~= "Resurrect" or prompt.title == self.respawnTitle:GetText()) then
+        trace.Event("respawn-selected", "kind", prompt.kind, "slot", current.slot)
         current.button:OnClicked()
     end
 end
@@ -781,6 +784,7 @@ end
 
 function recap:SetOpen(open, immediate)
     if open == self.open and not (immediate and self.closing) then return end
+    trace.Event("recap-view", "open", open, "immediate", immediate == true)
     self.open = open
     if open then
         if not self.control then self:CreateView() end
@@ -823,9 +827,12 @@ end
 function recap:OnDeath()
     if self.deathTime or not IsUnitDead(PLAYER) then return end
     self.deathTime = GetFrameTimeMilliseconds()
+    trace.Event("recap-start", "combat-events", self.eventCount,
+        "auto-open", self.settings.deathRecapOpenAutomatically == true)
     self:SetLookback(self.settings.deathRecapLookbackSeconds)
     self.eventOffset = 0
     self.attacks = ReadAttacks()
+    trace.Event("recap-attack-data", "killing-attacks", #self.attacks)
     -- Keep the native recap button available to reopen our screen, including on deaths without attack data.
     DEATH:SetDeathRecapToggleButtonsEnabled(true)
     if self.settings.deathRecapOpenAutomatically then self:SetOpen(true) end
@@ -919,6 +926,7 @@ function recap:Initialize(style, readShield, readEquipmentCondition)
     DEATH_RECAP:RegisterCallback("OnDeathRecapAvailableChanged", function(available)
         if not self.enabled or not self.deathTime or not IsUnitDead(PLAYER) then return end
         self.attacks = ReadAttacks()
+        trace.Event("recap-attack-data", "available", available, "killing-attacks", #self.attacks)
         if not available then DEATH:SetDeathRecapToggleButtonsEnabled(true) end
     end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ACTIVATED, function()
