@@ -10,11 +10,52 @@ internal static class CrashEvidenceChecks
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
+        CheckInstalledAddonSnapshot(Path.Combine(root, "installed-addon-snapshot"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
+    }
+
+    private static void CheckInstalledAddonSnapshot(string root)
+    {
+        const string addon = "GeurtsWoodlandHUD";
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var package = Directory.CreateDirectory(Path.Combine(addOns, addon)).FullName;
+        var scripts = Directory.CreateDirectory(Path.Combine(package, "Modules")).FullName;
+        var occurredAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var manifest = Path.Combine(package, addon + ".addon");
+        File.WriteAllText(manifest, "## Version: 1.0.274\nModules/Hotfix.lua\n");
+        var lua = Path.Combine(scripts, "Hotfix.lua");
+        File.WriteAllText(lua, "return 1");
+        var before = EsoInstalledAddonSnapshot.Read(addOns, addon)
+            ?? throw new InvalidOperationException("The installed legacy manifest could not be fingerprinted.");
+        File.WriteAllText(lua, "return 2");
+        var after = EsoInstalledAddonSnapshot.Read(addOns, addon);
+        Require(after is not null && before.Version == after.Version && before.CodeSha256 != after.CodeSha256,
+            "Two code revisions with the same package version produced the same fingerprint.");
+
+        var archive = Path.Combine(root, "archive");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 1,
+            "The installed code fingerprint did not enter the local crash bundle.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var snapshot = File.ReadAllText(Path.Combine(bundle, "installed-addons.json"));
+        using var document = JsonDocument.Parse(snapshot);
+        var installed = document.RootElement.GetProperty("Installed")[0];
+        Require(installed.GetProperty("CodeSha256").GetString() == after!.CodeSha256
+            && installed.GetProperty("LatestWriteUtc").GetDateTime() >= occurredAt.UtcDateTime
+            && !snapshot.Contains("return 2", StringComparison.Ordinal) && !snapshot.Contains("Hotfix.lua", StringComparison.Ordinal),
+            "The archive omitted the code identity or included package content.");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0,
+            "The crash retry replaced the original installed package snapshot.");
+
+        File.WriteAllText(Path.Combine(addOns, "Outside.lua"), "return 3");
+        File.WriteAllText(manifest, "## Version: 1.0.274\n../Outside.lua\n");
+        Require(EsoInstalledAddonSnapshot.Read(addOns, addon) is null, "The fingerprint read outside the installed add-on.");
+        Console.WriteLine("Passed: fingerprinted same-version ESO hotfixes and kept package contents out of crash metadata");
     }
 
     private static void CheckNativeLogSession(string root)

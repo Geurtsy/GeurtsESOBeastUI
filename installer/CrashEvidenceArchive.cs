@@ -13,6 +13,7 @@ internal static class CrashEvidenceArchive
     private const string ApplicationErrorRecord = "application-error.json";
     private const string WindowsReport = "windows-report.json";
     private const string LauncherExitRecord = "launcher-exit.json";
+    private const string InstalledAddonsRecord = "installed-addons.json";
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
@@ -134,8 +135,19 @@ internal static class CrashEvidenceArchive
         {
             if (CopyAddonLog(profile, addon, utc.AddHours(-4), latestLog, bundle)) written++;
         }
+        if (WriteInstalledAddons(addOnsPath, bundle)) written++;
 
         return written;
+    }
+
+    private static bool WriteInstalledAddons(string addOnsPath, string bundle)
+    {
+        var target = Path.Combine(bundle, InstalledAddonsRecord);
+        if (File.Exists(target)) return false;
+        var installed = AddonLogs.Select(addon => EsoInstalledAddonSnapshot.Read(addOnsPath, addon))
+            .OfType<EsoInstalledAddonSnapshot>().ToArray();
+        return installed.Length > 0 && WriteRecord(target, stream => JsonSerializer.Serialize(stream,
+            new { ObservedAt = DateTimeOffset.UtcNow, Installed = installed }));
     }
 
     private static string AddonLogName(string addon) => addon + ".verbose.log";
@@ -332,6 +344,7 @@ internal static class CrashEvidenceArchive
                         || file.Name.Equals(ApplicationErrorRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(WindowsReport, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(LauncherExitRecord, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(InstalledAddonsRecord, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)
