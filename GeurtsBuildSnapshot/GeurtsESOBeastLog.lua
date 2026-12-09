@@ -60,7 +60,7 @@ end
 
 local diagnosticsStarted = false
 
-local function StartDiagnostics(addon)
+local function StartDiagnostics(addon, packageName)
     local trace = log.For(addon, "Diagnostics")
     local namespace = "GeurtsESOBeastDiagnostics"
     local lastSample = GetFrameTimeMilliseconds()
@@ -194,10 +194,23 @@ local function StartDiagnostics(addon)
             Capture("heartbeat")
         end
     end)
-    Capture("diagnostics-start", "package", addon, "client", GetESOVersionString(), "api", GetAPIVersion())
+    Capture("diagnostics-start", "package", packageName, "client", GetESOVersionString(), "api", GetAPIVersion())
 end
 
-function log.Attach(addon, history)
+local function TraceLoadedPackage(addon, packageName)
+    local manager = GetAddOnManager()
+    local version
+    for index = 1, manager:GetNumAddOns() do
+        if manager:GetAddOnInfo(index) == packageName then
+            version = manager:GetAddOnVersion(index)
+            break
+        end
+    end
+    log.For(addon, "Diagnostics").Event("package-loaded", "package", packageName,
+        "addon-version", version or "unavailable")
+end
+
+function log.Attach(addon, history, packageName)
     if history.capacity ~= capacity or type(history.entries) ~= "table" or not IsRingIndex(history.next) then
         history.capacity, history.next, history.entries = capacity, 1, {}
     end
@@ -211,9 +224,10 @@ function log.Attach(addon, history)
         if mirror.SetMinLevelOverride then mirror:SetMinLevelOverride(LibDebugLogger.LOG_LEVEL_DEBUG) end
         if mirror.SetLogTracesOverride then mirror:SetLogTracesOverride(false) end
     end
+    TraceLoadedPackage(addon, packageName)
     if not diagnosticsStarted then
         diagnosticsStarted = true
-        StartDiagnostics(addon)
+        StartDiagnostics(addon, packageName)
     end
 end
 

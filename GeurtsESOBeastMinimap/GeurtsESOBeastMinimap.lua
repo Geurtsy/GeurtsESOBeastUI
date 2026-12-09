@@ -2211,7 +2211,7 @@ end
 local function OnLoad(_, name)
     if name ~= addonName then return end
     EVENT_MANAGER:UnregisterForEvent(addonName, EVENT_ADD_ON_LOADED)
-    GeurtsESOBeast.log.Attach("Minimap", GeurtsESOBeastMinimapVerboseLog)
+    GeurtsESOBeast.log.Attach("Minimap", GeurtsESOBeastMinimapVerboseLog, addonName)
     SLASH_COMMANDS["/esobeastlog"] = GeurtsESOBeast.log.ShowRecent
     trace.Event("initialize", GetAPIVersion())
     settings = ZO_SavedVars:NewAccountWide("GeurtsESOBeastMinimapSavedVariables", 1, nil, {

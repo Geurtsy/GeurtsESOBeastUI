@@ -720,7 +720,7 @@ local function OnLoaded(_, addonName)
         return
     end
     EVENT_MANAGER:UnregisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED)
-    log.Attach("BuildSnapshot", GeurtsBuildSnapshotVerboseLog)
+    log.Attach("BuildSnapshot", GeurtsBuildSnapshotVerboseLog, ADDON_NAME)
     SLASH_COMMANDS["/esobeastlog"] = log.ShowRecent
     trace.Event("initialize", GetAPIVersion())
     saved = ZO_SavedVars:NewAccountWide("GeurtsBuildSnapshotSavedVariables", 1, nil,

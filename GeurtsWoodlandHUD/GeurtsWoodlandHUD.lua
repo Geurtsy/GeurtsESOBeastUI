@@ -8351,7 +8351,7 @@ end
 local function OnLoaded(_, addonName)
     if addonName ~= ADDON then return end
     EVENT_MANAGER:UnregisterForEvent(ADDON, EVENT_ADD_ON_LOADED)
-    GeurtsESOBeast.log.Attach("HUD", GeurtsWoodlandHUDVerboseLog)
+    GeurtsESOBeast.log.Attach("HUD", GeurtsWoodlandHUDVerboseLog, ADDON)
     SLASH_COMMANDS["/esobeastlog"] = GeurtsESOBeast.log.ShowRecent
     playerLayout.trace.Event("initialize", GetAPIVersion())
     local defaults = playerLayout.CopyDefault(DEFAULTS)
