@@ -150,7 +150,7 @@ function picker:Initialize(parent, ui)
     background:ClearAnchors()
     background:SetAnchorFill(panel)
     ui.RoundPanel(background)
-    self.title = ui.Label(panel, 260, 32, INSET, 8, 23, colors.gold, nil, true)
+    self.title = ui.Label(panel, 260, 32, INSET, 8, 23, colors.green, nil, true)
     self.status = ui.Label(panel, rowWidth, 24, INSET, statusTop, 15, colors.gold, TEXT_ALIGN_CENTER)
     self.empty = ui.Label(panel, rowWidth, rowHeight, INSET, LIST_TOP, 17, colors.text, TEXT_ALIGN_CENTER)
 

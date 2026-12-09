@@ -5,7 +5,8 @@ local log = hud.lootLog
 local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
 log.defaultLimit = DEFAULT_LIMIT
-local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 346, 12, 34, 22, 7
+local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 380, 12, 34, 22, 7
+local MANAGER_HEADER, SHORTCUT_HEIGHT, SHORTCUT_GAP, GEAR_HEIGHT = 40, 31, 10, 31
 local MIN_DOCK_WIDTH = 275
 local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 5, 1
 local DIVIDER_SPACE = 2 * DIVIDER_PADDING + DIVIDER_HEIGHT
@@ -227,7 +228,7 @@ function log:Render()
             end
         end
         if entry then
-            local y = LIST_TOP + rowTop
+            local y = self.listTop + rowTop
             if row.y ~= y then
                 self.style.Anchor(row.control, TOPLEFT, self.face, INSET, y)
                 row.y = y
@@ -382,7 +383,7 @@ function log:CreateRow(index)
     local style = self.style
     local colors = style.colors
     local width = self.width - 2 * INSET - 17
-    local y = LIST_TOP + (index - 1) * ROW_HEIGHT
+    local y = self.listTop + (index - 1) * ROW_HEIGHT
     local control = style.Control(self.face, CT_CONTROL, width, ROW_HEIGHT, INSET, y)
     local background = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.counterBackground, colors.counterBackground)
     local highlight = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.green, colors.green)
@@ -414,6 +415,22 @@ function log:CreateRow(index)
     return row
 end
 
+function log:UpdateInventorySections()
+    local activeShortcuts = self.activeShortcuts
+    ZO_ClearNumericallyIndexedTable(activeShortcuts)
+    for _, shortcut in ipairs(self.shortcuts) do
+        local visible = self.settings.showInventoryShortcuts and self.settings[shortcut.key]
+        shortcut.control:SetHidden(not visible)
+        if visible then activeShortcuts[#activeShortcuts + 1] = shortcut.control end
+    end
+    self.gearTop = MANAGER_HEADER + (#activeShortcuts > 0 and SHORTCUT_HEIGHT + SHORTCUT_GAP or 0)
+    local showGear = self.settings.showUpkeepGear
+    self.gearTitle:SetHidden(not showGear)
+    self.gearValue:SetHidden(not showGear)
+    self.inventoryHeight = self.gearTop + (showGear and GEAR_HEIGHT or 0)
+    self.listTop = self.inventoryHeight + LIST_TOP
+end
+
 function log:LayoutWidth(width)
     local docked = self.dock ~= nil
     self.panel:SetWidth(width * (docked and 1 or self.style.pulseScale))
@@ -421,16 +438,32 @@ function log:LayoutWidth(width)
     local capacityWidth = width - 2 * INSET - 95 - expandSpace
     self.limitTrack:SetWidth(capacityWidth)
     self.capacity:SetWidth(capacityWidth)
+    local panel, anchor = self.face, self.style.Anchor
+    local contentWidth = width - 2 * INSET
+    local shortcuts = self.activeShortcuts
+    if #shortcuts > 0 then
+        local buttonWidth = (contentWidth - (#shortcuts - 1) * SHORTCUT_GAP) / #shortcuts
+        for index, button in ipairs(shortcuts) do
+            button:SetWidth(buttonWidth)
+            anchor(button, TOPLEFT, panel, INSET + (index - 1) * (buttonWidth + SHORTCUT_GAP), MANAGER_HEADER)
+        end
+    end
+    self.gearValue:SetWidth(contentWidth - 78)
+    anchor(self.gearTitle, TOPLEFT, panel, INSET + 2, self.gearTop)
+    anchor(self.gearValue, TOPLEFT, panel, INSET + 78, self.gearTop)
+
+    local filterWidth = math.min(142, contentWidth - 109 - 61 - 6)
+    self.filterButton:SetWidth(filterWidth)
+    anchor(self.historyTitle, TOPLEFT, panel, INSET + 2, self.inventoryHeight + 7)
+    anchor(self.filterButton, TOPLEFT, panel, width - INSET - 61 - 6 - filterWidth, self.inventoryHeight + 8)
+    anchor(self.clear, TOPLEFT, panel, width - INSET - 61, self.inventoryHeight + 8)
+    anchor(self.empty, TOPLEFT, panel, INSET, self.listTop)
+    anchor(self.scrollTrack, TOPLEFT, panel, width - INSET - 6, self.listTop + 2)
+    anchor(self.scroll, TOPLEFT, panel, width - INSET - 11, self.listTop + 2)
     if width == self.width then return end
     self.width = width
-    local panel = self.face
-    local anchor = self.style.Anchor
     panel:SetWidth(width)
-    self.empty:SetWidth(width - 2 * INSET)
-    self.filterButton:SetWidth(math.min(142, width - 2 * INSET - 109 - 61 - 6))
-    anchor(self.clear, TOPLEFT, panel, width - INSET - 61, 8)
-    anchor(self.scrollTrack, TOPLEFT, panel, width - INSET - 6, LIST_TOP + 2)
-    anchor(self.scroll, TOPLEFT, panel, width - INSET - 11, LIST_TOP + 2)
+    self.empty:SetWidth(contentWidth)
     local rowWidth = width - 2 * INSET - 17
     for _, row in ipairs(self.rows) do
         row.control:SetWidth(rowWidth)
@@ -448,7 +481,7 @@ end
 
 function log:MaximumHeight()
     local available = self.dockHeight or self.parent:GetHeight()
-    return math.max(MIN_HEIGHT, available / self:HeightScale())
+    return math.max(MIN_HEIGHT + self.inventoryHeight, available / self:HeightScale())
 end
 
 function log:LayoutHeight()
@@ -457,13 +490,12 @@ function log:LayoutHeight()
     if not self.dock then
         local requested = tonumber(self.settings.lootLogHeight) or HEIGHT
         if requested ~= requested then requested = HEIGHT end
-        height = math.max(MIN_HEIGHT, math.min(maximum, requested))
+        height = math.max(MIN_HEIGHT + self.inventoryHeight, math.min(maximum, requested + self.inventoryHeight))
     end
     self.panel:SetHeight(height * (self.dock and 1 or self.style.pulseScale))
-    if height == self.height then return end
-    self.height = height
-    local listHeight = height - LIST_TOP - FOOTER_GAP - FOOTER_HEIGHT
-    self.listHeight = listHeight
+    local listHeight = height - self.listTop - FOOTER_GAP - FOOTER_HEIGHT
+    if height == self.height and listHeight == self.listHeight then return end
+    self.height, self.listHeight = height, listHeight
     local rowCount = math.floor((listHeight + 1e-6) / ROW_HEIGHT)
 
     self.face:SetHeight(height)
@@ -478,10 +510,10 @@ function log:LayoutHeight()
 end
 
 function log:ResizeHeight(delta)
-    local height = math.max(MIN_HEIGHT, math.min(self:MaximumHeight(), self.height + delta / self:HeightScale()))
+    local height = math.max(MIN_HEIGHT + self.inventoryHeight, math.min(self:MaximumHeight(), self.height + delta / self:HeightScale()))
     if height == self.height then return end
     local savedHeight, offset = self.settings.lootLogHeight, self.offset
-    self.settings.lootLogHeight = height
+    self.settings.lootLogHeight = height - self.inventoryHeight
     self:LayoutHeight()
     return function()
         self.settings.lootLogHeight, self.offset = savedHeight, offset
@@ -496,7 +528,10 @@ function log:Anchor()
     local layout = hud.panelLayout
     local scale = layout:Scale("loot") * layout:ModeScale()
     local dockWidth = self.dockWidth
-    if dockWidth then scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH, self.dockHeight / MIN_HEIGHT) end
+    self:UpdateInventorySections()
+    if dockWidth then
+        scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH, self.dockHeight / (MIN_HEIGHT + self.inventoryHeight))
+    end
     panel:SetScale(scale)
     self:LayoutWidth(dockWidth and dockWidth / scale or WIDTH)
     self:LayoutHeight()
@@ -552,10 +587,39 @@ function log:Initialize(parent, settings, style, expand)
     panel:SetMouseEnabled(true)
     holder:SetHidden(true)
 
-    local title = style.Label(panel, 98, 22, INSET + 2, 7, 15, colors.gold, nil, true, true)
-    title:SetText("Loot Log")
+    local title = style.Label(panel, 240, 28, INSET + 2, 5, 18, colors.green, nil, true, true)
+    title:SetText("Inventory Manager")
     title:SetDrawLayer(DL_TEXT)
     title:SetMouseEnabled(true)
+    self.historyTitle = style.Label(panel, 98, 22, INSET + 2, 7, 15, colors.green, nil, true, true)
+    self.historyTitle:SetText("Loot Log")
+    self.historyTitle:SetDrawLayer(DL_TEXT)
+    self.gearTitle = style.Label(panel, 70, 24, 0, 0, 14, colors.green, nil, true, true)
+    self.gearTitle:SetText("Gear")
+    self.gearValue = style.Label(panel, 100, 24, 0, 0, 14, colors.text, TEXT_ALIGN_RIGHT, true, true)
+
+    self.shortcuts, self.activeShortcuts = {}, {}
+    for _, shortcut in ipairs({
+        {text = "Eat", key = "showEatShortcut", consumable = "food"},
+        {text = "Drink", key = "showDrinkShortcut", consumable = "drink"},
+        {text = "Repair", key = "showRepairShortcut"},
+    }) do
+        local button, label = style.Button(panel, 80, SHORTCUT_HEIGHT, 0, 0, function()
+            if shortcut.consumable then
+                hud.equipmentRepair:Close()
+                hud.consumables:Open(shortcut.consumable)
+            else
+                hud.consumables:Close()
+                hud.equipmentRepair:Toggle()
+            end
+        end, {rounded = true, stretch = true, fontSize = 14, text = colors.green})
+        label:SetText(shortcut.text)
+        self.shortcuts[#self.shortcuts + 1] = {control = button, key = shortcut.key}
+    end
+    holder:SetHandler("OnEffectivelyHidden", function()
+        hud.consumables:Close()
+        hud.equipmentRepair:Close()
+    end)
 
     local filterButton, filterLabel
     filterButton, filterLabel = style.Button(panel, 142, 20, INSET + 109, 8, function()
