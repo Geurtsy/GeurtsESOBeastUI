@@ -65,6 +65,7 @@ local function StartDiagnostics(addon, packageName)
     local namespace = "GeurtsESOBeastDiagnostics"
     local lastSample = GetFrameTimeMilliseconds()
     local lastActive, lastLoading, lastZone
+    local lastKnownZone = 0
     local guiProgress = {}
     local transitionId, transition = 0, nil
     local errors, firstErrorAt, suppressedErrors = {}, nil, 0
@@ -89,15 +90,23 @@ local function StartDiagnostics(addon, packageName)
 
     local function PlayerZone()
         local zoneIndex = GetUnitZoneIndex("player")
-        return zoneIndex and zoneIndex > 0 and GetZoneId(zoneIndex) or 0
+        local zone = zoneIndex and zoneIndex > 0 and GetZoneId(zoneIndex) or 0
+        if zone > 0 then lastKnownZone = zone end
+        return zone
     end
 
     local function Capture(event, ...)
         local context = transition and string.format("transition %d elapsed-ms %d", transitionId,
             math.max(0, GetGameTimeMilliseconds() - transition.startedAt))
-        trace.Event(event, context, "zone", PlayerZone(), "active", IsPlayerActivated(),
-            "loading", SCENE_MANAGER.isLoadingScreenShown == true, "dead", IsUnitDead("player"),
-            "combat", IsUnitInCombat("player"), "fps", math.floor(GetFramerate() + 0.5), "ping", GetLatency(), ...)
+        local active, loading = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true
+        if active and not loading then
+            trace.Event(event, context, "zone", PlayerZone(), "active", active, "loading", loading,
+                "dead", IsUnitDead("player"), "combat", IsUnitInCombat("player"),
+                "fps", math.floor(GetFramerate() + 0.5), "ping", GetLatency(), ...)
+        else
+            trace.Event(event, context, "last-zone", lastKnownZone, "active", active, "loading", loading,
+                "fps", math.floor(GetFramerate() + 0.5), "ping", GetLatency(), ...)
+        end
     end
 
     local function StartTransition(source)
@@ -175,8 +184,12 @@ local function StartDiagnostics(addon, packageName)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_CLIENT_INTERACT_RESULT, function(_, result)
         -- Interaction targets may be other players. Keep the action and result only.
-        Capture("interact-result", "result", result, "interaction-type", GetInteractionType(),
-            "crosshair-action", (GetGameCameraInteractableActionInfo()))
+        if IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown then
+            Capture("interact-result", "result", result, "interaction-type", GetInteractionType(),
+                "crosshair-action", (GetGameCameraInteractableActionInfo()))
+        else
+            Capture("interact-result", "result", result)
+        end
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_DEAD, function()
         Capture("player-dead")
@@ -214,7 +227,8 @@ local function StartDiagnostics(addon, packageName)
 
     -- The scene flag and activation state can change without a prepare-for-jump event.
     EVENT_MANAGER:RegisterForUpdate(namespace, 250, function()
-        local active, loading, zone = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true, PlayerZone()
+        local active, loading = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true
+        local zone = active and not loading and PlayerZone() or nil
         local now = GetFrameTimeMilliseconds()
         FlushExpiredErrors(now)
         if loading and not lastLoading then StartTransition("loading-screen") end
@@ -223,7 +237,7 @@ local function StartDiagnostics(addon, packageName)
             lastActive, lastLoading, lastZone = active, loading, zone
             lastSample = now
             Capture("world-state-changed")
-        elseif now - lastSample >= (loading and 2000 or 15000) then
+        elseif (active or loading) and now - lastSample >= (loading and 2000 or 15000) then
             lastSample = now
             Capture("heartbeat")
         end
