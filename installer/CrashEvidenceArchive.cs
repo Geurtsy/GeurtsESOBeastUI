@@ -12,6 +12,7 @@ internal static class CrashEvidenceArchive
     private const string HangRecord = "application-hang.json";
     private const string ApplicationErrorRecord = "application-error.json";
     private const string WindowsReport = "windows-report.json";
+    private const string ReporterObservationRecord = "reporter-observation.json";
     private const string LauncherExitRecord = "launcher-exit.json";
     private const string InstalledAddonsRecord = "installed-addons.json";
     private const int BundleLimit = 12;
@@ -32,8 +33,7 @@ internal static class CrashEvidenceArchive
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
-        DateTimeOffset? reporterAt = null, EsoApplicationError? windowsError = null,
-        DateTimeOffset? reporterClientStartedAt = null)
+        EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null)
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
@@ -45,10 +45,18 @@ internal static class CrashEvidenceArchive
             written++;
         if (windowsReportId is { } reportId && CopyWindowsReport(bundle, reportId, windowsError?.OccurredAt ?? occurredAt))
             written++;
+        if (reporter is { } observation && WriteRecord(Path.Combine(bundle, ReporterObservationRecord),
+            stream => JsonSerializer.Serialize(stream, new
+            {
+                observation.OccurredAt,
+                ClientProcessId = observation.Client?.Id,
+                observation.ClientStartedAt,
+            })))
+            written++;
         var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
-        var startedAt = exit?.StartedAt ?? windowsError?.Process.StartedAt ?? hang?.StartedAt ?? reporterClientStartedAt;
-        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporterAt?.UtcDateTime, startedAt?.UtcDateTime);
+        var startedAt = exit?.StartedAt ?? windowsError?.Process.StartedAt ?? hang?.StartedAt ?? reporter?.ClientStartedAt;
+        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime, startedAt?.UtcDateTime);
         if (written > 0) PruneBundles(archiveRoot);
         return written;
     }

@@ -214,7 +214,7 @@ internal static class EsoCrashReporter
         try
         {
             if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot, exit, hang, logCutoff, windowsReportId,
-                reporter?.OccurredAt, windowsError, reporter?.ClientStartedAt) > 0)
+                reporter, windowsError) > 0)
                 UpdaterSettings.Log("Preserved local ESO crash evidence.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

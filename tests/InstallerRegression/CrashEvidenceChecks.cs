@@ -15,6 +15,7 @@ internal static class CrashEvidenceChecks
         CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
+        CheckReporterOnly(Path.Combine(root, "reporter-only"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
     }
 
@@ -79,10 +80,10 @@ internal static class CrashEvidenceChecks
         var previous = Path.Combine(bundle, "previous-session-interface.log");
 
         var reportClient = new EsoReporterObservation(occurredAt, @"C:\Game\eso64.exe", (42, startedAt.LocalDateTime.Ticks));
-        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporterClientStartedAt: reportClient.ClientStartedAt) == 1
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporter: reportClient) == 2
             && !File.Exists(current) && File.ReadAllText(previous) == "previous client log",
             "A provisional native log written before the identified launch remained attributed to the crash.");
-        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporterClientStartedAt: reportClient.ClientStartedAt) == 0,
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporter: reportClient) == 0,
             "A log from before the known process started was captured again.");
 
         File.WriteAllText(source, "current client log");
@@ -179,6 +180,37 @@ internal static class CrashEvidenceChecks
         Console.WriteLine("Passed: refreshed full logs, bounded tails and add-on history through the matched client exit");
     }
 
+    private static void CheckReporterOnly(string archive)
+    {
+        var first = DateTimeOffset.UtcNow.AddSeconds(-10);
+        var second = first.AddSeconds(5);
+        var startedAt = first.AddMinutes(-15);
+        const string gamePath = @"C:\Private\ESO\eso64.exe";
+        var matched = new EsoReporterObservation(first, gamePath, (42, startedAt.LocalDateTime.Ticks));
+        var unmatched = new EsoReporterObservation(second, gamePath, null);
+
+        Require(CrashEvidenceArchive.Capture(null, first, archive, reporter: matched) == 1
+            && CrashEvidenceArchive.Capture(null, second, archive, reporter: unmatched) == 1,
+            "Reporter-only crashes without an ESO profile were discarded or deduplicated.");
+        Require(CrashEvidenceArchive.Capture(null, first, archive, reporter: matched) == 0,
+            "An archive retry rewrote the same reporter observation.");
+
+        var bundles = Directory.GetDirectories(archive).Order(StringComparer.Ordinal).ToArray();
+        Require(bundles.Length == 2, "Expected one local bundle per distinct reporter observation.");
+        var contents = File.ReadAllText(Path.Combine(bundles[0], "reporter-observation.json"));
+        using var firstRecord = JsonDocument.Parse(contents);
+        using var secondRecord = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundles[1], "reporter-observation.json")));
+        Require(firstRecord.RootElement.GetProperty("OccurredAt").GetDateTimeOffset() == first
+            && firstRecord.RootElement.GetProperty("ClientProcessId").GetInt32() == 42
+            && firstRecord.RootElement.GetProperty("ClientStartedAt").GetDateTimeOffset() == startedAt
+            && !contents.Contains("Private", StringComparison.Ordinal)
+            && secondRecord.RootElement.GetProperty("OccurredAt").GetDateTimeOffset() == second
+            && secondRecord.RootElement.GetProperty("ClientProcessId").ValueKind == JsonValueKind.Null
+            && secondRecord.RootElement.GetProperty("ClientStartedAt").ValueKind == JsonValueKind.Null,
+            "A reporter archive lost its timestamp or misattributed the game process.");
+        Console.WriteLine("Passed: retained separate local reporter observations without dumps, files, or known game processes");
+    }
+
     private static void CheckReporterProcessMatch(string root)
     {
         var reporterAt = new DateTimeOffset(2026, 12, 10, 1, 56, 29, TimeSpan.FromHours(8));
@@ -211,11 +243,12 @@ internal static class CrashEvidenceChecks
         File.WriteAllText(earlierDump, "native crash dump");
         File.SetCreationTimeUtc(earlierDump, reporterAt.UtcDateTime.AddSeconds(-12));
         File.SetLastWriteTimeUtc(earlierDump, reporterAt.UtcDateTime.AddSeconds(-12));
-        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit, reporterAt: reporterAt) == 2,
+        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit, reporter: reporter) == 3,
             "The matched crash bundle did not preserve both the early dump and the client exit.");
         var bundle = Directory.GetDirectories(archive).Single();
         Require(File.Exists(Path.Combine(bundle, Path.GetFileName(earlierDump)))
-            && File.Exists(Path.Combine(bundle, "process-exit.json")),
+            && File.Exists(Path.Combine(bundle, "process-exit.json"))
+            && File.Exists(Path.Combine(bundle, "reporter-observation.json")),
             "The early dump and later client exit were not archived together.");
         Console.WriteLine("Passed: correlated the delayed ESO exit using the reporter's observed game process");
     }
