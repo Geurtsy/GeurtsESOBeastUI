@@ -6,17 +6,18 @@ local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
 log.defaultLimit = DEFAULT_LIMIT
 local WIDTH, INSET, HISTORY_HEADER, ROW_HEIGHT, DEFAULT_ROWS = 380, 12, 34, 22, 7
-local MANAGER_HEADER, SHORTCUT_HEIGHT, SHORTCUT_GAP, GEAR_HEIGHT = 40, 31, 10, 31
+local MANAGER_HEADER, SHORTCUT_HEIGHT, SHORTCUT_GAP = 40, 31, 10
+local READOUT_HEIGHT, READOUT_LABEL_HEIGHT, READOUT_FONT_SIZE = 31, 24, 14
 local MIN_DOCK_WIDTH = 275
 local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 5, 1
 local DIVIDER_SPACE = 2 * DIVIDER_PADDING + DIVIDER_HEIGHT
 local FOOTER_HEIGHT, FOOTER_GAP, EXPAND_WIDTH = 29, 6, 74
-local READOUT_HEIGHT, READOUT_ROW_HEIGHT, CURRENCY_ROW_Y = 44, 19, 20
-local CURRENCY_PICKER_WIDTH, CURRENCY_WIDTH, CURRENCY_NEXT_WIDTH = 88, 72, 19
+local CURRENCY_HEADER, CURRENCY_ROW_HEIGHT, CURRENCY_WIDTH, CURRENCY_PICKER_WIDTH = 27, 19, 72, 76
 local LIST_HEIGHT = ROW_HEIGHT * DEFAULT_ROWS
-local LIST_START = HISTORY_HEADER + READOUT_HEIGHT
-local HEIGHT = LIST_START + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
-local MIN_HEIGHT = LIST_START + 3 * ROW_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
+-- Saved heights already include the original two readout rows.
+local SAVED_READOUT_SPACE = 44
+local HEIGHT = HISTORY_HEADER + SAVED_READOUT_SPACE + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
+local MIN_HEIGHT = HEIGHT - (DEFAULT_ROWS - 3) * ROW_HEIGHT
 local XP_ICON = "EsoUI/Art/Icons/Icon_Experience.dds"
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PULSE_BEATS = 3
@@ -102,44 +103,27 @@ local function StorageUsage(bag, extraBag)
 end
 
 function log:RefreshStorageReadouts()
-    self.bagUsage:SetText("Bag " .. StorageUsage(BAG_BACKPACK))
-    self.bankUsage:SetText("Bank " .. StorageUsage(BAG_BANK, BAG_SUBSCRIBER_BANK))
+    self.bagUsage:SetText(StorageUsage(BAG_BACKPACK))
+    self.bankUsage:SetText(StorageUsage(BAG_BANK, BAG_SUBSCRIBER_BANK))
 end
 
-function log:RefreshCurrencyReadouts(focusCurrency)
-    local currencies, focusIndex = {}, nil
+function log:RefreshCurrencySelection()
+    local currencies = {}
     for _, currency in ipairs(WalletCurrencies()) do
         if self.settings.lootLogDisplayedCurrencies[currency] then
             currencies[#currencies + 1] = currency
-            if currency == focusCurrency then focusIndex = #currencies end
         end
     end
+    self.currencies = currencies
+    self:Anchor()
+end
 
-    local contentWidth = self.width - 2 * INSET
-    local pickerSpace = CURRENCY_PICKER_WIDTH + FOOTER_GAP
-    local balanceWidth = contentWidth - pickerSpace
-    if #currencies > math.floor(balanceWidth / CURRENCY_WIDTH) then
-        balanceWidth = balanceWidth - CURRENCY_NEXT_WIDTH - 2
-    end
-    local perPage = math.max(1, math.floor(balanceWidth / CURRENCY_WIDTH))
-    self.currencyPageCount = math.max(1, math.ceil(#currencies / perPage))
-    if focusIndex then self.currencyPage = math.ceil(focusIndex / perPage) end
-    self.currencyPage = math.min(self.currencyPage, self.currencyPageCount)
-    self.currencyNext:SetHidden(not self.cursorMode or self.currencyPageCount <= 1)
-
-    local first = (self.currencyPage - 1) * perPage
-    local startX, availableSlots = pickerSpace, perPage
-    if not self.cursorMode then
-        startX = 0
-        availableSlots = math.floor(contentWidth / CURRENCY_WIDTH)
-        first = math.min(first, math.max(0, #currencies - availableSlots))
-    end
-    local visibleCount = math.min(availableSlots, #currencies - first)
-    for index = 1, visibleCount do
+function log:RefreshCurrencyReadouts()
+    for index, currency in ipairs(self.currencies) do
         local label = self.currencyLabels[index]
         if not label then
             local style = self.style
-            label = style.Label(self.currencyRow, CURRENCY_WIDTH - 3, READOUT_ROW_HEIGHT, 0, 0, 11,
+            label = style.Label(self.currencyGrid, CURRENCY_WIDTH - 3, CURRENCY_ROW_HEIGHT, 0, 0, 11,
                 style.colors.gold, nil, true, true)
             label:SetDrawLayer(DL_TEXT)
             label:SetMouseEnabled(true)
@@ -148,14 +132,15 @@ function log:RefreshCurrencyReadouts(focusCurrency)
             end)
             self.currencyLabels[index] = label
         end
-        local currency = currencies[first + index]
         if currency ~= label.currency then HideTooltip(label) end
         label.currency = currency
-        self.style.Anchor(label, TOPLEFT, self.currencyRow, startX + (index - 1) * CURRENCY_WIDTH, 0)
+        local column = (index - 1) % self.currencyColumns
+        local row = math.floor((index - 1) / self.currencyColumns)
+        self.style.Anchor(label, TOPLEFT, self.currencyGrid, column * CURRENCY_WIDTH, row * CURRENCY_ROW_HEIGHT)
         label:SetText(zo_iconFormat(GetCurrencyKeyboardIcon(currency), 14, 14) .. " " .. CurrencyBalance(currency, true))
         label:SetHidden(false)
     end
-    for index = visibleCount + 1, #self.currencyLabels do
+    for index = #self.currencies + 1, #self.currencyLabels do
         self.currencyLabels[index]:SetHidden(true)
     end
 end
@@ -408,7 +393,7 @@ function log:RegisterEvents()
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_COMBAT_STATE, UpdateCombatState)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ACTIVATED, function()
         UpdateCombatState(nil, IsUnitInCombat("player"))
-        self:RefreshCurrencyReadouts()
+        self:RefreshCurrencySelection()
         if self.visible then self:RefreshStorageReadouts() end
     end)
     UpdateCombatState(nil, IsUnitInCombat("player"))
@@ -514,7 +499,7 @@ function log:CreateRow(index)
     return row
 end
 
-function log:UpdateInventorySections()
+function log:UpdateInventorySections(width)
     local activeShortcuts = self.activeShortcuts
     ZO_ClearNumericallyIndexedTable(activeShortcuts)
     local hasShortcuts = false
@@ -525,14 +510,18 @@ function log:UpdateInventorySections()
         shortcut.control:SetHidden(not visible)
         if visible then activeShortcuts[#activeShortcuts + 1] = shortcut.control end
     end
-    self.gearTop = MANAGER_HEADER + (#activeShortcuts > 0 and SHORTCUT_HEIGHT + SHORTCUT_GAP or 0)
+    local shortcutSpace = hasShortcuts and SHORTCUT_HEIGHT + SHORTCUT_GAP or 0
+    self.gearTop = MANAGER_HEADER + (self.cursorMode and shortcutSpace or 0)
     local showGear = self.settings.showUpkeepGear
     self.gearTitle:SetHidden(not showGear)
     self.gearValue:SetHidden(not showGear)
-    local gearSpace = showGear and GEAR_HEIGHT or 0
-    self.inventoryHeight = self.gearTop + gearSpace
-    self.preferredInventoryHeight = MANAGER_HEADER + (hasShortcuts and SHORTCUT_HEIGHT + SHORTCUT_GAP or 0) + gearSpace
-    self.listTop = self.inventoryHeight + LIST_START
+    self.storageTop = self.gearTop + (showGear and READOUT_HEIGHT or 0)
+    self.currencyTop = self.storageTop + 2 * READOUT_HEIGHT
+    self.currencyColumns = math.max(1, math.floor((width - 2 * INSET) / CURRENCY_WIDTH))
+    self.currencyGridHeight = math.ceil(#self.currencies / self.currencyColumns) * CURRENCY_ROW_HEIGHT
+    self.historyTop = self.currencyTop + CURRENCY_HEADER + self.currencyGridHeight + FOOTER_GAP
+    self.listTop = self.historyTop + HISTORY_HEADER
+    self.preferredInventoryHeight = self.historyTop + (self.cursorMode and 0 or shortcutSpace) - SAVED_READOUT_SPACE
 
     self.filterButton:SetHidden(not (self.cursorMode and self.settings.showLootHistoryFilter))
     self.clear:SetHidden(not self.cursorMode)
@@ -560,20 +549,25 @@ function log:LayoutWidth(width)
             anchor(button, TOPLEFT, panel, INSET + (index - 1) * (buttonWidth + SHORTCUT_GAP), MANAGER_HEADER)
         end
     end
-    self.gearValue:SetWidth(contentWidth - 78)
-    anchor(self.gearTitle, TOPLEFT, panel, INSET + 2, self.gearTop)
-    anchor(self.gearValue, TOPLEFT, panel, INSET + 78, self.gearTop)
+    local function AnchorReadout(title, value, y)
+        anchor(title, TOPLEFT, panel, INSET + 2, y)
+        anchor(value, TOPLEFT, panel, INSET + 78, y)
+        value:SetWidth(contentWidth - 78)
+    end
+    AnchorReadout(self.gearTitle, self.gearValue, self.gearTop)
+    AnchorReadout(self.bagTitle, self.bagUsage, self.storageTop)
+    AnchorReadout(self.bankTitle, self.bankUsage, self.storageTop + READOUT_HEIGHT)
+    anchor(self.currencyTitle, TOPLEFT, panel, INSET + 2, self.currencyTop)
+    anchor(self.currencyPicker, TOPLEFT, panel, width - INSET - CURRENCY_PICKER_WIDTH, self.currencyTop + 2)
+    anchor(self.currencyGrid, TOPLEFT, panel, INSET, self.currencyTop + CURRENCY_HEADER)
+    self.currencyGrid:SetWidth(contentWidth)
+    self.currencyGrid:SetHeight(self.currencyGridHeight)
 
     local filterWidth = math.min(142, contentWidth - 109 - 61 - 6)
     self.filterButton:SetWidth(filterWidth)
-    anchor(self.historyTitle, TOPLEFT, panel, INSET + 2, self.inventoryHeight + 7)
-    anchor(self.filterButton, TOPLEFT, panel, width - INSET - 61 - 6 - filterWidth, self.inventoryHeight + 8)
-    anchor(self.clear, TOPLEFT, panel, width - INSET - 61, self.inventoryHeight + 8)
-    local readoutY = self.inventoryHeight + HISTORY_HEADER
-    anchor(self.bagUsage, TOPLEFT, panel, INSET + 2, readoutY)
-    anchor(self.bankUsage, TOPLEFT, panel, INSET + 110, readoutY)
-    anchor(self.currencyRow, TOPLEFT, panel, INSET, readoutY + CURRENCY_ROW_Y)
-    self.currencyRow:SetWidth(contentWidth)
+    anchor(self.historyTitle, TOPLEFT, panel, INSET + 2, self.historyTop + 7)
+    anchor(self.filterButton, TOPLEFT, panel, width - INSET - 61 - 6 - filterWidth, self.historyTop + 8)
+    anchor(self.clear, TOPLEFT, panel, width - INSET - 61, self.historyTop + 8)
     anchor(self.empty, TOPLEFT, panel, INSET, self.listTop)
     anchor(self.scrollTrack, TOPLEFT, panel, width - INSET - 6, self.listTop + 2)
     anchor(self.scroll, TOPLEFT, panel, width - INSET - 11, self.listTop + 2)
@@ -647,17 +641,21 @@ function log:Anchor()
     local layout = hud.panelLayout
     local scale = layout:Scale("loot") * layout:ModeScale()
     local dockWidth = self.dockWidth
-    local previousWidth, previousCursorMode = self.width, self.cursorMode
     self.cursorMode = IsGameCameraUIModeActive()
-    self:UpdateInventorySections()
+    if dockWidth then scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH) end
+    local width = dockWidth and dockWidth / scale or WIDTH
+    self:UpdateInventorySections(width)
     if dockWidth then
-        scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH, self.dockHeight / (MIN_HEIGHT + self.preferredInventoryHeight))
+        local fittedScale = math.min(scale, self.dockHeight / (MIN_HEIGHT + self.preferredInventoryHeight))
+        if fittedScale < scale then
+            scale = fittedScale
+            width = dockWidth / scale
+            self:UpdateInventorySections(width)
+        end
     end
     panel:SetScale(scale)
-    self:LayoutWidth(dockWidth and dockWidth / scale or WIDTH)
-    if self.width ~= previousWidth or self.cursorMode ~= previousCursorMode then
-        self:RefreshCurrencyReadouts()
-    end
+    self:LayoutWidth(width)
+    self:RefreshCurrencyReadouts()
     self:LayoutHeight()
     panel:ClearAnchors()
     if self.dock then
@@ -692,7 +690,7 @@ function log:Initialize(parent, settings, style, expand)
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
     if type(settings.lootLogEntries) ~= "table" then settings.lootLogEntries = {} end
     if type(settings.lootLogDisplayedCurrencies) ~= "table" then settings.lootLogDisplayedCurrencies = {[CURT_MONEY] = true} end
-    self.currencyLabels, self.currencyPage = {}, 1
+    self.currencyLabels = {}
     self.entries = settings.lootLogEntries
     self.combatSession = self.entries[1] and self.entries[1].combatSession or 0
     self.inCombat = false
@@ -719,9 +717,21 @@ function log:Initialize(parent, settings, style, expand)
     self.historyTitle = style.Label(panel, 98, 22, INSET + 2, 7, 15, colors.green, nil, true, true)
     self.historyTitle:SetText("Loot Log")
     self.historyTitle:SetDrawLayer(DL_TEXT)
-    self.gearTitle = style.Label(panel, 70, 24, 0, 0, 14, colors.green, nil, true, true)
-    self.gearTitle:SetText("Gear")
-    self.gearValue = style.Label(panel, 100, 24, 0, 0, 14, colors.text, TEXT_ALIGN_RIGHT, true, true)
+    local function CreateReadoutTitle(text)
+        local label = style.Label(panel, 90, READOUT_LABEL_HEIGHT, 0, 0, READOUT_FONT_SIZE, colors.green, nil, true, true)
+        label:SetText(text)
+        label:SetDrawLayer(DL_TEXT)
+        return label
+    end
+    local function CreateReadoutValue()
+        local label = style.Label(panel, 100, READOUT_LABEL_HEIGHT, 0, 0, READOUT_FONT_SIZE, colors.text, TEXT_ALIGN_RIGHT, true, true)
+        label:SetDrawLayer(DL_TEXT)
+        return label
+    end
+    self.gearTitle, self.gearValue = CreateReadoutTitle("Gear:"), CreateReadoutValue()
+    self.bagTitle, self.bagUsage = CreateReadoutTitle("Bag:"), CreateReadoutValue()
+    self.bankTitle, self.bankUsage = CreateReadoutTitle("Bank:"), CreateReadoutValue()
+    self.currencyTitle = CreateReadoutTitle("Currency")
 
     self.shortcuts, self.activeShortcuts = {}, {}
     for _, shortcut in ipairs({
@@ -784,14 +794,14 @@ function log:Initialize(parent, settings, style, expand)
         self:ScrollTo(self.offset - delta)
     end
     panel:SetHandler("OnMouseWheel", self.onWheel)
-    self.empty = style.Label(panel, WIDTH - 2 * INSET, LIST_HEIGHT, INSET, LIST_START, 12,
+    self.empty = style.Label(panel, WIDTH - 2 * INSET, LIST_HEIGHT, INSET, HISTORY_HEADER, 12,
         colors.muted, TEXT_ALIGN_CENTER, false, true)
     self.empty:SetDrawLayer(DL_TEXT)
     self.empty:SetText("No loot recorded yet")
 
-    self.scrollTrack = style.Backdrop(panel, 2, LIST_HEIGHT - 4, WIDTH - INSET - 6, LIST_START + 2,
+    self.scrollTrack = style.Backdrop(panel, 2, LIST_HEIGHT - 4, WIDTH - INSET - 6, HISTORY_HEADER + 2,
         colors.border, colors.border)
-    self.scroll = CreateSlider(style, panel, 12, LIST_HEIGHT - 4, WIDTH - INSET - 11, LIST_START + 2, ORIENTATION_VERTICAL)
+    self.scroll = CreateSlider(style, panel, 12, LIST_HEIGHT - 4, WIDTH - INSET - 11, HISTORY_HEADER + 2, ORIENTATION_VERTICAL)
     self.scroll:SetValueStep(1)
     self.scroll:SetHandler("OnValueChanged", function(_, value)
         if not self.syncingScroll then self:ScrollTo(value) end
@@ -830,15 +840,9 @@ function log:Initialize(parent, settings, style, expand)
         ZO_Tooltips_ShowTextTooltip(owner, TOP, "Keep 10–500 entries. Older entries are removed when the log reaches the limit.")
     end)
 
-    self.bagUsage = style.Label(panel, 104, READOUT_ROW_HEIGHT, 0, 0, 11, colors.text, nil, false, true)
-    self.bankUsage = style.Label(panel, 128, READOUT_ROW_HEIGHT, 0, 0, 11, colors.text, nil, false, true)
-    self.bagUsage:SetDrawLayer(DL_TEXT)
-    self.bankUsage:SetDrawLayer(DL_TEXT)
-
-    local currencyRow = style.Control(panel, CT_CONTROL, WIDTH - 2 * INSET, READOUT_ROW_HEIGHT, 0, 0)
-    self.currencyRow = currencyRow
+    self.currencyGrid = style.Control(panel, CT_CONTROL, WIDTH - 2 * INSET, CURRENCY_ROW_HEIGHT, 0, 0)
     local currencyPicker, currencyPickerLabel
-    currencyPicker, currencyPickerLabel = style.Button(currencyRow, CURRENCY_PICKER_WIDTH, READOUT_ROW_HEIGHT, 0, 0, function()
+    currencyPicker, currencyPickerLabel = style.Button(panel, CURRENCY_PICKER_WIDTH, CURRENCY_ROW_HEIGHT, 0, 0, function()
         if IsMenuVisible() and GetMenuOwner() == currencyPicker then
             ClearMenu()
             return
@@ -847,27 +851,15 @@ function log:Initialize(parent, settings, style, expand)
         for _, currency in ipairs(WalletCurrencies()) do
             local menuItem = AddMenuItem(CurrencyName(currency), function(_, checked)
                 settings.lootLogDisplayedCurrencies[currency] = checked or nil
-                self:RefreshCurrencyReadouts(checked and currency or nil)
+                self:RefreshCurrencySelection()
             end, MENU_ADD_OPTION_CHECKBOX, "ZoFontGame")
             UpdateMenuItemState(menuItem, settings.lootLogDisplayedCurrencies[currency] == true)
         end
         ShowMenu(currencyPicker, nil, MENU_TYPE_MULTISELECT_COMBO_BOX)
     end, {rounded = true, stretch = true})
     self.currencyPicker = currencyPicker
-    currencyPickerLabel:SetText("Currency ▾")
-
-    local nextLabel
-    self.currencyNext, nextLabel = style.Button(currencyRow, CURRENCY_NEXT_WIDTH, READOUT_ROW_HEIGHT, 0, 0, function()
-        self.currencyPage = self.currencyPage % self.currencyPageCount + 1
-        self:RefreshCurrencyReadouts()
-    end, {rounded = true})
-    self.currencyNext:ClearAnchors()
-    self.currencyNext:SetAnchor(TOPRIGHT, currencyRow, TOPRIGHT)
-    nextLabel:SetText("›")
-    BindTooltip(self.currencyNext, function(owner)
-        ZO_Tooltips_ShowTextTooltip(owner, TOP, string.format("More balances (%d/%d)", self.currencyPage, self.currencyPageCount))
-    end)
-    self:Anchor()
+    currencyPickerLabel:SetText("Select ▾")
+    self:RefreshCurrencySelection()
     self:RegisterEvents()
 end
 
