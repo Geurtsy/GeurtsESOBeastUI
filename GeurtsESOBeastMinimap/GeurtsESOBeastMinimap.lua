@@ -1801,8 +1801,12 @@ local function UpdateMinimap(worldReady)
     end
     local project, measureDistance
     -- Read the player's map type after synchronization, before using world coordinates.
-    if worldReady and not IsUnitInDungeon("player") and GetMapContentType() ~= MAP_CONTENT_DUNGEON then
-        project, measureDistance = worldGuide.CreateProjector(px, py)
+    if worldReady then
+        if GetCurrentZoneHouseId() ~= 0 then
+            trace.Sample("world-projection-skipped", "context", "housing")
+        elseif not IsUnitInDungeon("player") and GetMapContentType() ~= MAP_CONTENT_DUNGEON then
+            project, measureDistance = worldGuide.CreateProjector(px, py)
+        end
     end
     pan.playerX, pan.playerY, pan.heading, pan.measureDistance = px, py, heading, measureDistance
     pan.Draw()
