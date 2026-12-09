@@ -4,6 +4,7 @@ local log = hud.lootLog
 local trace = GeurtsESOBeast.log.For("HUD", "LootLog")
 
 local NAME = "GeurtsWoodlandLootLog"
+local STORAGE_UPDATE = NAME .. "StorageReadouts"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
 log.defaultLimit = DEFAULT_LIMIT
 local WIDTH, INSET, HISTORY_HEADER, ROW_HEIGHT, DEFAULT_ROWS = 380, 12, 34, 22, 7
@@ -104,8 +105,10 @@ local function StorageUsage(bag, extraBag)
 end
 
 function log:RefreshStorageReadouts()
+    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return false end
     self.bagUsage:SetText(StorageUsage(BAG_BACKPACK))
     self.bankUsage:SetText(StorageUsage(BAG_BANK, BAG_SUBSCRIBER_BANK))
+    return true
 end
 
 function log:RefreshCurrencySelection()
@@ -412,15 +415,29 @@ function log:RegisterEvents()
     end
     hud.RegisterInventoryEvent(NAME, BAG_BACKPACK, RecordItem, true)
     hud.RegisterInventoryEvent(NAME, BAG_VIRTUAL, RecordItem, true)
-    local function RefreshStorage()
-        if self.visible then self:RefreshStorageReadouts() end
+    local function QueueStorageRefresh()
+        if not self.visible then return end
+        local pending = self.pendingStorageEvents
+        self.pendingStorageEvents = (pending or 0) + 1
+        if pending then return end
+        EVENT_MANAGER:RegisterForUpdate(STORAGE_UPDATE, 50, function()
+            EVENT_MANAGER:UnregisterForUpdate(STORAGE_UPDATE)
+            local count = self.pendingStorageEvents
+            self.pendingStorageEvents = nil
+            if not count or not self.visible then return end
+            if self:RefreshStorageReadouts() then
+                trace.Sample("storage-readouts-refreshed", "events", count)
+            else
+                trace.Sample("storage-readouts-skipped", "reason", "world-transition", "events", count)
+            end
+        end)
     end
     for _, bag in ipairs({BAG_BACKPACK, BAG_BANK, BAG_SUBSCRIBER_BANK}) do
-        hud.RegisterInventoryEvent(NAME .. "Storage", bag, RefreshStorage, false)
+        hud.RegisterInventoryEvent(NAME .. "Storage", bag, QueueStorageRefresh, false)
     end
     for _, event in ipairs({EVENT_INVENTORY_FULL_UPDATE, EVENT_INVENTORY_BOUGHT_BAG_SPACE,
         EVENT_INVENTORY_BOUGHT_BANK_SPACE, EVENT_OPEN_BANK}) do
-        EVENT_MANAGER:RegisterForEvent(NAME, event, RefreshStorage)
+        EVENT_MANAGER:RegisterForEvent(NAME, event, QueueStorageRefresh)
     end
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_QUEST_TOOL_UPDATED, function(_, _, quest, change, icon, _, name)
         self:Record("Quest item", name, change, icon, quest)
@@ -886,6 +903,10 @@ function log:SetVisible(visible)
         self:RebuildView()
         self:Render()
     else
+        if self.pendingStorageEvents then
+            self.pendingStorageEvents = nil
+            EVENT_MANAGER:UnregisterForUpdate(STORAGE_UPDATE)
+        end
         self:StopPulse()
         self.face:SetHandler("OnUpdate", nil)
     end
