@@ -65,6 +65,15 @@ local function StartDiagnostics(addon)
     local namespace = "GeurtsESOBeastDiagnostics"
     local lastSample = GetFrameTimeMilliseconds()
     local lastActive, lastLoading, lastZone
+    local lastError, lastErrorCode, lastErrorAt
+    local repeatedErrors, errorWindowMs = 0, 2000
+
+    local function FlushRepeatedErrors()
+        if repeatedErrors > 0 then
+            trace.Event("lua-error-repeated", "code", lastErrorCode, "additional-occurrences", repeatedErrors)
+            repeatedErrors = 0
+        end
+    end
 
     local function PlayerZone()
         local zoneIndex = GetUnitZoneIndex("player")
@@ -99,6 +108,12 @@ local function StartDiagnostics(addon)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_START_FAST_TRAVEL_INTERACTION, function(_, nodeIndex)
         Capture("fast-travel-opened", "node", nodeIndex)
     end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_END_FAST_TRAVEL_INTERACTION, function()
+        Capture("fast-travel-closed")
+    end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
+        Capture("combat-state-changed", "in-combat", inCombat)
+    end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_CLIENT_INTERACT_RESULT, function(_, result)
         -- Interaction targets may be other players. Keep the action and result only.
         Capture("interact-result", "result", result, "interaction-type", GetInteractionType(),
@@ -115,16 +130,27 @@ local function StartDiagnostics(addon)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LUA_ERROR, function(_, message, errorCode)
         local origin = type(message) == "string" and message:match("user:/AddOns/([^/]+)/")
-        if origin ~= "GeurtsWoodlandHUD" and origin ~= "GeurtsESOBeastMinimap" and origin ~= "GeurtsBuildSnapshot" then
+        if origin ~= "GeurtsWoodlandHUD" and origin ~= "GeurtsESOBeastMinimap"
+            and origin ~= "GeurtsBuildSnapshot" and origin ~= "GeurtsESOBeastPerformance" then
             return
         end
-        Capture("lua-error", "addon", origin, "code", errorCode, message:match("^[^\r\n]*"):sub(1, 240))
+        local firstLine = message:match("^[^\r\n]*"):sub(1, 240)
+        local now = GetFrameTimeMilliseconds()
+        if firstLine == lastError and errorCode == lastErrorCode and now - lastErrorAt < errorWindowMs then
+            repeatedErrors = repeatedErrors + 1
+            return
+        end
+        FlushRepeatedErrors()
+        lastError, lastErrorCode, lastErrorAt = firstLine, errorCode, now
+        -- Report it without querying world state inside the engine's Lua-error handler.
+        trace.Event("lua-error", "addon", origin, "code", errorCode, firstLine)
     end)
 
     -- The scene flag and activation state can change without a prepare-for-jump event.
     EVENT_MANAGER:RegisterForUpdate(namespace, 250, function()
         local active, loading, zone = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true, PlayerZone()
         local now = GetFrameTimeMilliseconds()
+        if repeatedErrors > 0 and now - lastErrorAt >= errorWindowMs then FlushRepeatedErrors() end
         if active ~= lastActive or loading ~= lastLoading or zone ~= lastZone then
             lastActive, lastLoading, lastZone = active, loading, zone
             lastSample = now

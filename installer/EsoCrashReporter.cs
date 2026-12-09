@@ -12,6 +12,7 @@ internal static class EsoCrashReporter
     private const string EsoCrashes = "*[System[Provider[@Name='Application Error'] and EventID=1000] and " +
         "EventData[Data[@Name='AppName']='eso64.exe' or Data[@Name='AppName']='eso.exe']]";
     private static readonly string Outbox = Path.Combine(UpdaterSettings.DataDirectory, "CrashReports");
+    private static readonly string EvidenceRoot = Path.Combine(UpdaterSettings.DataDirectory, "CrashEvidence");
 
     internal static async Task RunAsync(int session, CancellationToken stopping)
     {
@@ -39,6 +40,13 @@ internal static class EsoCrashReporter
         using var github = new GitHubCrashIssues();
         var events = new ConcurrentQueue<CrashSummary>();
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
+        var evidence = new Dictionary<DateTimeOffset, DateTimeOffset>();
+
+        void ScheduleEvidence(DateTimeOffset occurredAt, DateTimeOffset observedAt)
+        {
+            if (!evidence.Keys.Any(time => (time - occurredAt).Duration() <= TimeSpan.FromSeconds(3)))
+                evidence[occurredAt] = observedAt.AddSeconds(15);
+        }
         EventLogWatcher? windows = null;
         CancellationTokenSource? enabled = null;
         var upload = Task.CompletedTask;
@@ -63,6 +71,7 @@ internal static class EsoCrashReporter
                         enabled.Dispose();
                         enabled = null;
                         events.Clear();
+                        evidence.Clear();
                         reporter = null;
                     }
                     continue;
@@ -82,14 +91,28 @@ internal static class EsoCrashReporter
                 foreach (var current in FindEsoReporters(session))
                 {
                     if (seenReporters.Add((current.Id, current.Started)) && now - lastGame < TimeSpan.FromMinutes(1))
-                        reporter = CrashSummary.Create(now, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                    {
+                        var occurredAt = new DateTimeOffset(current.Started);
+                        reporter = CrashSummary.Create(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                        ScheduleEvidence(occurredAt, now);
+                    }
                 }
                 seenReporters.RemoveWhere(process => now.UtcDateTime - process.Started > TimeSpan.FromDays(1));
 
                 while (events.TryPeek(out var report) && TryQueue(report))
                 {
                     lastWindowsCrash = report.OccurredAt;
+                    ScheduleEvidence(report.OccurredAt, now);
                     events.TryDequeue(out _);
+                }
+                foreach (var (occurredAt, retryUntil) in evidence.ToArray())
+                {
+                    if (now >= retryUntil)
+                    {
+                        evidence.Remove(occurredAt);
+                        continue;
+                    }
+                    TryCaptureEvidence(settings, occurredAt);
                 }
                 if (reporter is not null && now - reporter.OccurredAt > TimeSpan.FromSeconds(30))
                 {
@@ -114,6 +137,19 @@ internal static class EsoCrashReporter
                 await upload;
                 enabled.Dispose();
             }
+        }
+    }
+
+    private static void TryCaptureEvidence(UpdaterSettings settings, DateTimeOffset occurredAt)
+    {
+        try
+        {
+            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot) > 0)
+                UpdaterSettings.Log("Preserved local ESO crash evidence.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UpdaterSettings.Log($"Could not preserve local ESO crash evidence. {error.GetType().Name}");
         }
     }
 

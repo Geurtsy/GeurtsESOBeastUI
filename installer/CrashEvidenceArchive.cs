@@ -1,0 +1,132 @@
+using System.Globalization;
+
+namespace GeurtsESOBeastUI;
+
+internal static class CrashEvidenceArchive
+{
+    private const string BundleFormat = "yyyyMMdd-HHmmss.fff";
+    private const int BundleLimit = 12;
+    private const int DumpLimit = 64 * 1024 * 1024;
+    private const int LogLimit = 8 * 1024 * 1024;
+    private static readonly string[] SessionFiles =
+    [
+        Path.Combine("Logs", "interface.log"),
+        Path.Combine("Logs", "client.log"),
+        Path.Combine("SavedVariables", "LibDebugLogger.lua"),
+    ];
+
+    internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot)
+    {
+        if (addOnsPath is null || !string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(addOnsPath)),
+            "AddOns", StringComparison.OrdinalIgnoreCase)) return 0;
+
+        var profile = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(addOnsPath));
+        if (profile is null || !File.Exists(Path.Combine(profile, "UserSettings.txt"))) return 0;
+
+        var utc = occurredAt.UtcDateTime;
+        var bundle = Path.Combine(archiveRoot, utc.ToString(BundleFormat, CultureInfo.InvariantCulture));
+        var written = 0;
+        var errors = Path.Combine(profile, "Errors");
+        if (Directory.Exists(errors))
+        {
+            var recent = new DirectoryInfo(errors).EnumerateFiles()
+                .Where(file => IsReporterFile(file) && InTimeRange(file, utc.AddSeconds(-15), utc.AddSeconds(10)))
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .Take(4);
+            foreach (var file in recent)
+            {
+                var target = Path.Combine(bundle, file.Name);
+                if (CopySnapshot(file, target, DumpLimit)) written++;
+            }
+        }
+
+        foreach (var relative in SessionFiles)
+        {
+            var file = new FileInfo(Path.Combine(profile, relative));
+            // The active client replaces these logs when it restarts.
+            if (file.Exists && InTimeRange(file, utc.AddHours(-4), utc)
+                && CopySnapshot(file, Path.Combine(bundle, file.Name), LogLimit))
+                written++;
+        }
+
+        if (written > 0) PruneBundles(archiveRoot);
+        return written;
+    }
+
+    private static bool IsReporterFile(FileInfo file) =>
+        (file.Extension.Equals(".dmp", StringComparison.OrdinalIgnoreCase)
+            || file.Extension.Equals(".extra", StringComparison.OrdinalIgnoreCase))
+        && Guid.TryParseExact(Path.GetFileNameWithoutExtension(file.Name), "D", out _);
+
+    private static bool InTimeRange(FileInfo file, DateTime start, DateTime end) =>
+        file.LastWriteTimeUtc >= start && file.LastWriteTimeUtc <= end;
+
+    private static bool CopySnapshot(FileInfo file, string target, long limit)
+    {
+        string? temporary = null;
+        try
+        {
+            if (File.Exists(target) || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            var length = file.Length;
+            if (length <= 0 || length > limit) return false;
+            var writtenAt = file.LastWriteTimeUtc;
+            using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (input.Length != length) return false;
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            temporary = target + $".{Guid.NewGuid():N}.tmp";
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
+            {
+                Span<byte> bytes = stackalloc byte[32 * 1024];
+                var remaining = length;
+                while (remaining > 0)
+                {
+                    var count = input.Read(bytes[..(int)Math.Min(bytes.Length, remaining)]);
+                    if (count == 0) return false;
+                    output.Write(bytes[..count]);
+                    remaining -= count;
+                }
+            }
+            if (input.Length != length || (File.Exists(file.FullName) && File.GetLastWriteTimeUtc(file.FullName) != writtenAt))
+                return false;
+            File.SetLastWriteTimeUtc(temporary, writtenAt);
+            File.Move(temporary, target);
+            temporary = null;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try { File.Delete(temporary); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    private static void PruneBundles(string archiveRoot)
+    {
+        var expired = new DirectoryInfo(archiveRoot).EnumerateDirectories()
+            .Where(directory => (directory.Attributes & FileAttributes.ReparsePoint) == 0
+                && DateTime.TryParseExact(directory.Name, BundleFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            .OrderByDescending(directory => directory.Name, StringComparer.Ordinal)
+            .Skip(BundleLimit);
+        foreach (var directory in expired)
+        {
+            try
+            {
+                foreach (var file in directory.EnumerateFiles())
+                {
+                    if (IsReporterFile(file) || SessionFiles.Any(path =>
+                        string.Equals(Path.GetFileName(path), file.Name, StringComparison.OrdinalIgnoreCase)))
+                        file.Delete();
+                }
+                directory.Delete();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+}

@@ -28,12 +28,15 @@ The HUD, Minimap, and Build Snapshot each keep their latest 500 diagnostic entri
 last 12 entries in chat or **/esobeastlog 50** to see up to 50. With LibDebugLogger enabled, entries also appear under
 **ESOBeast** in DebugLogViewer.
 
-The shared diagnostic log records world-state changes, jump destinations and failures, interaction results, death and
-resurrection, and ESOBeast Lua errors. Transition entries include the zone, player activation and loading state, FPS,
-and latency. A periodic status entry helps place gaps in the log on the timeline.
+The shared diagnostic log records combat state changes, travel confirmations and results, world-state changes,
+interaction results, death and resurrection, and ESOBeast Lua errors. Transition entries include the zone, player
+activation and loading state, FPS, and latency. Repeated add-on errors are counted to keep the recent history readable.
 
-ESO controls when the log histories are written to **SavedVariables**. A native crash can interrupt that save.
-The Windows installer and watcher log to **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**. Verbose histories stay local.
+ESO controls when the log histories are written to **SavedVariables**. A native crash can interrupt that save. With
+crash reporting enabled, the Windows watcher keeps up to 12 recent evidence folders under
+**%LOCALAPPDATA%/GeurtsESOBeastUI/CrashEvidence**. These hold available ESO reporter files and the last written game
+logs, including LibDebugLogger when installed. These files stay local. The watcher logs its own activity to
+**%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**.
 
 ## Manual installation
 

@@ -564,6 +564,8 @@ function panel:GetTravelView(dialog, nativeButtons)
             local active = self.travel
             if active and active.dialog == dialog and active.data == dialog.data
                 and ZO_Dialogs_FindDialog(active.name) == dialog and TravelButtonEnabled(nativeButton) then
+                trace.Event("travel-confirmation-button", "dialog", active.name,
+                    "action", index == 1 and "confirm" or "cancel", "node", active.data.nodeIndex)
                 nativeButton:OnClicked()
             end
         end, {border = index == 1 and style.colors.green or style.colors.border, rounded = true, stretch = true})
@@ -664,6 +666,8 @@ function panel:RestoreTravel()
     local saved = self.travel
     if not saved then return end
     self.travel = nil
+    trace.Event("travel-confirmation-closed", "dialog", saved.name, "node", saved.data.nodeIndex,
+        "confirmed-fast-travel", saved.data.confirmedFastTravel)
     saved.view.control:SetHidden(true)
     for control, alpha in pairs(saved.originalAlpha) do control:SetAlpha(alpha) end
     saved.dialog:SetMouseEnabled(saved.mouse)
@@ -712,6 +716,8 @@ function panel:UpdateTravel()
             buttonMouse = {primary:IsMouseEnabled(), cancel:IsMouseEnabled()},
         }
         self.travel = active
+        trace.Event("travel-confirmation-opened", "dialog", active.name, "node", active.data.nodeIndex,
+            "destination", destination)
         dialog:SetMouseEnabled(false)
         primary:SetMouseEnabled(false)
         cancel:SetMouseEnabled(false)
