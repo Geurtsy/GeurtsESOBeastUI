@@ -1775,6 +1775,13 @@ local function HideExtraWorldGuides(first, release)
     for index = first, #questWorldGuides do questWorldGuides[index](nil, nil, nil, release) end
 end
 
+local function ReleaseWorldGuides()
+    HideExtraWorldGuides(1, true)
+    if updateWaypointWorldGuide then updateWaypointWorldGuide(nil, nil, nil, true) end
+    if updateWorldPinLabel then updateWorldPinLabel() end
+    if readWorldCamera then readWorldCamera(true) end
+end
+
 local function RenderWorldQuestGuides(project, showGuides, camera, considerHover, maxDistance)
     if not showGuides or not project or not camera or not questWorldGuides[1] then
         HideExtraWorldGuides(1)
@@ -1849,6 +1856,11 @@ local function Update()
     if not playerActive or jumpPending then return end
     if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then
         trace.Sample("waiting-for-world")
+        if renderingReady then
+            SetRenderingReady(false)
+            ReleaseWorldGuides()
+            trace.Event("render-suspended-during-loading")
+        end
         worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
         return
     end
@@ -1867,10 +1879,7 @@ local function Update()
     if worldReady then minimap.questMarkers.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
     if IsUnitInDungeon("player") or (project and GetMapContentType() == MAP_CONTENT_DUNGEON) then
-        HideExtraWorldGuides(1, true)
-        if updateWaypointWorldGuide then updateWaypointWorldGuide(nil, nil, nil, true) end
-        if updateWorldPinLabel then updateWorldPinLabel() end
-        if readWorldCamera then readWorldCamera(true) end
+        ReleaseWorldGuides()
         return
     end
     local camera = settings.enabled and project and ShowsForCombat(settings.worldCombatVisibility)
@@ -1897,10 +1906,7 @@ local function ResetWorldGuides()
     trace.Event("reset-world-guides")
     map, questData, poiData, focus, dataAt, syncAt = nil, nil, nil, nil, 0, 0
     worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
-    HideExtraWorldGuides(1, true)
-    if updateWaypointWorldGuide then updateWaypointWorldGuide(nil, nil, nil, true) end
-    if updateWorldPinLabel then updateWorldPinLabel() end
-    if readWorldCamera then readWorldCamera(true) end
+    ReleaseWorldGuides()
 end
 
 local function SuspendRendering()
