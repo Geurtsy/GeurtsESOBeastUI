@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>GeurtsESOBeastUISetup</AssemblyName>
     <AssemblyTitle>Geurts ESO Beast UI Installer</AssemblyTitle>
-    <Version>1.0.34</Version>
+    <Version>1.0.35</Version>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets/Riften.jpg" LogicalName="GeurtsESOBeastUI.Riften.jpg" />

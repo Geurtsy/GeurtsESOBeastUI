@@ -319,6 +319,7 @@ internal static class CrashEvidenceChecks
         var hang = EsoApplicationHang.Read(xml, occurredAt)
             ?? throw new InvalidOperationException("The Windows hang event was not decoded.");
         var sample = new EsoProcessSample(occurredAt.AddSeconds(-3), 2_148_000_000, 3_219_000_000, 7284, 46050d);
+        hang = hang with { RecentSamples = [sample] };
         var exit = new EsoProcessExit(42, startedAt, occurredAt, unchecked((int)0xC0000005), RecentSamples: [sample]);
         Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit, hang) == 2,
             "Hang or exit metadata was lost when the game profile was absent.");
@@ -335,6 +336,13 @@ internal static class CrashEvidenceChecks
             && savedSample.GetProperty("PrivateBytes").GetInt64() == sample.PrivateBytes
             && savedSample.GetProperty("HandleCount").GetInt32() == sample.HandleCount,
             "Archived evidence lost the pre-exit process counters.");
+        var hangArchive = Path.Combine(root, "hang-without-exit");
+        Require(CrashEvidenceArchive.Capture(null, occurredAt, hangArchive, hang: hang) == 1,
+            "A hang without an exit record did not produce a local diagnostic.");
+        var hangBundle = Directory.GetDirectories(hangArchive).Single();
+        using var hangOnly = JsonDocument.Parse(File.ReadAllText(Path.Combine(hangBundle, "application-hang.json")));
+        Require(hangOnly.RootElement.GetProperty("RecentSamples")[0].GetProperty("PrivateBytes").GetInt64() == sample.PrivateBytes,
+            "The OS hang report lost the pre-hang process counters.");
         Console.WriteLine("Passed: retained Windows hang and exit records without a game profile");
     }
 

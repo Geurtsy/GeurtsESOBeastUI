@@ -128,7 +128,8 @@ internal static class EsoCrashReporter
                 var running = EsoWatcher.FindGameProcesses(session);
                 if (running.Count != 0) lastGame = now;
                 foreach (var game in running) recentGames[game] = now;
-                foreach (var game in recentGames.Where(entry => now - entry.Value > TimeSpan.FromMinutes(5)).Select(entry => entry.Key).ToArray())
+                foreach (var game in recentGames.Where(entry => now - entry.Value > EsoProcessExitMonitor.ProcessHistoryRetention)
+                    .Select(entry => entry.Key).ToArray())
                     recentGames.Remove(game);
                 foreach (var current in FindEsoReporters(session))
                 {
@@ -162,7 +163,9 @@ internal static class EsoCrashReporter
                     DateTimeOffset? logCutoff = successor is long ticks
                         ? new DateTimeOffset(new DateTime(ticks, DateTimeKind.Local)).AddTicks(-1)
                         : null;
-                    ScheduleEvidence(hang.OccurredAt, now, hang: hang, logCutoff: logCutoff);
+                    var identity = new EsoProcessIdentity(hang.ProcessId, hang.StartedAt);
+                    var samples = processExits.SamplesBefore(identity, hang.OccurredAt);
+                    ScheduleEvidence(hang.OccurredAt, now, hang: hang with { RecentSamples = samples }, logCutoff: logCutoff);
                     UpdaterSettings.Log("Windows recorded an ESO application hang. Checking for local diagnostic evidence.");
                 }
                 foreach (var (occurredAt, (retryUntil, exit, hang, logCutoff, windowsReportId, observedReporter, windowsError)) in evidence.ToArray())

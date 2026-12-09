@@ -2,7 +2,8 @@ using System.Xml.Linq;
 
 namespace GeurtsESOBeastUI;
 
-internal sealed record EsoApplicationHang(int ProcessId, DateTimeOffset StartedAt, DateTimeOffset OccurredAt)
+internal sealed record EsoApplicationHang(int ProcessId, DateTimeOffset StartedAt, DateTimeOffset OccurredAt,
+    IReadOnlyList<EsoProcessSample>? RecentSamples = null)
 {
     internal static EsoApplicationHang? Read(string xml, DateTimeOffset occurredAt)
     {
