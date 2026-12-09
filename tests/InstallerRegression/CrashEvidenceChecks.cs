@@ -11,6 +11,48 @@ internal static class CrashEvidenceChecks
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
+        CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
+    }
+
+    private static void CheckReporterProcessMatch(string root)
+    {
+        var reporterAt = new DateTimeOffset(2026, 12, 10, 1, 56, 29, TimeSpan.FromHours(8));
+        var startedAt = reporterAt.AddHours(-4);
+        const string clientPath = @"C:\Game\game\client\eso64.exe";
+        var recentGames = new Dictionary<(int Id, long Started), DateTimeOffset>
+        {
+            [(42, startedAt.LocalDateTime.Ticks)] = reporterAt.AddSeconds(-1),
+            [(83, reporterAt.AddSeconds(2).LocalDateTime.Ticks)] = reporterAt.AddSeconds(3),
+            [(79, startedAt.AddMinutes(-10).LocalDateTime.Ticks)] = reporterAt.AddMinutes(-1),
+        };
+        var reporter = EsoReporterObservation.Create(reporterAt, clientPath, recentGames);
+        var exit = new EsoProcessExit(42, startedAt, reporterAt.AddSeconds(5), 1, clientPath);
+        Require(reporter.Matches(exit), "A five-second delay lost the observed reporter's ESO exit.");
+        Require(!reporter.Matches(exit with { ProcessId = 83 })
+            && !reporter.Matches(exit with { StartedAt = startedAt.AddSeconds(1) })
+            && !reporter.Matches(exit with { GamePath = @"D:\OtherGame\game\client\eso64.exe" })
+            && !reporter.Matches(exit with { OccurredAt = reporterAt.AddSeconds(16) }),
+            "Unrelated client metadata matched the ESO reporter.");
+        recentGames[(25, startedAt.AddMinutes(1).LocalDateTime.Ticks)] = reporterAt;
+        Require(!EsoReporterObservation.Create(reporterAt, clientPath, recentGames).Matches(exit),
+            "An ambiguous reporter was attributed to one of two observed game clients.");
+
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var errors = Directory.CreateDirectory(Path.Combine(profile, "Errors")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var earlierDump = Path.Combine(errors, Guid.NewGuid().ToString("D") + ".dmp");
+        File.WriteAllText(earlierDump, "native crash dump");
+        File.SetCreationTimeUtc(earlierDump, reporterAt.UtcDateTime.AddSeconds(-12));
+        File.SetLastWriteTimeUtc(earlierDump, reporterAt.UtcDateTime.AddSeconds(-12));
+        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit, reporterAt: reporterAt) == 2,
+            "The matched crash bundle did not preserve both the early dump and the client exit.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        Require(File.Exists(Path.Combine(bundle, Path.GetFileName(earlierDump)))
+            && File.Exists(Path.Combine(bundle, "process-exit.json")),
+            "The early dump and later client exit were not archived together.");
+        Console.WriteLine("Passed: correlated the delayed ESO exit using the reporter's observed game process");
     }
 
     private static void CheckSavedHistory(string root)

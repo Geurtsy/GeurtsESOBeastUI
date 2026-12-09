@@ -28,7 +28,8 @@ internal static class CrashEvidenceArchive
     ];
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
-        EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null)
+        EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
+        DateTimeOffset? reporterAt = null)
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
@@ -38,7 +39,7 @@ internal static class CrashEvidenceArchive
         if (windowsReportId is { } reportId && CopyWindowsReport(bundle, reportId, occurredAt)) written++;
         var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
-        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle);
+        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporterAt?.UtcDateTime);
         if (written > 0) PruneBundles(archiveRoot);
         return written;
     }
@@ -73,7 +74,8 @@ internal static class CrashEvidenceArchive
         }
     }
 
-    private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle)
+    private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle,
+        DateTime? reporterAt)
     {
         if (addOnsPath is null || !string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(addOnsPath)),
             "AddOns", StringComparison.OrdinalIgnoreCase)) return 0;
@@ -86,7 +88,8 @@ internal static class CrashEvidenceArchive
         if (Directory.Exists(errors))
         {
             var reporterFiles = new DirectoryInfo(errors).EnumerateFiles().Where(IsReporterFile).ToArray();
-            var crashIds = reporterFiles.Where(file => IsFromCrash(file, utc))
+            var crashIds = reporterFiles.Where(file => IsFromCrash(file, utc)
+                    || (reporterAt is { } time && IsFromCrash(file, time)))
                 .Select(file => Path.GetFileNameWithoutExtension(file.Name))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (Directory.Exists(bundle))

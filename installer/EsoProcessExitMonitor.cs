@@ -7,6 +7,25 @@ namespace GeurtsESOBeastUI;
 internal readonly record struct EsoProcessExit(int ProcessId, DateTimeOffset StartedAt, DateTimeOffset OccurredAt,
     int ExitCode, [property: JsonIgnore] string? GamePath = null);
 
+internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt, string GamePath,
+    (int Id, long Started)? Client)
+{
+    private static readonly TimeSpan MatchWindow = TimeSpan.FromSeconds(15);
+
+    internal static EsoReporterObservation Create(DateTimeOffset occurredAt, string gamePath,
+        IReadOnlyDictionary<(int Id, long Started), DateTimeOffset> recentGames)
+    {
+        var candidates = recentGames.Where(game => game.Key.Started <= occurredAt.LocalDateTime.Ticks
+            && game.Value >= occurredAt - MatchWindow).Select(game => game.Key).Take(2).ToArray();
+        return new EsoReporterObservation(occurredAt, gamePath, candidates.Length == 1 ? candidates[0] : null);
+    }
+
+    internal bool Matches(EsoProcessExit exit) =>
+        Client == (exit.ProcessId, exit.StartedAt.LocalDateTime.Ticks)
+        && (exit.OccurredAt - OccurredAt).Duration() <= MatchWindow
+        && string.Equals(GamePath, exit.GamePath, StringComparison.OrdinalIgnoreCase);
+}
+
 internal sealed class EsoProcessExitMonitor : IDisposable
 {
     private readonly Dictionary<(int Id, long Started), (Process Process, string? GamePath)> tracked = [];
