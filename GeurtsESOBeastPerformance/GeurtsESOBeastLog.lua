@@ -7,6 +7,8 @@ local log = {}
 beast.log = log
 
 local capacity = 500
+-- Leave room for timestamps and escaped quotes in the watcher's 512 KiB history limit.
+local maxMessageBytes = 384
 local displayLimit = 12
 local histories = {}
 local writeOrder = setmetatable({}, {__mode = "k"})
@@ -15,6 +17,20 @@ local mirror
 
 local function IsRingIndex(index)
     return type(index) == "number" and index >= 1 and index <= capacity and index % 1 == 0
+end
+
+local function NormalizeMessage(message)
+    if #message > maxMessageBytes then
+        local last = maxMessageBytes - 3
+        -- Cut before a partial UTF-8 character.
+        while last > 0 do
+            local nextByte = string.byte(message, last + 1)
+            if nextByte < 128 or nextByte >= 192 then break end
+            last = last - 1
+        end
+        message = message:sub(1, last) .. "..."
+    end
+    return (message:gsub("[%z\1-\31\127]", " "))
 end
 
 function log.For(addon, feature)
@@ -32,7 +48,7 @@ function log.For(addon, feature)
                 parts[#parts + 1] = tostring(value)
             end
         end
-        local message = table.concat(parts, " ")
+        local message = NormalizeMessage(table.concat(parts, " "))
         local entry = {
             time = GetTimeStamp(),
             elapsed = GetGameTimeMilliseconds(),
@@ -263,8 +279,12 @@ function log.Attach(addon, history, packageName)
     if history.capacity ~= capacity or type(history.entries) ~= "table" or not IsRingIndex(history.next) then
         history.capacity, history.next, history.entries = capacity, 1, {}
     end
-    for index in pairs(history.entries) do
-        if not IsRingIndex(index) then history.entries[index] = nil end
+    for index, entry in pairs(history.entries) do
+        if not IsRingIndex(index) or type(entry) ~= "table" or type(entry.message) ~= "string" then
+            history.entries[index] = nil
+        else
+            entry.message = NormalizeMessage(entry.message)
+        end
     end
     histories[addon] = history
 
