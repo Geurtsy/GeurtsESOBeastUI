@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Globalization;
 using GeurtsESOBeastUI;
 
 internal static class CrashEvidenceChecks
@@ -9,6 +10,7 @@ internal static class CrashEvidenceChecks
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
+        CheckLauncherExit(Path.Combine(root, "launcher-exit"));
     }
 
     private static void CheckSavedHistory(string root)
@@ -145,6 +147,43 @@ internal static class CrashEvidenceChecks
         Require(!JsonSerializer.Serialize(report).Contains("fixture-private-directory", StringComparison.Ordinal),
             "The crash archive exposed a user directory.");
         Console.WriteLine("Passed: matched the Windows report identifier and kept fault and graphics fields without paths");
+    }
+
+    private static void CheckLauncherExit(string root)
+    {
+        var launcher = Directory.CreateDirectory(Path.Combine(root, "Launcher")).FullName;
+        var game = Path.Combine(root, "private-installation-name", "game", "client", "eso64.exe");
+        var occurredAt = new DateTimeOffset(DateTime.Today.AddSeconds(3));
+        var exit = new EsoProcessExit(42, occurredAt.AddHours(-2), occurredAt, 1, game);
+        var launcherTime = occurredAt.AddSeconds(-5);
+        var previousDay = launcherTime.LocalDateTime.ToString("MM.dd.yyyy", CultureInfo.InvariantCulture);
+        var log = Path.Combine(launcher, $"host.developer.{previousDay}.log");
+        var today = occurredAt.LocalDateTime.ToString("MM.dd.yyyy", CultureInfo.InvariantCulture);
+        var currentLog = Path.Combine(launcher, $"host.developer.{today}.log");
+        File.WriteAllText(currentLog, Line(occurredAt, 1, 10, "eso64.exe"));
+        File.WriteAllText(log, Line(launcherTime, 1, 7199.5, "eso64.exe")
+            + Line(launcherTime.AddSeconds(1), 2, 7199.5, "eso64.exe")
+            + Line(launcherTime.AddSeconds(1), 1, 7199.5, "unrelated.exe"));
+
+        var archive = Path.Combine(root, "archive");
+        Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit) == 2,
+            "The matching launcher exit across midnight was not archived.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var metadata = File.ReadAllText(Path.Combine(bundle, "launcher-exit.json"));
+        using var parsed = JsonDocument.Parse(metadata);
+        Require(parsed.RootElement.GetProperty("RuntimeSeconds").GetDouble() == 7199.5,
+            "The launcher record came from the wrong game session.");
+        Require(!metadata.Contains("private-installation-name", StringComparison.Ordinal)
+            && !File.ReadAllText(Path.Combine(bundle, "process-exit.json")).Contains("private-installation-name", StringComparison.Ordinal),
+            "An installation path entered the diagnostic archive.");
+        Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit) == 0, "The launcher record was duplicated.");
+        Console.WriteLine("Passed: matched launcher exits across midnight and kept install paths out of archived data");
+
+        static string Line(DateTimeOffset time, int code, double runtime, string executable) =>
+            time.LocalDateTime.ToString("MM/dd/yyyy HH:mm:ss", CultureInfo.InvariantCulture)
+            + " CONSOLE - [ANALYTICS] trackEvent "
+            + JsonSerializer.Serialize(new { @event = "ProcessComplete", application = executable,
+                exitCode = code, timeRunning = runtime, successful = true }) + Environment.NewLine;
     }
 
     private static void Require(bool condition, string message)

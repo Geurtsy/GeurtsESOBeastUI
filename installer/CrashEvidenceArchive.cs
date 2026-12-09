@@ -11,6 +11,7 @@ internal static class CrashEvidenceArchive
     private const string ExitRecord = "process-exit.json";
     private const string HangRecord = "application-hang.json";
     private const string WindowsReport = "windows-report.json";
+    private const string LauncherExitRecord = "launcher-exit.json";
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
@@ -31,6 +32,7 @@ internal static class CrashEvidenceArchive
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
+        if (exit is { } gameExit && CopyLauncherExit(bundle, gameExit)) written++;
         if (hang is not null && WriteRecord(Path.Combine(bundle, HangRecord), stream => JsonSerializer.Serialize(stream, hang)))
             written++;
         if (windowsReportId is { } reportId && CopyWindowsReport(bundle, reportId, occurredAt)) written++;
@@ -48,6 +50,21 @@ internal static class CrashEvidenceArchive
         try
         {
             var report = EsoWindowsCrashReport.Find(WindowsReportArchive, reportId, occurredAt);
+            return report is not null && WriteRecord(target, stream => JsonSerializer.Serialize(stream, report));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool CopyLauncherExit(string bundle, EsoProcessExit exit)
+    {
+        var target = Path.Combine(bundle, LauncherExitRecord);
+        if (File.Exists(target)) return false;
+        try
+        {
+            var report = EsoLauncherExit.Find(exit);
             return report is not null && WriteRecord(target, stream => JsonSerializer.Serialize(stream, report));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -277,6 +294,7 @@ internal static class CrashEvidenceArchive
                     if (file.Name.Equals(ExitRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(HangRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(WindowsReport, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(LauncherExitRecord, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)
