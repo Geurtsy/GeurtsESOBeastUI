@@ -26,7 +26,7 @@ internal static class EsoWatcher
         using var interval = new PeriodicTimer(TimeSpan.FromSeconds(2));
         var installer = new AddonInstaller(releases);
         var selfUpdater = new SelfUpdater(releases);
-        var seen = checkAlreadyRunning ? [] : FindGameProcesses(session);
+        var seen = FindGameProcesses(session);
         var firstCheck = true;
         var retryWhenGameCloses = false;
         do
@@ -40,14 +40,17 @@ internal static class EsoWatcher
             }
             var running = FindGameProcesses(session);
             var started = running.Except(seen).Any();
+            var checkingExistingGame = checkAlreadyRunning && running.Count != 0;
+            checkAlreadyRunning = false;
             seen = running;
-            var updateAddon = started || updateAddonsOnStart || (retryWhenGameCloses && running.Count == 0);
+            var updateAddon = started || checkingExistingGame || updateAddonsOnStart || (retryWhenGameCloses && running.Count == 0);
             var checkInstaller = canUpgradeInstaller();
             if (!updateAddon && (!firstCheck || !checkInstaller)) continue;
             if (checkInstaller) firstCheck = false;
             if (updateAddon) retryWhenGameCloses = false;
 
             UpdaterSettings.Log(started ? "ESO launched. Checking GitHub for updates."
+                : checkingExistingGame ? "ESO was already running. Checking GitHub for updates."
                 : updateAddonsOnStart ? "Continuing the add-on update after the installer upgrade."
                 : updateAddon ? "ESO closed. Retrying the add-on update."
                 : "Automatic updater started. Checking GitHub for an installer update.");
