@@ -1,6 +1,7 @@
 local hud = GeurtsESOBeast.hud
 hud.lootLog = {}
 local log = hud.lootLog
+local trace = GeurtsESOBeast.log.For("HUD", "LootLog")
 
 local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
@@ -382,6 +383,7 @@ function log:Record(kind, name, amount, icon, detail, link)
         end
     end
     self:Render()
+    return true
 end
 
 function log:RegisterEvents()
@@ -443,10 +445,11 @@ function log:RegisterEvents()
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_ANTIQUITY_LEAD_ACQUIRED, function(_, antiquityId)
         self:Record("Antiquity lead", GetAntiquityName(antiquityId), 1, GetAntiquityIcon(antiquityId))
     end)
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_LOOT_RECEIVED, function(_, _, link, amount, _, lootType, lootedBySelf)
-        if not lootedBySelf or lootType ~= LOOT_TYPE_COLLECTIBLE then return end
-        local id = GetCollectibleIdFromLink(link)
-        if id and id > 0 then self:Record("Collectible", GetCollectibleName(id), amount, GetCollectibleIcon(id)) end
+    ZO_COLLECTIBLE_DATA_MANAGER:RegisterCallback("OnCollectibleNotificationNew", function(_, collectibleId)
+        local collectible = ZO_COLLECTIBLE_DATA_MANAGER:GetCollectibleDataById(collectibleId)
+        if collectible and self:Record("Collectible", collectible:GetFormattedName(), 1, collectible:GetIcon()) then
+            trace.Event("collectible-recorded", "collectible-id", collectibleId, "visible", self.visible == true)
+        end
     end)
 end
 
@@ -875,6 +878,7 @@ function log:SetVisible(visible)
     visible = not not visible
     if self.visible == visible then return end
     self.visible = visible
+    trace.Event("visibility-changed", "visible", visible, "saved-rewards", #self.entries)
     self.panel:SetHidden(not visible)
     if visible then
         self:RefreshStorageReadouts()
