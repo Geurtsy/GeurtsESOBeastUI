@@ -1,4 +1,5 @@
 local minimap = GeurtsESOBeast.minimap
+local trace = GeurtsESOBeast.log.For("Minimap", "WorldGuide")
 local sampleDistance = 1000 -- World coordinates are in centimeters.
 local guideHeight = 200
 local allowedPlayerOffset = 800
@@ -190,6 +191,10 @@ function worldGuide.CreateHoverPicker(camera, map)
     return Consider, function() return selected end
 end
 
+local function IsPinInteractionReady()
+    return IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown and IsGameCameraUIModeActive()
+end
+
 function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
     local label = WINDOW_MANAGER:CreateControl(name, parent, CT_LABEL)
     label:SetHidden(true)
@@ -217,8 +222,11 @@ function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
     button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
     local clickableSelection
     button:SetHandler("OnClicked", function(_, mouseButton)
-        if mouseButton == MOUSE_BUTTON_INDEX_LEFT and clickableSelection and IsGameCameraUIModeActive() then
+        if mouseButton ~= MOUSE_BUTTON_INDEX_LEFT or not clickableSelection then return end
+        if IsPinInteractionReady() then
             openDetails(clickableSelection)
+        else
+            trace.Sample("pin-details-click-skipped", "reason", "world-ui-unavailable")
         end
     end)
 
@@ -364,16 +372,26 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
 
     action:SetHandler("OnClicked", function(_, mouseButton)
         if mouseButton ~= MOUSE_BUTTON_INDEX_LEFT or not shownPin then return end
+        if not IsPinInteractionReady() then
+            trace.Sample("pin-destination-click-skipped", "reason", "world-ui-unavailable")
+            Close()
+            return
+        end
         if not IsShownQuestCurrent() then
             Close()
             return
         end
-        if tooltip:GetOwner() == anchor and not tooltip:IsControlHidden() and setDestination(shownPin.destination) then
+        if shownPin.destination and tooltip:GetOwner() == anchor and not tooltip:IsControlHidden()
+            and setDestination(shownPin.destination) then
             Close()
         end
     end)
 
     local function Toggle(pin)
+        if not IsPinInteractionReady() then
+            Close()
+            return
+        end
         local quest, destination = pin.quest, pin.destination
         if not destination then return end
         local index = FindPinQuestIndex(quest)
@@ -384,7 +402,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
         local previousQuest = shownPin and shownPin.quest
         local sameQuest = previousQuest == quest or (previousQuest and quest
             and previousQuest.id == quest.id and shownIndex == index and previousQuest.key == quest.key)
-        local isSamePin = sameQuest and previous and previous.mapId == destination.mapId
+        local isSamePin = sameQuest and previous and destination and previous.mapId == destination.mapId
             and previous.floor == destination.floor and previous.tileKey == destination.tileKey
             and previous.x == destination.x and previous.y == destination.y and tooltip:GetOwner() == anchor
         Close()
@@ -436,13 +454,14 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
             else
                 action:SetAnchor(TOP, tooltip, BOTTOM, 0, 4)
             end
-            action:SetHidden(false)
+            action:SetHidden(not destination)
         end
     end
 
     return Toggle, function(keepOpen)
         if not shownPin then return end
-        if not keepOpen or tooltip:GetOwner() ~= anchor or tooltip:IsControlHidden() or not IsShownQuestCurrent() then Close() end
+        if not keepOpen or not IsPinInteractionReady() or tooltip:GetOwner() ~= anchor
+            or tooltip:IsControlHidden() or not IsShownQuestCurrent() then Close() end
     end, function(questIndex)
         if shownIndex and shownIndex == questIndex then
             Close()
@@ -450,6 +469,11 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
         end
     end, function(questIndex)
         if not shownIndex or shownIndex ~= questIndex then return end
+        if not IsPinInteractionReady() then
+            trace.Sample("pin-tooltip-refresh-skipped", "reason", "world-ui-unavailable", "journal-index", questIndex)
+            Close()
+            return
+        end
         local pin = shownPin
         local canRefresh = IsShownQuestCurrent() and tooltip:GetOwner() == anchor and not tooltip:IsControlHidden()
         Close()
