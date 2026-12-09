@@ -296,7 +296,7 @@ function panel:UpdateHud(enabled)
 end
 
 local function MeasureHudLabel(style, label, width, preferredSize)
-    style.Width(label, width)
+    label:SetWidth(width)
     label:SetHeight(0)
     for size = preferredSize, MIN_FONT_SIZE, -1 do
         style.SetLabelSize(label, size)
@@ -359,9 +359,9 @@ function panel:LayoutPrompt(view, width, height, widthRatio, theme)
     totalHeight = totalHeight - GAP
     view.layoutHeight = math.max(height, totalHeight + 2 * INSET_Y)
     -- Reserve the largest animated footprint so the surrounding HUD stays anchored.
-    style.Width(view.control, width * style.pulseScale)
+    view.control:SetWidth(width * style.pulseScale)
     view.control:SetHeight(view.layoutHeight * style.pulseScale)
-    style.Width(view.face, width)
+    view.face:SetWidth(width)
     view.face:SetHeight(view.layoutHeight)
     local y = math.floor((view.layoutHeight - totalHeight) / 2)
     for _, label in ipairs({view.title, view.detail}) do
@@ -373,7 +373,7 @@ function panel:LayoutPrompt(view, width, height, widthRatio, theme)
     end
     for index, rowHeight in ipairs(rowHeights) do
         local button = view.rows[index].button
-        style.Width(button, contentWidth)
+        button:SetWidth(contentWidth)
         button:SetHeight(rowHeight)
         style.Anchor(button, TOPLEFT, view.face, INSET_X, y)
         y = y + rowHeight + GAP
@@ -395,7 +395,7 @@ function panel:Layout(width, height, widthRatio, theme, gap)
         end
     end
     if self.stackWidth ~= width then
-        style.Width(self.control, width * style.pulseScale)
+        self.control:SetWidth(width * style.pulseScale)
         self.stackWidth = width
     end
     if self.stackHeight ~= totalHeight then
@@ -643,6 +643,7 @@ local function LayoutTravel(style, view, quest, destination, cost, insufficient)
 end
 
 local function HideTravelVisual(control, originalAlpha)
+    if not control then return end
     local alpha = control:GetAlpha()
     if originalAlpha[control] == nil then originalAlpha[control] = alpha end
     if alpha ~= 0 then control:SetAlpha(0) end
