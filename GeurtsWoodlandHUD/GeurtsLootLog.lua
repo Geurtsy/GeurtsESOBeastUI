@@ -5,15 +5,18 @@ local log = hud.lootLog
 local NAME = "GeurtsWoodlandLootLog"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
 log.defaultLimit = DEFAULT_LIMIT
-local WIDTH, INSET, LIST_TOP, ROW_HEIGHT, DEFAULT_ROWS = 380, 12, 34, 22, 7
+local WIDTH, INSET, HISTORY_HEADER, ROW_HEIGHT, DEFAULT_ROWS = 380, 12, 34, 22, 7
 local MANAGER_HEADER, SHORTCUT_HEIGHT, SHORTCUT_GAP, GEAR_HEIGHT = 40, 31, 10, 31
 local MIN_DOCK_WIDTH = 275
 local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 5, 1
 local DIVIDER_SPACE = 2 * DIVIDER_PADDING + DIVIDER_HEIGHT
 local FOOTER_HEIGHT, FOOTER_GAP, EXPAND_WIDTH = 29, 6, 74
+local READOUT_HEIGHT, READOUT_ROW_HEIGHT, CURRENCY_ROW_Y = 44, 19, 20
+local CURRENCY_PICKER_WIDTH, CURRENCY_WIDTH, CURRENCY_NEXT_WIDTH = 88, 72, 19
 local LIST_HEIGHT = ROW_HEIGHT * DEFAULT_ROWS
-local HEIGHT = LIST_TOP + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
-local MIN_HEIGHT = LIST_TOP + 3 * ROW_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
+local LIST_START = HISTORY_HEADER + READOUT_HEIGHT
+local HEIGHT = LIST_START + LIST_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
+local MIN_HEIGHT = LIST_START + 3 * ROW_HEIGHT + FOOTER_GAP + FOOTER_HEIGHT
 local XP_ICON = "EsoUI/Art/Icons/Icon_Experience.dds"
 local SLIDER_THUMB = "EsoUI/Art/Miscellaneous/scrollbox_elevator.dds"
 local PULSE_BEATS = 3
@@ -71,6 +74,89 @@ local function AddTooltipLine(tooltip, text, heading)
         local r, g, b = color:UnpackRGB()
         tooltip:AddLine(text, heading and "ZoFontGameBold" or "ZoFontGame",
             r, g, b, CENTER, MODIFY_TEXT_TYPE_NONE, TEXT_ALIGN_CENTER, true)
+    end
+end
+
+local function WalletCurrencies()
+    local currencies = {CURT_MONEY}
+    for currency = CURT_ITERATION_BEGIN, CURT_ITERATION_END do
+        if currency ~= CURT_MONEY and IsCurrencyValid(currency) and ShouldShowCurrencyInCurrencyPanel(currency) then
+            currencies[#currencies + 1] = currency
+        end
+    end
+    return currencies
+end
+
+local function CurrencyName(currency)
+    return zo_strformat(SI_CURRENCY_NAME_FORMAT, GetCurrencyName(currency, false, false))
+end
+
+local function CurrencyBalance(currency, shortFormat)
+    local amount = GetCurrencyAmount(currency, GetCurrencyPlayerStoredLocation(currency))
+    return ZO_CurrencyControl_FormatAndLocalizeCurrency(amount, shortFormat)
+end
+
+local function StorageUsage(bag, extraBag)
+    local used, capacity = hud.GetBagUsage(bag, extraBag)
+    return capacity > 0 and string.format("%d/%d", used, capacity) or "–"
+end
+
+function log:RefreshStorageReadouts()
+    self.bagUsage:SetText("Bag " .. StorageUsage(BAG_BACKPACK))
+    self.bankUsage:SetText("Bank " .. StorageUsage(BAG_BANK, BAG_SUBSCRIBER_BANK))
+end
+
+function log:RefreshCurrencyReadouts(focusCurrency)
+    local currencies, focusIndex = {}, nil
+    for _, currency in ipairs(WalletCurrencies()) do
+        if self.settings.lootLogDisplayedCurrencies[currency] then
+            currencies[#currencies + 1] = currency
+            if currency == focusCurrency then focusIndex = #currencies end
+        end
+    end
+
+    local contentWidth = self.width - 2 * INSET
+    local pickerSpace = CURRENCY_PICKER_WIDTH + FOOTER_GAP
+    local balanceWidth = contentWidth - pickerSpace
+    if #currencies > math.floor(balanceWidth / CURRENCY_WIDTH) then
+        balanceWidth = balanceWidth - CURRENCY_NEXT_WIDTH - 2
+    end
+    local perPage = math.max(1, math.floor(balanceWidth / CURRENCY_WIDTH))
+    self.currencyPageCount = math.max(1, math.ceil(#currencies / perPage))
+    if focusIndex then self.currencyPage = math.ceil(focusIndex / perPage) end
+    self.currencyPage = math.min(self.currencyPage, self.currencyPageCount)
+    self.currencyNext:SetHidden(not self.cursorMode or self.currencyPageCount <= 1)
+
+    local first = (self.currencyPage - 1) * perPage
+    local startX, availableSlots = pickerSpace, perPage
+    if not self.cursorMode then
+        startX = 0
+        availableSlots = math.floor(contentWidth / CURRENCY_WIDTH)
+        first = math.min(first, math.max(0, #currencies - availableSlots))
+    end
+    local visibleCount = math.min(availableSlots, #currencies - first)
+    for index = 1, visibleCount do
+        local label = self.currencyLabels[index]
+        if not label then
+            local style = self.style
+            label = style.Label(self.currencyRow, CURRENCY_WIDTH - 3, READOUT_ROW_HEIGHT, 0, 0, 11,
+                style.colors.gold, nil, true, true)
+            label:SetDrawLayer(DL_TEXT)
+            label:SetMouseEnabled(true)
+            BindTooltip(label, function(owner)
+                ZO_Tooltips_ShowTextTooltip(owner, TOP, CurrencyName(owner.currency) .. ": " .. CurrencyBalance(owner.currency))
+            end)
+            self.currencyLabels[index] = label
+        end
+        local currency = currencies[first + index]
+        if currency ~= label.currency then HideTooltip(label) end
+        label.currency = currency
+        self.style.Anchor(label, TOPLEFT, self.currencyRow, startX + (index - 1) * CURRENCY_WIDTH, 0)
+        label:SetText(zo_iconFormat(GetCurrencyKeyboardIcon(currency), 14, 14) .. " " .. CurrencyBalance(currency, true))
+        label:SetHidden(false)
+    end
+    for index = visibleCount + 1, #self.currencyLabels do
+        self.currencyLabels[index]:SetHidden(true)
     end
 end
 
@@ -322,6 +408,8 @@ function log:RegisterEvents()
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_COMBAT_STATE, UpdateCombatState)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ACTIVATED, function()
         UpdateCombatState(nil, IsUnitInCombat("player"))
+        self:RefreshCurrencyReadouts()
+        if self.visible then self:RefreshStorageReadouts() end
     end)
     UpdateCombatState(nil, IsUnitInCombat("player"))
 
@@ -337,11 +425,22 @@ function log:RegisterEvents()
     end
     hud.RegisterInventoryEvent(NAME, BAG_BACKPACK, RecordItem, true)
     hud.RegisterInventoryEvent(NAME, BAG_VIRTUAL, RecordItem, true)
+    local function RefreshStorage()
+        if self.visible then self:RefreshStorageReadouts() end
+    end
+    for _, bag in ipairs({BAG_BACKPACK, BAG_BANK, BAG_SUBSCRIBER_BANK}) do
+        hud.RegisterInventoryEvent(NAME .. "Storage", bag, RefreshStorage, false)
+    end
+    for _, event in ipairs({EVENT_INVENTORY_FULL_UPDATE, EVENT_INVENTORY_BOUGHT_BAG_SPACE,
+        EVENT_INVENTORY_BOUGHT_BANK_SPACE, EVENT_OPEN_BANK}) do
+        EVENT_MANAGER:RegisterForEvent(NAME, event, RefreshStorage)
+    end
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_QUEST_TOOL_UPDATED, function(_, _, quest, change, icon, _, name)
         self:Record("Quest item", name, change, icon, quest)
     end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_CURRENCY_UPDATE, function(_, currency, location, amount, previous, reason)
         if location ~= CURRENCY_LOCATION_CHARACTER and location ~= CURRENCY_LOCATION_ACCOUNT then return end
+        if self.visible and self.settings.lootLogDisplayedCurrencies[currency] then self:RefreshCurrencyReadouts() end
         if reason == CURRENCY_CHANGE_REASON_PLAYER_INIT or reason == CURRENCY_CHANGE_REASON_BANK_WITHDRAWAL
             or reason == CURRENCY_CHANGE_REASON_BANK_DEPOSIT or amount <= previous then return end
         self:Record("Currency", GetCurrencyName(currency, amount - previous == 1, false),
@@ -418,8 +517,11 @@ end
 function log:UpdateInventorySections()
     local activeShortcuts = self.activeShortcuts
     ZO_ClearNumericallyIndexedTable(activeShortcuts)
+    local hasShortcuts = false
     for _, shortcut in ipairs(self.shortcuts) do
-        local visible = self.settings.showInventoryShortcuts and self.settings[shortcut.key]
+        local enabled = self.settings.showInventoryShortcuts and self.settings[shortcut.key]
+        local visible = self.cursorMode and enabled
+        hasShortcuts = hasShortcuts or enabled
         shortcut.control:SetHidden(not visible)
         if visible then activeShortcuts[#activeShortcuts + 1] = shortcut.control end
     end
@@ -427,8 +529,18 @@ function log:UpdateInventorySections()
     local showGear = self.settings.showUpkeepGear
     self.gearTitle:SetHidden(not showGear)
     self.gearValue:SetHidden(not showGear)
-    self.inventoryHeight = self.gearTop + (showGear and GEAR_HEIGHT or 0)
-    self.listTop = self.inventoryHeight + LIST_TOP
+    local gearSpace = showGear and GEAR_HEIGHT or 0
+    self.inventoryHeight = self.gearTop + gearSpace
+    self.preferredInventoryHeight = MANAGER_HEADER + (hasShortcuts and SHORTCUT_HEIGHT + SHORTCUT_GAP or 0) + gearSpace
+    self.listTop = self.inventoryHeight + LIST_START
+
+    self.filterButton:SetHidden(not (self.cursorMode and self.settings.showLootHistoryFilter))
+    self.clear:SetHidden(not self.cursorMode)
+    self.currencyPicker:SetHidden(not self.cursorMode)
+    self.limitLabel:SetHidden(not self.cursorMode)
+    self.limitTrack:SetHidden(not self.cursorMode)
+    self.capacity:SetHidden(not self.cursorMode)
+    self.expand:SetHidden(not (self.cursorMode and self.dock))
 end
 
 function log:LayoutWidth(width)
@@ -457,6 +569,11 @@ function log:LayoutWidth(width)
     anchor(self.historyTitle, TOPLEFT, panel, INSET + 2, self.inventoryHeight + 7)
     anchor(self.filterButton, TOPLEFT, panel, width - INSET - 61 - 6 - filterWidth, self.inventoryHeight + 8)
     anchor(self.clear, TOPLEFT, panel, width - INSET - 61, self.inventoryHeight + 8)
+    local readoutY = self.inventoryHeight + HISTORY_HEADER
+    anchor(self.bagUsage, TOPLEFT, panel, INSET + 2, readoutY)
+    anchor(self.bankUsage, TOPLEFT, panel, INSET + 110, readoutY)
+    anchor(self.currencyRow, TOPLEFT, panel, INSET, readoutY + CURRENCY_ROW_Y)
+    self.currencyRow:SetWidth(contentWidth)
     anchor(self.empty, TOPLEFT, panel, INSET, self.listTop)
     anchor(self.scrollTrack, TOPLEFT, panel, width - INSET - 6, self.listTop + 2)
     anchor(self.scroll, TOPLEFT, panel, width - INSET - 11, self.listTop + 2)
@@ -481,7 +598,7 @@ end
 
 function log:MaximumHeight()
     local available = self.dockHeight or self.parent:GetHeight()
-    return math.max(MIN_HEIGHT + self.inventoryHeight, available / self:HeightScale())
+    return math.max(MIN_HEIGHT + self.preferredInventoryHeight, available / self:HeightScale())
 end
 
 function log:LayoutHeight()
@@ -490,10 +607,11 @@ function log:LayoutHeight()
     if not self.dock then
         local requested = tonumber(self.settings.lootLogHeight) or HEIGHT
         if requested ~= requested then requested = HEIGHT end
-        height = math.max(MIN_HEIGHT + self.inventoryHeight, math.min(maximum, requested + self.inventoryHeight))
+        height = math.max(MIN_HEIGHT + self.preferredInventoryHeight, math.min(maximum, requested + self.preferredInventoryHeight))
     end
     self.panel:SetHeight(height * (self.dock and 1 or self.style.pulseScale))
-    local listHeight = height - self.listTop - FOOTER_GAP - FOOTER_HEIGHT
+    local bottomSpace = self.cursorMode and FOOTER_GAP + FOOTER_HEIGHT or INSET
+    local listHeight = height - self.listTop - bottomSpace
     if height == self.height and listHeight == self.listHeight then return end
     self.height, self.listHeight = height, listHeight
     local rowCount = math.floor((listHeight + 1e-6) / ROW_HEIGHT)
@@ -510,10 +628,11 @@ function log:LayoutHeight()
 end
 
 function log:ResizeHeight(delta)
-    local height = math.max(MIN_HEIGHT + self.inventoryHeight, math.min(self:MaximumHeight(), self.height + delta / self:HeightScale()))
+    local height = math.max(MIN_HEIGHT + self.preferredInventoryHeight,
+        math.min(self:MaximumHeight(), self.height + delta / self:HeightScale()))
     if height == self.height then return end
     local savedHeight, offset = self.settings.lootLogHeight, self.offset
-    self.settings.lootLogHeight = height - self.inventoryHeight
+    self.settings.lootLogHeight = height - self.preferredInventoryHeight
     self:LayoutHeight()
     return function()
         self.settings.lootLogHeight, self.offset = savedHeight, offset
@@ -528,12 +647,17 @@ function log:Anchor()
     local layout = hud.panelLayout
     local scale = layout:Scale("loot") * layout:ModeScale()
     local dockWidth = self.dockWidth
+    local previousWidth, previousCursorMode = self.width, self.cursorMode
+    self.cursorMode = IsGameCameraUIModeActive()
     self:UpdateInventorySections()
     if dockWidth then
-        scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH, self.dockHeight / (MIN_HEIGHT + self.inventoryHeight))
+        scale = math.min(scale, dockWidth / MIN_DOCK_WIDTH, self.dockHeight / (MIN_HEIGHT + self.preferredInventoryHeight))
     end
     panel:SetScale(scale)
     self:LayoutWidth(dockWidth and dockWidth / scale or WIDTH)
+    if self.width ~= previousWidth or self.cursorMode ~= previousCursorMode then
+        self:RefreshCurrencyReadouts()
+    end
     self:LayoutHeight()
     panel:ClearAnchors()
     if self.dock then
@@ -557,7 +681,6 @@ function log:DockTo(anchor, width, height, expanded, insetX, top)
     end
     self.dock, self.dockWidth, self.dockHeight, self.dockExpanded = anchor, width, height, expanded
     self.dockInsetX, self.dockTop = insetX, top
-    self.expand:SetHidden(not anchor)
     self.expand:SetEnabled(not expanded)
     self.expandLabel:SetText(expanded and "Expanded" or "Expand")
     self:Anchor()
@@ -568,6 +691,8 @@ function log:Initialize(parent, settings, style, expand)
     self.width, self.listHeight, self.height, self.viewEntries = WIDTH, LIST_HEIGHT, nil, {}
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
     if type(settings.lootLogEntries) ~= "table" then settings.lootLogEntries = {} end
+    if type(settings.lootLogDisplayedCurrencies) ~= "table" then settings.lootLogDisplayedCurrencies = {[CURT_MONEY] = true} end
+    self.currencyLabels, self.currencyPage = {}, 1
     self.entries = settings.lootLogEntries
     self.combatSession = self.entries[1] and self.entries[1].combatSession or 0
     self.inCombat = false
@@ -659,14 +784,14 @@ function log:Initialize(parent, settings, style, expand)
         self:ScrollTo(self.offset - delta)
     end
     panel:SetHandler("OnMouseWheel", self.onWheel)
-    self.empty = style.Label(panel, WIDTH - 2 * INSET, LIST_HEIGHT, INSET, LIST_TOP, 12,
+    self.empty = style.Label(panel, WIDTH - 2 * INSET, LIST_HEIGHT, INSET, LIST_START, 12,
         colors.muted, TEXT_ALIGN_CENTER, false, true)
     self.empty:SetDrawLayer(DL_TEXT)
     self.empty:SetText("No loot recorded yet")
 
-    self.scrollTrack = style.Backdrop(panel, 2, LIST_HEIGHT - 4, WIDTH - INSET - 6, LIST_TOP + 2,
+    self.scrollTrack = style.Backdrop(panel, 2, LIST_HEIGHT - 4, WIDTH - INSET - 6, LIST_START + 2,
         colors.border, colors.border)
-    self.scroll = CreateSlider(style, panel, 12, LIST_HEIGHT - 4, WIDTH - INSET - 11, LIST_TOP + 2, ORIENTATION_VERTICAL)
+    self.scroll = CreateSlider(style, panel, 12, LIST_HEIGHT - 4, WIDTH - INSET - 11, LIST_START + 2, ORIENTATION_VERTICAL)
     self.scroll:SetValueStep(1)
     self.scroll:SetHandler("OnValueChanged", function(_, value)
         if not self.syncingScroll then self:ScrollTo(value) end
@@ -704,12 +829,49 @@ function log:Initialize(parent, settings, style, expand)
     BindTooltip(capacity, function(owner)
         ZO_Tooltips_ShowTextTooltip(owner, TOP, "Keep 10–500 entries. Older entries are removed when the log reaches the limit.")
     end)
+
+    self.bagUsage = style.Label(panel, 104, READOUT_ROW_HEIGHT, 0, 0, 11, colors.text, nil, false, true)
+    self.bankUsage = style.Label(panel, 128, READOUT_ROW_HEIGHT, 0, 0, 11, colors.text, nil, false, true)
+    self.bagUsage:SetDrawLayer(DL_TEXT)
+    self.bankUsage:SetDrawLayer(DL_TEXT)
+
+    local currencyRow = style.Control(panel, CT_CONTROL, WIDTH - 2 * INSET, READOUT_ROW_HEIGHT, 0, 0)
+    self.currencyRow = currencyRow
+    local currencyPicker, currencyPickerLabel
+    currencyPicker, currencyPickerLabel = style.Button(currencyRow, CURRENCY_PICKER_WIDTH, READOUT_ROW_HEIGHT, 0, 0, function()
+        if IsMenuVisible() and GetMenuOwner() == currencyPicker then
+            ClearMenu()
+            return
+        end
+        ClearMenu()
+        for _, currency in ipairs(WalletCurrencies()) do
+            local menuItem = AddMenuItem(CurrencyName(currency), function(_, checked)
+                settings.lootLogDisplayedCurrencies[currency] = checked or nil
+                self:RefreshCurrencyReadouts(checked and currency or nil)
+            end, MENU_ADD_OPTION_CHECKBOX, "ZoFontGame")
+            UpdateMenuItemState(menuItem, settings.lootLogDisplayedCurrencies[currency] == true)
+        end
+        ShowMenu(currencyPicker, nil, MENU_TYPE_MULTISELECT_COMBO_BOX)
+    end, {rounded = true, stretch = true})
+    self.currencyPicker = currencyPicker
+    currencyPickerLabel:SetText("Currency ▾")
+
+    local nextLabel
+    self.currencyNext, nextLabel = style.Button(currencyRow, CURRENCY_NEXT_WIDTH, READOUT_ROW_HEIGHT, 0, 0, function()
+        self.currencyPage = self.currencyPage % self.currencyPageCount + 1
+        self:RefreshCurrencyReadouts()
+    end, {rounded = true})
+    self.currencyNext:ClearAnchors()
+    self.currencyNext:SetAnchor(TOPRIGHT, currencyRow, TOPRIGHT)
+    nextLabel:SetText("›")
+    BindTooltip(self.currencyNext, function(owner)
+        ZO_Tooltips_ShowTextTooltip(owner, TOP, string.format("More balances (%d/%d)", self.currencyPage, self.currencyPageCount))
+    end)
     self:Anchor()
     self:RegisterEvents()
 end
 
 function log:ApplyAppearance()
-    self.filterButton:SetHidden(not self.settings.showLootHistoryFilter)
     if not self.settings.lootLogPulse then self:StopPulse() end
     for _, row in ipairs(self.rows) do HideTooltip(row.control) end
     self:RebuildView()
@@ -723,6 +885,8 @@ function log:SetVisible(visible)
     self.visible = visible
     self.panel:SetHidden(not visible)
     if visible then
+        self:RefreshStorageReadouts()
+        self:RefreshCurrencyReadouts()
         self:RebuildView()
         self:Render()
     else

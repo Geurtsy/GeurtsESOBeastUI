@@ -1254,11 +1254,7 @@ function indicatorLayout.HasContent()
 end
 
 function indicatorLayout.SetCapacity(label, bag, extraBag, threshold)
-    local used, capacity = GetNumBagUsedSlots(bag), GetBagUseableSize(bag)
-    if extraBag then
-        used = used + GetNumBagUsedSlots(extraBag)
-        capacity = capacity + GetBagUseableSize(extraBag)
-    end
+    local used, capacity = hud.GetBagUsage(bag, extraBag)
     local available = math.max(0, capacity - used)
     local text = "–"
     if capacity > 0 then
@@ -8444,6 +8440,7 @@ local function OnLoaded(_, addonName)
         if not hasFocus then playerLayout:ReleaseFreeLookFov() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAME_CAMERA_UI_MODE_CHANGED, function()
+        playerLayout.lootLog:Anchor()
         if IsGameCameraUIModeActive() then playerLayout:ReleaseFreeLookFov() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
