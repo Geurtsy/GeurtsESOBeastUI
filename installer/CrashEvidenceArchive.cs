@@ -9,6 +9,7 @@ internal static class CrashEvidenceArchive
     internal static readonly TimeSpan RetryWindow = TimeSpan.FromMinutes(1);
     private const string BundleFormat = "yyyyMMdd-HHmmss.fff";
     private const string ExitRecord = "process-exit.json";
+    private const string HangRecord = "application-hang.json";
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
@@ -22,16 +23,21 @@ internal static class CrashEvidenceArchive
         (Path.Combine("SavedVariables", "LibDebugLogger.lua"), false),
     ];
 
-    internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null)
+    internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
+        EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null)
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
-        written += CaptureSessionFiles(addOnsPath, (exit?.OccurredAt ?? occurredAt).UtcDateTime, bundle);
+        if (hang is not null && WriteRecord(Path.Combine(bundle, HangRecord), stream => JsonSerializer.Serialize(stream, hang)))
+            written++;
+        var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
+        var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
+        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle);
         if (written > 0) PruneBundles(archiveRoot);
         return written;
     }
 
-    private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, string bundle)
+    private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle)
     {
         if (addOnsPath is null || !string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(addOnsPath)),
             "AddOns", StringComparison.OrdinalIgnoreCase)) return 0;
@@ -66,13 +72,13 @@ internal static class CrashEvidenceArchive
         {
             var file = new FileInfo(Path.Combine(profile, relative));
             // The active client replaces these logs when it restarts.
-            if (file.Exists && InTimeRange(file, utc.AddHours(-4), utc)
+            if (file.Exists && InTimeRange(file, utc.AddHours(-4), latestLog)
                 && CopySnapshot(file, Path.Combine(bundle, file.Name), LogLimit, retainTail))
                 written++;
         }
         foreach (var addon in AddonLogs)
         {
-            if (CopyAddonLog(profile, addon, utc, bundle)) written++;
+            if (CopyAddonLog(profile, addon, utc.AddHours(-4), latestLog, bundle)) written++;
         }
 
         return written;
@@ -80,11 +86,11 @@ internal static class CrashEvidenceArchive
 
     private static string AddonLogName(string addon) => addon + ".verbose.log";
 
-    private static bool CopyAddonLog(string profile, string addon, DateTime utc, string bundle)
+    private static bool CopyAddonLog(string profile, string addon, DateTime earliest, DateTime latest, string bundle)
     {
         var target = Path.Combine(bundle, AddonLogName(addon));
         var file = new FileInfo(Path.Combine(profile, "SavedVariables", addon + ".lua"));
-        if (File.Exists(target) || !file.Exists || !InTimeRange(file, utc.AddHours(-4), utc)) return false;
+        if (File.Exists(target) || !file.Exists || !InTimeRange(file, earliest, latest)) return false;
 
         try
         {
@@ -250,6 +256,7 @@ internal static class CrashEvidenceArchive
                 foreach (var file in directory.EnumerateFiles())
                 {
                     if (file.Name.Equals(ExitRecord, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(HangRecord, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)

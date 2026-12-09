@@ -9,7 +9,8 @@ namespace GeurtsESOBeastUI;
 
 internal static class EsoCrashReporter
 {
-    private const string EsoCrashes = "*[System[Provider[@Name='Application Error'] and EventID=1000] and " +
+    private const string EsoFailures = "*[System[(Provider[@Name='Application Error'] and EventID=1000) or " +
+        "(Provider[@Name='Application Hang'] and EventID=1002)] and " +
         "EventData[Data[@Name='AppName']='eso64.exe' or Data[@Name='AppName']='eso.exe']]";
     private static readonly string Outbox = Path.Combine(UpdaterSettings.DataDirectory, "CrashReports");
     private static readonly string EvidenceRoot = Path.Combine(UpdaterSettings.DataDirectory, "CrashEvidence");
@@ -40,18 +41,23 @@ internal static class EsoCrashReporter
         using var github = new GitHubCrashIssues();
         using var processExits = new EsoProcessExitMonitor();
         var events = new ConcurrentQueue<CrashSummary>();
+        var hangs = new ConcurrentQueue<EsoApplicationHang>();
         var pendingSummaries = new Queue<CrashSummary>();
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
-        var evidence = new Dictionary<DateTimeOffset, (DateTimeOffset RetryUntil, EsoProcessExit? Exit)>();
+        var recentGames = new Dictionary<(int Id, long Started), DateTimeOffset>();
+        var evidence = new Dictionary<DateTimeOffset, (DateTimeOffset RetryUntil, EsoProcessExit? Exit,
+            EsoApplicationHang? Hang, DateTimeOffset? LogCutoff)>();
 
-        void ScheduleEvidence(DateTimeOffset occurredAt, DateTimeOffset observedAt, EsoProcessExit? exit = null)
+        void ScheduleEvidence(DateTimeOffset occurredAt, DateTimeOffset observedAt, EsoProcessExit? exit = null,
+            EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null)
         {
             var existing = evidence.FirstOrDefault(entry => (entry.Key - occurredAt).Duration() <= TimeSpan.FromSeconds(3)
-                && (exit is null || entry.Value.Exit is null));
-            if (existing.Key == default || exit is not null)
+                && (exit is null || entry.Value.Exit is null) && (hang is null || entry.Value.Hang is null));
+            if (existing.Key == default || exit is not null || hang is not null)
             {
                 var bundleTime = existing.Key == default ? occurredAt : existing.Key;
-                evidence[bundleTime] = (observedAt + CrashEvidenceArchive.RetryWindow, exit);
+                evidence[bundleTime] = (observedAt + CrashEvidenceArchive.RetryWindow, exit ?? existing.Value.Exit,
+                    hang ?? existing.Value.Hang, logCutoff ?? existing.Value.LogCutoff);
             }
         }
         EventLogWatcher? windows = null;
@@ -78,7 +84,9 @@ internal static class EsoCrashReporter
                         enabled.Dispose();
                         enabled = null;
                         events.Clear();
+                        hangs.Clear();
                         pendingSummaries.Clear();
+                        recentGames.Clear();
                         evidence.Clear();
                         processExits.Clear();
                         reporter = null;
@@ -90,13 +98,16 @@ internal static class EsoCrashReporter
                 if (enabled is null)
                 {
                     enabled = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-                    windows = WatchWindowsEvents(account.User, events);
+                    windows = WatchWindowsEvents(account.User, events, hangs);
                     nextUpload = now;
                     UpdaterSettings.Log("ESO crash reporting is monitoring this Windows session.");
                 }
 
                 var running = EsoWatcher.FindGameProcesses(session);
                 if (running.Count != 0) lastGame = now;
+                foreach (var game in running) recentGames[game] = now;
+                foreach (var game in recentGames.Where(entry => now - entry.Value > TimeSpan.FromMinutes(5)).Select(entry => entry.Key).ToArray())
+                    recentGames.Remove(game);
                 foreach (var current in FindEsoReporters(session))
                 {
                     if (seenReporters.Add((current.Id, current.Started)) && now - lastGame < TimeSpan.FromMinutes(1))
@@ -119,14 +130,26 @@ internal static class EsoCrashReporter
                     UpdaterSettings.Log($"ESO client exited with code {exit.ExitCode} at {exit.OccurredAt:O}. Checking for local crash evidence.");
                     ScheduleEvidence(exit.OccurredAt, now, exit);
                 }
-                foreach (var (occurredAt, (retryUntil, exit)) in evidence.ToArray())
+                while (hangs.TryDequeue(out var hang))
+                {
+                    var started = hang.StartedAt.LocalDateTime.Ticks;
+                    if (!recentGames.ContainsKey((hang.ProcessId, started))) continue;
+                    var successor = recentGames.Keys.Where(game => game.Started > started)
+                        .Select(game => (long?)game.Started).Min();
+                    DateTimeOffset? logCutoff = successor is long ticks
+                        ? new DateTimeOffset(new DateTime(ticks, DateTimeKind.Local)).AddTicks(-1)
+                        : null;
+                    ScheduleEvidence(hang.OccurredAt, now, hang: hang, logCutoff: logCutoff);
+                    UpdaterSettings.Log("Windows recorded an ESO application hang. Checking for local diagnostic evidence.");
+                }
+                foreach (var (occurredAt, (retryUntil, exit, hang, logCutoff)) in evidence.ToArray())
                 {
                     if (now >= retryUntil)
                     {
                         evidence.Remove(occurredAt);
                         continue;
                     }
-                    TryCaptureEvidence(settings, occurredAt, exit);
+                    TryCaptureEvidence(settings, occurredAt, exit, hang, logCutoff);
                 }
                 while (pendingSummaries.TryPeek(out var summary) && TryQueue(summary))
                     pendingSummaries.Dequeue();
@@ -157,11 +180,12 @@ internal static class EsoCrashReporter
         }
     }
 
-    private static void TryCaptureEvidence(UpdaterSettings settings, DateTimeOffset occurredAt, EsoProcessExit? exit)
+    private static void TryCaptureEvidence(UpdaterSettings settings, DateTimeOffset occurredAt, EsoProcessExit? exit,
+        EsoApplicationHang? hang, DateTimeOffset? logCutoff)
     {
         try
         {
-            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot, exit) > 0)
+            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot, exit, hang, logCutoff) > 0)
                 UpdaterSettings.Log("Preserved local ESO crash evidence.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -170,18 +194,28 @@ internal static class EsoCrashReporter
         }
     }
 
-    private static EventLogWatcher? WatchWindowsEvents(SecurityIdentifier? user, ConcurrentQueue<CrashSummary> events)
+    private static EventLogWatcher? WatchWindowsEvents(SecurityIdentifier? user, ConcurrentQueue<CrashSummary> events,
+        ConcurrentQueue<EsoApplicationHang> hangs)
     {
         EventLogWatcher? watcher = null;
         try
         {
-            watcher = new EventLogWatcher(new EventLogQuery("Application", PathType.LogName, EsoCrashes));
+            watcher = new EventLogWatcher(new EventLogQuery("Application", PathType.LogName, EsoFailures));
             watcher.EventRecordWritten += (_, args) =>
             {
                 using var record = args.EventRecord;
                 try
                 {
-                    if (record?.UserId is null || record.UserId != user) return;
+                    if (record?.UserId is not { } owner) return;
+                    if (record.Id == 1002)
+                    {
+                        if ((owner == user || owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
+                            && UpdaterSettings.Load().ReportCrashes
+                            && EsoApplicationHang.Read(record.ToXml(), record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow) is { } hang)
+                            hangs.Enqueue(hang);
+                        return;
+                    }
+                    if (owner != user) return;
                     var settings = UpdaterSettings.Load();
                     if (settings.ReportCrashes) events.Enqueue(CrashSummary.FromEvent(record, settings));
                 }
