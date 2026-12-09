@@ -1829,12 +1829,9 @@ local function ReleaseWorldGuides()
     if readWorldCamera then readWorldCamera(true) end
 end
 
-local function RenderWorldQuestGuides(project, showGuides, camera, considerHover, maxDistance)
-    if not showGuides or not project or not camera or not questWorldGuides[1] then
-        HideExtraWorldGuides(1)
-        return
-    end
+function questWorldGuides.CollectCandidates(project, maxDistance)
     local candidates = {}
+    if not settings.pinFilters.replaceNativeMarkers or not questWorldGuides[1] then return candidates end
     for _, quest in ipairs(questData or {}) do
         local isOffer = quest.category == "questAvailable"
         local showGuide = isOffer and settings.worldQuestOffers
@@ -1849,6 +1846,10 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
             end
         end
     end
+    return candidates
+end
+
+local function RenderWorldQuestGuides(candidates, camera, considerHover)
     table.sort(candidates, function(a, b)
         local aFocused = focus ~= nil and a.quest.index == focus
         local bFocused = focus ~= nil and b.quest.index == focus
@@ -1928,24 +1929,34 @@ local function Update()
     local worldReady = questWorldGuides.IsWorldReady()
     if worldReady then minimap.questMarkers.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
-    local camera = settings.enabled and project and ShowsForCombat(settings.worldCombatVisibility)
-        and readWorldCamera and readWorldCamera(false, settings.showWorldPinHover)
+    if not settings.enabled or not project or not ShowsForCombat(settings.worldCombatVisibility) or not readWorldCamera then
+        ReleaseWorldGuides()
+        return
+    end
+    local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
+    local candidates = questWorldGuides.CollectCandidates(project, maxDistance)
+    -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
+    local localWaypoint = updateWaypointWorldGuide and settings.worldWaypointGuide and waypoint and waypoint.mapId == map.id and waypoint
+    local waypointPoint = localWaypoint and project(localWaypoint, maxDistance)
+    if #candidates == 0 and not waypointPoint then
+        ReleaseWorldGuides()
+        trace.Sample("world-camera-idle")
+        return
+    end
+    local camera = readWorldCamera(false, settings.showWorldPinHover)
     if not camera then
         ReleaseWorldGuides()
         return
     end
     questWorldGuides.active = true
     local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(settings.showWorldPinHover and camera or nil, map)
-    local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
     trace.Sample("render-world", "projector", project ~= nil, "camera", camera ~= nil,
         "quests", settings.pinFilters.replaceNativeMarkers, "waypoint", settings.worldWaypointGuide,
         "distance", maxDistance or "unlimited")
-    RenderWorldQuestGuides(project, settings.pinFilters.replaceNativeMarkers, camera, considerHover, maxDistance)
+    RenderWorldQuestGuides(candidates, camera, considerHover)
 
     if updateWaypointWorldGuide then
-        -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
-        local localWaypoint = project and settings.worldWaypointGuide and waypoint and waypoint.mapId == map.id and waypoint
-        updateWaypointWorldGuide(localWaypoint and project(localWaypoint, maxDistance), nil, camera, false,
+        updateWaypointWorldGuide(waypointPoint, nil, camera, false,
             considerHover, "Player Waypoint", false, nil, localWaypoint)
     end
     if updateWorldPinLabel then updateWorldPinLabel(getHoveredPin and getHoveredPin()) end
