@@ -8,11 +8,11 @@ internal static class CrashEvidenceArchive
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
-    private static readonly string[] SessionFiles =
+    private static readonly (string Path, bool RetainTail)[] SessionFiles =
     [
-        Path.Combine("Logs", "interface.log"),
-        Path.Combine("Logs", "client.log"),
-        Path.Combine("SavedVariables", "LibDebugLogger.lua"),
+        (Path.Combine("Logs", "interface.log"), true),
+        (Path.Combine("Logs", "client.log"), true),
+        (Path.Combine("SavedVariables", "LibDebugLogger.lua"), false),
     ];
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot)
@@ -40,12 +40,12 @@ internal static class CrashEvidenceArchive
             }
         }
 
-        foreach (var relative in SessionFiles)
+        foreach (var (relative, retainTail) in SessionFiles)
         {
             var file = new FileInfo(Path.Combine(profile, relative));
             // The active client replaces these logs when it restarts.
             if (file.Exists && InTimeRange(file, utc.AddHours(-4), utc)
-                && CopySnapshot(file, Path.Combine(bundle, file.Name), LogLimit))
+                && CopySnapshot(file, Path.Combine(bundle, file.Name), LogLimit, retainTail))
                 written++;
         }
 
@@ -61,23 +61,29 @@ internal static class CrashEvidenceArchive
     private static bool InTimeRange(FileInfo file, DateTime start, DateTime end) =>
         file.LastWriteTimeUtc >= start && file.LastWriteTimeUtc <= end;
 
-    private static bool CopySnapshot(FileInfo file, string target, long limit)
+    private static string TailPath(string path) => Path.ChangeExtension(path, ".tail.log");
+
+    private static bool CopySnapshot(FileInfo file, string target, long limit, bool retainTail = false)
     {
         string? temporary = null;
         try
         {
-            if (File.Exists(target) || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            if (File.Exists(target) || (retainTail && File.Exists(TailPath(target)))
+                || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
             var length = file.Length;
-            if (length <= 0 || length > limit) return false;
+            var copyTail = length > limit;
+            if (length <= 0 || (copyTail && !retainTail)) return false;
+            if (copyTail) target = TailPath(target);
             var writtenAt = file.LastWriteTimeUtc;
             using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (input.Length != length) return false;
+            if (copyTail) input.Position = length - limit;
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             temporary = target + $".{Guid.NewGuid():N}.tmp";
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
             {
                 Span<byte> bytes = stackalloc byte[32 * 1024];
-                var remaining = length;
+                var remaining = length - input.Position;
                 while (remaining > 0)
                 {
                     var count = input.Read(bytes[..(int)Math.Min(bytes.Length, remaining)]);
@@ -120,8 +126,10 @@ internal static class CrashEvidenceArchive
             {
                 foreach (var file in directory.EnumerateFiles())
                 {
-                    if (IsReporterFile(file) || SessionFiles.Any(path =>
-                        string.Equals(Path.GetFileName(path), file.Name, StringComparison.OrdinalIgnoreCase)))
+                    if (IsReporterFile(file) || SessionFiles.Any(source =>
+                        string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)
+                        || (source.RetainTail && string.Equals(Path.GetFileName(TailPath(source.Path)),
+                            file.Name, StringComparison.OrdinalIgnoreCase))))
                         file.Delete();
                 }
                 directory.Delete();

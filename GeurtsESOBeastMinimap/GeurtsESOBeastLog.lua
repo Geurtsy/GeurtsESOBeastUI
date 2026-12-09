@@ -65,6 +65,7 @@ local function StartDiagnostics(addon)
     local namespace = "GeurtsESOBeastDiagnostics"
     local lastSample = GetFrameTimeMilliseconds()
     local lastActive, lastLoading, lastZone
+    local guiProgress = {}
     local lastError, lastErrorCode, lastErrorAt
     local repeatedErrors, errorWindowMs = 0, 2000
 
@@ -87,16 +88,31 @@ local function StartDiagnostics(addon)
     end
 
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PREPARE_FOR_JUMP, function(_, destination, _description, _texture, displayType)
+        guiProgress = {}
         Capture("prepare-for-jump", "destination", destination, "display-type", displayType)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_ACTIVATED, function(_, initial)
         Capture("player-activated", "initial", initial)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_DEACTIVATED, function()
+        guiProgress = {}
         Capture("player-deactivated")
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_JUMP_FAILED, function(_, reason)
         Capture("jump-failed", "reason", reason)
+    end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_UPDATE_GUI_LOADING_PROGRESS, function(_, guiName, loaded, total)
+        if total <= 0 then return end
+        -- Keep progress milestones without tracing every asset loaded.
+        local quarter = math.floor(4 * loaded / total)
+        if guiProgress[guiName] == quarter then return end
+        guiProgress[guiName] = quarter
+        Capture("gui-load-progress", "gui", guiName, "loaded", loaded, "total", total)
+    end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_GUI_HIDDEN, function(_, guiName, hidden)
+        if guiName == "app" or guiName == "ingame" or guiName == "pregame" then
+            Capture("gui-hidden-changed", "gui", guiName, "hidden", hidden)
+        end
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_ZONE_CHANGED, function(_, zoneName, subZoneName, newSubzone, zoneId, subZoneId)
         Capture("zone-changed", "reported-zone", zoneId, zoneName, "subzone", subZoneId, subZoneName,
