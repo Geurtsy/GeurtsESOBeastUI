@@ -75,6 +75,7 @@ internal static class EsoCrashReporter
                         recentGames.Clear();
                         evidence.Clear();
                         processExits.Clear();
+                        lastGame = DateTimeOffset.MinValue;
                         reporter = null;
                     }
                     continue;
@@ -97,15 +98,16 @@ internal static class EsoCrashReporter
                     recentGames.Remove(game);
                 foreach (var current in FindEsoReporters(session))
                 {
-                    if (seenReporters.Add((current.Id, current.Started)) && now - lastGame < TimeSpan.FromMinutes(1))
-                    {
-                        var occurredAt = new DateTimeOffset(current.Started);
-                        reporter = CrashSummary.Create(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
-                        evidence.Schedule(occurredAt, now,
-                            reporterObservation: EsoReporterObservation.Create(occurredAt, current.Game, recentGames));
-                    }
+                    var occurredAt = new DateTimeOffset(current.Started);
+                    var observedAt = DateTimeOffset.UtcNow;
+                    if (!EsoReporterObservation.IsFresh(occurredAt, observedAt, lastGame)
+                        || !seenReporters.Add((current.Id, current.Started))) continue;
+                    reporter = CrashSummary.Create(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                    evidence.Schedule(occurredAt, observedAt,
+                        reporterObservation: EsoReporterObservation.Create(occurredAt, current.Game, recentGames));
                 }
-                seenReporters.RemoveWhere(process => now.UtcDateTime - process.Started > TimeSpan.FromDays(1));
+                seenReporters.RemoveWhere(process =>
+                    EsoReporterObservation.OutsideDetectionWindow(new DateTimeOffset(process.Started), now));
 
                 while (events.TryDequeue(out var report))
                 {

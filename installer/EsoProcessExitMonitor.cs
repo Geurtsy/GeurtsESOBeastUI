@@ -37,9 +37,21 @@ internal readonly record struct EsoProcessSample(DateTimeOffset SampledAt, long 
 internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt, string GamePath,
     (int Id, long Started)? Client)
 {
+    private static readonly TimeSpan DetectionWindow = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MatchWindow = TimeSpan.FromSeconds(15);
     internal DateTimeOffset? ClientStartedAt =>
         Client is { } process ? new DateTimeOffset(new DateTime(process.Started, DateTimeKind.Local)) : null;
+
+    internal static bool IsFresh(DateTimeOffset startedAt, DateTimeOffset observedAt, DateTimeOffset lastGameObservedAt)
+    {
+        var reporterAge = observedAt - startedAt;
+        var timeSinceGame = observedAt - lastGameObservedAt;
+        return reporterAge >= TimeSpan.Zero && reporterAge < DetectionWindow
+            && timeSinceGame >= TimeSpan.Zero && timeSinceGame < DetectionWindow;
+    }
+
+    internal static bool OutsideDetectionWindow(DateTimeOffset startedAt, DateTimeOffset now) =>
+        now - startedAt >= DetectionWindow;
 
     internal static EsoReporterObservation Create(DateTimeOffset occurredAt, string gamePath,
         IReadOnlyDictionary<(int Id, long Started), DateTimeOffset> recentGames)

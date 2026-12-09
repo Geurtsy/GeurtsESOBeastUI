@@ -17,6 +17,7 @@ internal static class CrashEvidenceChecks
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterOnly(Path.Combine(root, "reporter-only"));
+        CheckReporterFreshness();
         CheckReporterBundleRetention(Path.Combine(root, "reporter-retention"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
         CheckEvidenceProcessIsolation();
@@ -212,6 +213,25 @@ internal static class CrashEvidenceChecks
             && secondRecord.RootElement.GetProperty("ClientStartedAt").ValueKind == JsonValueKind.Null,
             "A reporter archive lost its timestamp or misattributed the game process.");
         Console.WriteLine("Passed: retained separate local reporter observations without dumps, files, or known game processes");
+    }
+
+    private static void CheckReporterFreshness()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Require(EsoReporterObservation.IsFresh(now, now, now)
+            && EsoReporterObservation.IsFresh(now.AddSeconds(-59), now, now.AddSeconds(-1)),
+            "A fresh reporter observed near an ESO client was skipped.");
+        Require(!EsoReporterObservation.IsFresh(now.AddMinutes(-1), now, now)
+            && !EsoReporterObservation.IsFresh(now.AddHours(-2), now, now),
+            "An old crash reporter was admitted because a new ESO client was running.");
+        Require(!EsoReporterObservation.IsFresh(now.AddSeconds(1), now, now)
+            && !EsoReporterObservation.IsFresh(now.AddSeconds(-2), now, DateTimeOffset.MinValue)
+            && !EsoReporterObservation.IsFresh(now.AddSeconds(-2), now, now.AddMinutes(-1)),
+            "A report outside the observation window for this ESO client was admitted.");
+        Require(EsoReporterObservation.OutsideDetectionWindow(now.AddMinutes(-1), now)
+            && !EsoReporterObservation.OutsideDetectionWindow(now.AddSeconds(-59), now),
+            "Reporter deduplication expired before the observation window closed.");
+        Console.WriteLine("Passed: admitted fresh ESO reporter processes and skipped stale reporters after restart");
     }
 
     private static void CheckReporterBundleRetention(string archive)
