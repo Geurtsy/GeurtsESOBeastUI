@@ -38,6 +38,7 @@ internal static class EsoCrashReporter
         using var account = WindowsIdentity.GetCurrent();
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         using var github = new GitHubCrashIssues();
+        using var processExits = new EsoProcessExitMonitor();
         var events = new ConcurrentQueue<CrashSummary>();
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var evidence = new Dictionary<DateTimeOffset, DateTimeOffset>();
@@ -72,6 +73,7 @@ internal static class EsoCrashReporter
                         enabled = null;
                         events.Clear();
                         evidence.Clear();
+                        processExits.Clear();
                         reporter = null;
                     }
                     continue;
@@ -86,8 +88,8 @@ internal static class EsoCrashReporter
                     UpdaterSettings.Log("ESO crash reporting is monitoring this Windows session.");
                 }
 
-                var activeGame = EsoWatcher.FindGameProcesses(session).Count != 0;
-                if (activeGame) lastGame = now;
+                var running = EsoWatcher.FindGameProcesses(session);
+                if (running.Count != 0) lastGame = now;
                 foreach (var current in FindEsoReporters(session))
                 {
                     if (seenReporters.Add((current.Id, current.Started)) && now - lastGame < TimeSpan.FromMinutes(1))
@@ -104,6 +106,11 @@ internal static class EsoCrashReporter
                     lastWindowsCrash = report.OccurredAt;
                     ScheduleEvidence(report.OccurredAt, now);
                     events.TryDequeue(out _);
+                }
+                foreach (var (occurredAt, exitCode) in processExits.Observe(running))
+                {
+                    UpdaterSettings.Log($"ESO client exited with code {exitCode} at {occurredAt:O}. Checking for local crash evidence.");
+                    ScheduleEvidence(occurredAt, now);
                 }
                 foreach (var (occurredAt, retryUntil) in evidence.ToArray())
                 {
