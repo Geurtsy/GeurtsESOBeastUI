@@ -281,6 +281,29 @@ local function AddJournalHeading(tooltip, heading)
     tooltip:AddLine(heading, "ZoFontWinH5")
 end
 
+local function ReadJournalTasks(index, stepIndex, numConditions)
+    local tasks = {}
+    for condition = 1, numConditions do
+        local name, current, maximum, failed, complete, _, visible =
+            GetJournalQuestConditionInfo(index, stepIndex, condition, false)
+        if visible and not failed and name and name ~= "" then
+            local label = name
+            if maximum and maximum > 1 then label = string.format("%s (%d/%d)", name, current, maximum) end
+            if complete then label = ZO_DISABLED_TEXT:Colorize(label) end
+            tasks[#tasks + 1] = {name = name, label = label}
+        end
+    end
+    return tasks
+end
+
+local function AddJournalTasks(tooltip, tasks, description, override)
+    for _, task in ipairs(tasks) do
+        if task.label ~= task.name or (task.name ~= description and task.name ~= override) then
+            AddJournalText(tooltip, task.label)
+        end
+    end
+end
+
 local function AddJournalDetails(tooltip, index)
     local name, background, step, stepType, override, completed, _, _, _, questType = GetJournalQuestInfo(index)
     local zone, location = GetJournalQuestLocationInfo(index)
@@ -310,28 +333,22 @@ local function AddJournalDetails(tooltip, index)
         return
     end
     if override ~= step then AddJournalText(tooltip, override) end
-    local tasks = {}
-    QUEST_JOURNAL_MANAGER:BuildTextForConditions(index, QUEST_MAIN_STEP_INDEX,
-        GetJournalQuestNumConditions(index, QUEST_MAIN_STEP_INDEX), tasks)
+    local tasks = ReadJournalTasks(index, QUEST_MAIN_STEP_INDEX,
+        GetJournalQuestNumConditions(index, QUEST_MAIN_STEP_INDEX))
     if stepType == QUEST_STEP_TYPE_OR and #tasks > 1 then
         AddJournalText(tooltip, GetString(SI_QUEST_OR_DESCRIPTION))
     end
-    for _, task in ipairs(tasks) do
-        if task.name ~= step and task.name ~= override then AddJournalText(tooltip, task.name) end
-    end
+    AddJournalTasks(tooltip, tasks, step, override)
 
     for stepIndex = QUEST_MAIN_STEP_INDEX + 1, GetJournalQuestNumSteps(index) do
         local description, visibility, _, stepOverride, numConditions = GetJournalQuestStepInfo(index, stepIndex)
         if visibility == QUEST_STEP_VISIBILITY_OPTIONAL or visibility == QUEST_STEP_VISIBILITY_HINT then
-            local details = {}
-            QUEST_JOURNAL_MANAGER:BuildTextForConditions(index, stepIndex, numConditions, details)
+            local details = ReadJournalTasks(index, stepIndex, numConditions)
             if (description and description ~= "") or (stepOverride and stepOverride ~= "") or #details > 0 then
                 AddJournalHeading(tooltip, visibility == QUEST_STEP_VISIBILITY_OPTIONAL and "Optional Objective" or "Hint")
                 AddJournalText(tooltip, description)
                 if stepOverride ~= description then AddJournalText(tooltip, stepOverride) end
-                for _, task in ipairs(details) do
-                    if task.name ~= description and task.name ~= stepOverride then AddJournalText(tooltip, task.name) end
-                end
+                AddJournalTasks(tooltip, details, description, stepOverride)
             end
         end
     end
@@ -422,8 +439,11 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
 
         if index and tracker and tracker.ShowQuestTooltipAt then
             local shown = tracker:ShowQuestTooltipAt(index, anchor, point, offsetX, 0, relativePoint,
-                IsJournalQuestStepEnding(index, QUEST_MAIN_STEP_INDEX))
-            if shown and shown ~= InformationTooltip then
+                IsJournalQuestStepEnding(index, QUEST_MAIN_STEP_INDEX), nil, false)
+            if shown and shown == InformationTooltip then
+                -- Older HUD builds can draw their short tooltip even when asked for the optional controller.
+                if shown:GetOwner() == anchor then ClearTooltip(shown) end
+            elseif shown then
                 -- CQuestTracker returns a controller. Anchor the button to its visible tooltip control.
                 tooltip = shown.tooltip
                 if tooltip then
@@ -438,6 +458,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
             InitializeTooltip(tooltip, anchor, point, offsetX, 0, relativePoint)
             if index then
                 AddJournalDetails(tooltip, index)
+                trace.Sample("pin-journal-tooltip", "journal-index", index)
             elseif quest then
                 tooltip:AddLine(quest.name, "ZoFontWinH3")
                 tooltip:AddLine(quest.repeatable and "Available repeatable quest" or "Available quest", "ZoFontGameSmall")

@@ -473,12 +473,13 @@ function tracker:HideQuestTooltip()
     self.questTooltip, self.tooltipRow = nil, nil
 end
 
-function tracker:ShowQuestTooltipAt(index, owner, point, offsetX, offsetY, relativePoint, ending, showProgress)
+function tracker:ShowQuestTooltipAt(index, owner, point, offsetX, offsetY, relativePoint, ending, showProgress, allowJournalFallback)
     local tooltip = getCalamathTooltip and getCalamathTooltip()
     if tooltip and tooltip.ShowQuestTooltip and tooltip.GetOwner and tooltip.HideQuestTooltip then
         tooltip:ShowQuestTooltip(index, owner, point, offsetX, offsetY, relativePoint)
         return tooltip
     end
+    if allowJournalFallback == false then return end
     tooltip = InformationTooltip
     if tooltip then
         InitializeTooltip(tooltip, owner, point, offsetX, offsetY, relativePoint)
