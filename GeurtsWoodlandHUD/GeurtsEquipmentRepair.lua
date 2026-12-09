@@ -17,6 +17,21 @@ local function CanUseKit(bag, slot)
     return usable and not actionSlotOnly and CanInteractWithItem(bag, slot)
 end
 
+local function CurrentKitCount(kit, allowEmpty)
+    local bag, slot = kit.bag, kit.slot
+    if not IsKitBag(bag) then return end
+    local link = GetItemLink(bag, slot)
+    if not link or link == "" then return allowEmpty and 0 or nil end
+    if link ~= kit.link or GetItemType(bag, slot) ~= kit.itemType then return end
+    local id = GetItemUniqueId(bag, slot)
+    if kit.id and id then
+        if not AreId64sEqual(kit.id, id) then return end
+    elseif kit.id ~= id then
+        return
+    end
+    return GetSlotStackSize(bag, slot)
+end
+
 local function ReadKits()
     local single, display, byName = {}, {}, {}
     local function ReadBag(bag)
@@ -44,12 +59,13 @@ local function ReadKits()
                     entry.count = entry.count + count
                     if instant then
                         if not entry.stack and CanUseKit(bag, slot) then
-                            entry.stack = { bag = bag, slot = slot, link = GetItemLink(bag, slot), itemType = itemType }
+                            entry.stack = { bag = bag, slot = slot, link = GetItemLink(bag, slot), itemType = itemType,
+                                id = GetItemUniqueId(bag, slot) }
                         end
                     elseif CanInteractWithItem(bag, slot) then
                         single[#single + 1] = {
                             bag = bag, slot = slot, count = count, link = GetItemLink(bag, slot),
-                            tier = GetRepairKitTier(bag, slot),
+                            tier = GetRepairKitTier(bag, slot), itemType = itemType, id = GetItemUniqueId(bag, slot),
                         }
                     end
                 end
@@ -165,7 +181,11 @@ function repair:CheckRequest()
         return
     end
     local kit = pending.kit
-    local count = GetItemLink(kit.bag, kit.slot) == kit.link and GetSlotStackSize(kit.bag, kit.slot) or 0
+    local count = CurrentKitCount(kit, true)
+    if not count then
+        self:Finish("Repair kit stack changed before ESO confirmed the repair.", "kit-stack-changed")
+        return
+    end
     if condition > pending.condition and count < kit.count then
         self:Finish(pending.kitName and pending.kitName .. " used." or "Item repaired.", "confirmed")
     elseif GetFrameTimeSeconds() >= pending.expires then
@@ -178,6 +198,14 @@ function repair:Request(item, kit, kitName)
         self:Suspend()
         return
     end
+    local count = CurrentKitCount(kit)
+    if not count or count == 0 then
+        trace.Event("repair-aborted", "reason", "kit-stack-changed")
+        self.status:SetText("This repair kit is no longer available.")
+        self:Refresh()
+        return
+    end
+    kit.count = count
     self.pending = {
         item = item, kit = kit, condition = item.condition,
         kitName = kitName, expires = GetFrameTimeSeconds() + 5,
@@ -227,14 +255,10 @@ function repair:UseKit(entry)
     end
     local kit = entry.stack
     local bag, slot = kit.bag, kit.slot
-    if not IsKitBag(bag) or GetItemLink(bag, slot) ~= kit.link or GetItemType(bag, slot) ~= kit.itemType
-        or not CanUseKit(bag, slot) then
+    local count = CurrentKitCount(kit)
+    if not count or count == 0 or not CanUseKit(bag, slot) then
+        trace.Event("repair-aborted", "reason", "kit-unavailable")
         self.status:SetText("This repair kit is no longer available.")
-        self:Refresh()
-        return
-    end
-    kit.count = GetSlotStackSize(bag, slot)
-    if kit.count == 0 then
         self:Refresh()
         return
     end
