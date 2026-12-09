@@ -6260,7 +6260,13 @@ end
 
 function playerLayout.SuspendForTransition(event)
     playerLayout.trace.Event("transition-suspend", event)
-    EVENT_MANAGER:UnregisterForUpdate(playerLayout.transition.updateName)
+    local transition = playerLayout.transition
+    if event == EVENT_PREPARE_FOR_JUMP then
+        transition.jumpPending = true
+    elseif event == EVENT_DISCONNECTED_FROM_SERVER then
+        transition.jumpPending = false
+    end
+    EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
     activeCharacter = false
     playerLayout.mode.debugCombat = nil
     playerLayout.interaction:ClosePlayerDialog()
@@ -6274,8 +6280,9 @@ end
 
 function playerLayout.ResumeAfterTransition()
     playerLayout.trace.Event("transition-activation")
-    if activeCharacter then playerLayout.SuspendForTransition() end
     local transition = playerLayout.transition
+    transition.jumpPending = false
+    if activeCharacter then playerLayout.SuspendForTransition() end
     EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
     local resumeAt = GetFrameTimeMilliseconds() + transition.settleMs
     EVENT_MANAGER:RegisterForUpdate(transition.updateName, 50, function()
@@ -8477,9 +8484,11 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_ACTIVATED, playerLayout.ResumeAfterTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEACTIVATED, playerLayout.SuspendForTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PREPARE_FOR_JUMP, playerLayout.SuspendForTransition)
-    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_JUMP_FAILED, function()
-        playerLayout.trace.Event("jump-failed")
-        if IsPlayerActivated() then playerLayout.ResumeAfterTransition() end
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_DISCONNECTED_FROM_SERVER, playerLayout.SuspendForTransition)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_JUMP_FAILED, function(_, reason)
+        local jumpPending = playerLayout.transition.jumpPending == true
+        playerLayout.trace.Event("jump-failed", "reason", reason, "pending", jumpPending)
+        if jumpPending then playerLayout.ResumeAfterTransition() end
     end)
     if IsPlayerActivated() then playerLayout.ResumeAfterTransition() end
 end

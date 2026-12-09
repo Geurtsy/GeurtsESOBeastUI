@@ -2332,19 +2332,25 @@ local function OnLoad(_, name)
         playerActive, jumpPending, inCombat = true, false, IsUnitInCombat("player")
         ResumeRendering()
     end)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_DEACTIVATED, function()
-        trace.Event("player-deactivated")
+    local function Deactivate(event)
+        local disconnected = event == EVENT_DISCONNECTED_FROM_SERVER
+        if disconnected then jumpPending = false end
+        trace.Event(disconnected and "server-disconnected" or "player-deactivated")
         playerActive = false
         SuspendRendering()
-    end)
+    end
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_DEACTIVATED, Deactivate)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_DISCONNECTED_FROM_SERVER, Deactivate)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PREPARE_FOR_JUMP, function()
         trace.Event("prepare-for-jump")
         jumpPending = true
         SuspendRendering()
     end)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_JUMP_FAILED, function()
-        trace.Event("jump-failed", "active", playerActive)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_JUMP_FAILED, function(_, reason)
+        trace.Event("jump-failed", "reason", reason, "pending", jumpPending == true, "active", playerActive)
+        if not jumpPending then return end
         jumpPending = false
+        playerActive = IsPlayerActivated()
         if playerActive then ResumeRendering() end
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_LINKED_WORLD_POSITION_CHANGED, function()
