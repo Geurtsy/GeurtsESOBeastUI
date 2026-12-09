@@ -10,9 +10,38 @@ internal static class CrashEvidenceChecks
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
+        CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
+    }
+
+    private static void CheckApplicationErrorRecord(string archive)
+    {
+        var occurredAt = DateTimeOffset.UtcNow.AddSeconds(-40);
+        var startedAt = occurredAt.AddHours(-1);
+        var process = EsoProcessIdentity.FromWindowsEvent("0x189f", $"0x{startedAt.UtcDateTime.ToFileTimeUtc():x}", occurredAt)
+            ?? throw new InvalidOperationException("The Windows fault process was not decoded.");
+        Require(EsoProcessIdentity.FromWindowsEvent("0x0", "0x0", occurredAt) is null
+            && EsoProcessIdentity.FromWindowsEvent("0x189f", $"0x{occurredAt.AddSeconds(1).UtcDateTime.ToFileTimeUtc():x}", occurredAt) is null
+            && EsoProcessIdentity.FromWindowsEvent("0x189f", "0x7fffffffffffffff", occurredAt) is null,
+            "Invalid Windows process fields were accepted.");
+        var error = new EsoApplicationError(process, occurredAt, "0xc0000005");
+        var exit = new EsoProcessExit(6303, startedAt, occurredAt.AddSeconds(30), 1);
+        Require(error.Matches(exit), "A delayed ESO exit failed to match the Windows application fault.");
+        Require(!error.Matches(exit with { ProcessId = 6304 })
+            && !error.Matches(exit with { StartedAt = startedAt.AddTicks(1) })
+            && !error.Matches(exit with { OccurredAt = occurredAt.AddMinutes(2) }),
+            "A different process or stale exit was paired with the Windows application fault.");
+        Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit, windowsError: error) == 2,
+            "The Windows fault metadata was lost when no WER report was available.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        using var stored = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "application-error.json")));
+        Require(stored.RootElement.GetProperty("Process").GetProperty("ProcessId").GetInt32() == 6303
+            && stored.RootElement.GetProperty("Process").GetProperty("StartedAt").GetDateTimeOffset() == startedAt
+            && stored.RootElement.GetProperty("ExceptionCode").GetString() == "0xc0000005",
+            "The local archive did not preserve the Windows fault identity and exception code.");
+        Console.WriteLine("Passed: captured and matched Windows ESO fault records without a WER report");
     }
 
     private static void CheckFinalSessionLogs(string root)

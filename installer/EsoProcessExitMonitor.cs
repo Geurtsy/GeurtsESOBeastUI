@@ -1,8 +1,31 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace GeurtsESOBeastUI;
+
+internal readonly record struct EsoProcessIdentity(int ProcessId, DateTimeOffset StartedAt)
+{
+    internal static EsoProcessIdentity? FromWindowsEvent(string? processId, string? processStart, DateTimeOffset occurredAt)
+    {
+        if (!TryReadHex(processId, out var pid) || pid is <= 0 or > int.MaxValue
+            || !TryReadHex(processStart, out var start) || start <= 0)
+            return null;
+        try
+        {
+            var startedAt = new DateTimeOffset(DateTime.FromFileTimeUtc(start));
+            return startedAt <= occurredAt ? new EsoProcessIdentity((int)pid, startedAt) : null;
+        }
+        catch (ArgumentOutOfRangeException) { return null; }
+    }
+
+    private static bool TryReadHex(string? value, out long parsed)
+    {
+        if (value?.StartsWith("0x", StringComparison.OrdinalIgnoreCase) == true) value = value[2..];
+        return long.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out parsed);
+    }
+}
 
 internal readonly record struct EsoProcessExit(int ProcessId, DateTimeOffset StartedAt, DateTimeOffset OccurredAt,
     int ExitCode, [property: JsonIgnore] string? GamePath = null);

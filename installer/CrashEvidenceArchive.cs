@@ -10,6 +10,7 @@ internal static class CrashEvidenceArchive
     private const string BundleFormat = "yyyyMMdd-HHmmss.fff";
     private const string ExitRecord = "process-exit.json";
     private const string HangRecord = "application-hang.json";
+    private const string ApplicationErrorRecord = "application-error.json";
     private const string WindowsReport = "windows-report.json";
     private const string LauncherExitRecord = "launcher-exit.json";
     private const int BundleLimit = 12;
@@ -30,14 +31,18 @@ internal static class CrashEvidenceArchive
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
-        DateTimeOffset? reporterAt = null)
+        DateTimeOffset? reporterAt = null, EsoApplicationError? windowsError = null)
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
         if (exit is { } gameExit && CopyLauncherExit(bundle, gameExit)) written++;
         if (hang is not null && WriteRecord(Path.Combine(bundle, HangRecord), stream => JsonSerializer.Serialize(stream, hang)))
             written++;
-        if (windowsReportId is { } reportId && CopyWindowsReport(bundle, reportId, occurredAt)) written++;
+        if (windowsError is not null && WriteRecord(Path.Combine(bundle, ApplicationErrorRecord),
+            stream => JsonSerializer.Serialize(stream, windowsError)))
+            written++;
+        if (windowsReportId is { } reportId && CopyWindowsReport(bundle, reportId, windowsError?.OccurredAt ?? occurredAt))
+            written++;
         var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporterAt?.UtcDateTime);
@@ -297,6 +302,7 @@ internal static class CrashEvidenceArchive
                 {
                     if (file.Name.Equals(ExitRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(HangRecord, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(ApplicationErrorRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(WindowsReport, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(LauncherExitRecord, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
