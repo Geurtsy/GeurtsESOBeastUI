@@ -539,6 +539,11 @@ local function TravelButtonEnabled(button)
     return not button:IsControlHidden() and button:IsEnabled()
 end
 
+local function TravelUnavailableReason()
+    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return "world-transition" end
+    if IsInGamepadPreferredMode() then return "gamepad-mode" end
+end
+
 function panel:GetTravelView(dialog, nativeButtons)
     local cached = self.travelViews[dialog]
     if cached then return cached end
@@ -566,9 +571,12 @@ function panel:GetTravelView(dialog, nativeButtons)
             local pressed = pressedFor
             pressedFor = nil
             if not pressed then return end
-            if pressed ~= active or dialog.instanceId ~= pressed.instanceId or dialog.data ~= pressed.data
-                or ZO_Dialogs_FindDialog(pressed.name) ~= dialog or dialog.hiding or IsInGamepadPreferredMode() then
-                trace.Event("travel-confirmation-click-discarded", "dialog", pressed.name, "instance", pressed.instanceId)
+            local reason = TravelUnavailableReason()
+            if reason or pressed ~= active or dialog.instanceId ~= pressed.instanceId or dialog.data ~= pressed.data
+                or dialog.hiding or ZO_Dialogs_FindDialog(pressed.name) ~= dialog then
+                trace.Event("travel-confirmation-click-discarded", "dialog", pressed.name, "instance", pressed.instanceId,
+                    "reason", reason or "stale-dialog")
+                if reason and pressed == active then self:RestoreTravel(reason) end
                 return
             end
             if not TravelButtonEnabled(nativeButton) then return end
@@ -597,7 +605,7 @@ function panel:GetTravelView(dialog, nativeButtons)
     control:SetHandler("OnEffectivelyHidden", ClearTooltip)
     -- Restore before ESO can reuse the keyboard dialog for the next prompt in its queue.
     ZO_PreHookHandler(dialog, "OnEffectivelyHidden", function()
-        if self.travel and self.travel.dialog == dialog then self:RestoreTravel() end
+        if self.travel and self.travel.dialog == dialog then self:RestoreTravel("native-hidden") end
     end)
 
     self.travelViews[dialog] = view
@@ -674,12 +682,12 @@ local function HideNativeTravelVisuals(active)
     end
 end
 
-function panel:RestoreTravel()
+function panel:RestoreTravel(reason)
     local saved = self.travel
     if not saved then return end
     self.travel = nil
     trace.Event("travel-confirmation-closed", "dialog", saved.name, "instance", saved.instanceId, "node", saved.data.nodeIndex,
-        "confirmed-fast-travel", saved.data.confirmedFastTravel)
+        "confirmed-fast-travel", saved.data.confirmedFastTravel, "reason", reason)
     saved.view.control:SetHidden(true)
     for control, alpha in pairs(saved.originalAlpha) do control:SetAlpha(alpha) end
     saved.dialog:SetMouseEnabled(saved.mouse)
@@ -688,33 +696,40 @@ end
 
 function panel:UpdateTravel()
     trace.Sample("travel-confirmation-update")
+    local reason = TravelUnavailableReason()
+    if reason then
+        self:RestoreTravel(reason)
+        return
+    end
     local dialog
-    if not IsInGamepadPreferredMode() then
-        for _, name in ipairs(TRAVEL_DIALOGS) do
-            dialog = ZO_Dialogs_FindDialog(name)
-            if dialog then break end
-        end
+    for _, name in ipairs(TRAVEL_DIALOGS) do
+        dialog = ZO_Dialogs_FindDialog(name)
+        if dialog then break end
     end
     if not dialog or not dialog.data then
-        self:RestoreTravel()
+        self:RestoreTravel("native-missing")
+        return
+    end
+    if dialog.hiding then
+        self:RestoreTravel("native-closing")
         return
     end
     -- The panel can be hidden by the map scene and still have usable anchor bounds.
     local width, height = self.skillPanel:GetDimensions()
     if width <= 1 or height <= 1 then
-        self:RestoreTravel()
+        self:RestoreTravel("bounds-unavailable")
         return
     end
 
     local active = self.travel
     if active and (dialog ~= active.dialog or dialog.instanceId ~= active.instanceId
         or dialog.data ~= active.data or dialog.name ~= active.name) then
-        self:RestoreTravel()
+        self:RestoreTravel("instance-replaced")
         active = nil
     end
     local destination = ReadTravelDestination(dialog)
     if not destination or destination == "" then
-        self:RestoreTravel()
+        self:RestoreTravel("destination-unavailable")
         return
     end
 
@@ -781,6 +796,6 @@ function panel:ConfigureTravel(enabled)
         EVENT_MANAGER:RegisterForUpdate(TRAVEL_UPDATE, 125, function() self:UpdateTravel() end)
     else
         EVENT_MANAGER:UnregisterForUpdate(TRAVEL_UPDATE)
-        self:RestoreTravel()
+        self:RestoreTravel("disabled")
     end
 end
