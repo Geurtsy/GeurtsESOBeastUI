@@ -560,15 +560,28 @@ function panel:GetTravelView(dialog, nativeButtons)
     end
 
     for index, nativeButton in ipairs(nativeButtons) do
+        local pressedFor
         local button, label = style.Button(control, 1, 1, 0, 0, function()
             local active = self.travel
-            if active and active.dialog == dialog and active.data == dialog.data
-                and ZO_Dialogs_FindDialog(active.name) == dialog and TravelButtonEnabled(nativeButton) then
-                trace.Event("travel-confirmation-button", "dialog", active.name,
-                    "action", index == 1 and "confirm" or "cancel", "node", active.data.nodeIndex)
-                nativeButton:OnClicked()
+            local pressed = pressedFor
+            pressedFor = nil
+            if not pressed then return end
+            if pressed ~= active or dialog.instanceId ~= pressed.instanceId or dialog.data ~= pressed.data
+                or ZO_Dialogs_FindDialog(pressed.name) ~= dialog or dialog.hiding or IsInGamepadPreferredMode() then
+                trace.Event("travel-confirmation-click-discarded", "dialog", pressed.name, "instance", pressed.instanceId)
+                return
             end
+            if not TravelButtonEnabled(nativeButton) then return end
+            trace.Event("travel-confirmation-button", "dialog", pressed.name, "instance", pressed.instanceId,
+                "action", index == 1 and "confirm" or "cancel", "node", pressed.data.nodeIndex)
+            nativeButton:OnClicked()
         end, {border = index == 1 and style.colors.green or style.colors.border, rounded = true, stretch = true})
+        ZO_PreHookHandler(button, "OnMouseDown", function(_, mouseButton)
+            local active = self.travel
+            if mouseButton == MOUSE_BUTTON_INDEX_LEFT and active and active.dialog == dialog then
+                pressedFor = active
+            end
+        end)
         local name = GetString(index == 1 and SI_DIALOG_CONFIRM or SI_DIALOG_CANCEL)
         view.buttons[index] = {control = button, label = label, native = nativeButton, name = name}
     end
@@ -665,7 +678,7 @@ function panel:RestoreTravel()
     local saved = self.travel
     if not saved then return end
     self.travel = nil
-    trace.Event("travel-confirmation-closed", "dialog", saved.name, "node", saved.data.nodeIndex,
+    trace.Event("travel-confirmation-closed", "dialog", saved.name, "instance", saved.instanceId, "node", saved.data.nodeIndex,
         "confirmed-fast-travel", saved.data.confirmedFastTravel)
     saved.view.control:SetHidden(true)
     for control, alpha in pairs(saved.originalAlpha) do control:SetAlpha(alpha) end
@@ -694,7 +707,8 @@ function panel:UpdateTravel()
     end
 
     local active = self.travel
-    if active and (dialog ~= active.dialog or dialog.data ~= active.data or dialog.name ~= active.name) then
+    if active and (dialog ~= active.dialog or dialog.instanceId ~= active.instanceId
+        or dialog.data ~= active.data or dialog.name ~= active.name) then
         self:RestoreTravel()
         active = nil
     end
@@ -710,12 +724,12 @@ function panel:UpdateTravel()
         if not primary or not cancel or not underlay then return end
         local view = self:GetTravelView(dialog, {primary, cancel})
         active = {
-            dialog = dialog, data = dialog.data, name = dialog.name, view = view,
+            dialog = dialog, instanceId = dialog.instanceId, data = dialog.data, name = dialog.name, view = view,
             mouse = dialog:IsMouseEnabled(), underlay = underlay, originalAlpha = {},
             buttonMouse = {primary:IsMouseEnabled(), cancel:IsMouseEnabled()},
         }
         self.travel = active
-        trace.Event("travel-confirmation-opened", "dialog", active.name, "node", active.data.nodeIndex,
+        trace.Event("travel-confirmation-opened", "dialog", active.name, "instance", active.instanceId, "node", active.data.nodeIndex,
             "destination", destination)
         dialog:SetMouseEnabled(false)
         primary:SetMouseEnabled(false)
