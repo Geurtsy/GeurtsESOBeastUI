@@ -640,14 +640,33 @@ local function LayoutTravel(style, view, quest, destination, cost, insufficient)
     end
 end
 
+local function HideTravelVisual(control, originalAlpha)
+    local alpha = control:GetAlpha()
+    if originalAlpha[control] == nil then originalAlpha[control] = alpha end
+    if alpha ~= 0 then control:SetAlpha(0) end
+    for index = 1, control:GetNumChildren() do
+        HideTravelVisual(control:GetChild(index), originalAlpha)
+    end
+end
+
+local function HideNativeTravelVisuals(active)
+    local dialog = active.dialog
+    -- Keep the native dialog and its modal underlay active so its keybinds and confirmation still apply.
+    for index = 1, dialog:GetNumChildren() do
+        local child = dialog:GetChild(index)
+        if child ~= active.underlay and child ~= active.view.control then
+            HideTravelVisual(child, active.originalAlpha)
+        end
+    end
+end
+
 function panel:RestoreTravel()
     local saved = self.travel
     if not saved then return end
     self.travel = nil
     saved.view.control:SetHidden(true)
-    saved.dialog:SetAlpha(saved.alpha)
+    for control, alpha in pairs(saved.originalAlpha) do control:SetAlpha(alpha) end
     saved.dialog:SetMouseEnabled(saved.mouse)
-    saved.underlay:SetInheritAlpha(saved.underlayInheritsAlpha)
     for index, row in ipairs(saved.view.buttons) do row.native:SetMouseEnabled(saved.buttonMouse[index]) end
 end
 
@@ -689,18 +708,16 @@ function panel:UpdateTravel()
         local view = self:GetTravelView(dialog, {primary, cancel})
         active = {
             dialog = dialog, data = dialog.data, name = dialog.name, view = view,
-            alpha = dialog:GetAlpha(), mouse = dialog:IsMouseEnabled(), underlay = underlay,
-            underlayInheritsAlpha = underlay:GetInheritsAlpha(),
+            mouse = dialog:IsMouseEnabled(), underlay = underlay, originalAlpha = {},
             buttonMouse = {primary:IsMouseEnabled(), cancel:IsMouseEnabled()},
         }
         self.travel = active
-        underlay:SetInheritAlpha(false)
-        dialog:SetAlpha(0)
         dialog:SetMouseEnabled(false)
         primary:SetMouseEnabled(false)
         cancel:SetMouseEnabled(false)
-        view.control:SetHidden(false)
     end
+    HideNativeTravelVisuals(active)
+    active.view.control:SetHidden(false)
 
     local quest = self.settings.showTravelQuestName and dialog.data.geurtsQuestName
     local price, insufficient = ReadTravelCost(dialog)
