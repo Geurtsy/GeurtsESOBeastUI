@@ -98,8 +98,12 @@ local function ActiveWayshrine()
     if GetInteractionType() == INTERACTION_FAST_TRAVEL then return ZO_Map_GetFastTravelNode() end
 end
 
+local function IsWorldReady()
+    return IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
+end
+
 local function CanTravel()
-    return IsPlayerActivated() and not IsUnitDead("player") and not IsUnitInCombat("player")
+    return IsWorldReady() and not IsUnitDead("player") and not IsUnitInCombat("player")
         and (ActiveWayshrine() or (not IsInCampaign() and CanLeaveCurrentLocationViaTeleport()))
 end
 
@@ -200,7 +204,7 @@ local function ClearLookup()
     if request.timer then zo_removeCallLater(request.timer) end
     if not request.origin then return end
     if request.task then CancelRequestJournalQuestConditionAssistance(request.task) end
-    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return end
+    if not IsWorldReady() then return end
     if request.mapId ~= GetCurrentMapId() then return end
     if request.mapId ~= request.previousMap and SetMapToMapId(request.previousMap) == SET_MAP_RESULT_FAILED then
         CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
@@ -220,9 +224,14 @@ end
 
 local function ResolveDestination(request)
     if pending ~= request then return end
+    if not IsWorldReady() then
+        trace.Event("recall-lookup-canceled", "reason", "world-transition")
+        ClearLookup()
+        return
+    end
     local ping = ZO_WorldMap_GetQuestPingData()
     local mapShowing = ZO_WorldMap_IsWorldMapShowing()
-    if not IsPlayerActivated() or not IsValidQuestIndex(request.index) or GetJournalQuestId(request.index) ~= request.id
+    if not IsValidQuestIndex(request.index) or GetJournalQuestId(request.index) ~= request.id
         or GetCurrentMapId() ~= request.mapId or not ping or ping.questIndex ~= request.index
         or (request.sawMap and not mapShowing) or ZO_Dialogs_IsShowingDialog() then
         ClearLookup()
@@ -287,8 +296,8 @@ function travel.IsLookingUpShrineQuest()
 end
 
 local function ShowPicker(session)
-    if not travel.IsPickerEnabled() or shrineSession ~= session or ActiveWayshrine() ~= session.origin
-        or not CanTravel() or ZO_Dialogs_IsShowingDialog() then return end
+    if not travel.IsPickerEnabled() or shrineSession ~= session or not CanTravel()
+        or ActiveWayshrine() ~= session.origin or ZO_Dialogs_IsShowingDialog() then return end
     session.mode = "picker"
     return ZO_Dialogs_ShowDialog(PICKER_DIALOG, session) ~= nil
 end
@@ -299,7 +308,9 @@ local function CloseShrineSession(endInteraction)
     ClearLookup()
     if not session then return end
     ZO_Dialogs_ReleaseDialog(PICKER_DIALOG)
-    if endInteraction and ActiveWayshrine() == session.origin then EndInteraction(INTERACTION_FAST_TRAVEL) end
+    if endInteraction and IsWorldReady() and ActiveWayshrine() == session.origin then
+        EndInteraction(INTERACTION_FAST_TRAVEL)
+    end
 end
 
 local function ReturnToPicker(session)
@@ -308,6 +319,11 @@ end
 
 local function FinishShrineLookup(request, x, y)
     if pending ~= request then return end
+    if not IsWorldReady() then
+        trace.Event("wayshrine-lookup-canceled", "reason", "world-transition")
+        CloseShrineSession(false)
+        return
+    end
     trace.Event("wayshrine-lookup-finished", "has-location", x ~= nil and y ~= nil)
     local validQuest = IsValidQuestIndex(request.index) and GetJournalQuestId(request.index) == request.id
     local canResolve = validQuest and ActiveWayshrine() == request.origin and CanTravel()
@@ -367,6 +383,10 @@ end
 
 function travel.Open(questIndex, questId, session)
     trace.Event("travel-request", "picker", session ~= nil)
+    if not IsWorldReady() then
+        trace.Event("travel-request-blocked", "reason", "world-transition")
+        return
+    end
     if ZO_Dialogs_IsShowingDialog()
         or (session and (shrineSession ~= session or ActiveWayshrine() ~= session.origin)) then return end
     if not IsValidQuestIndex(questIndex) or GetJournalQuestId(questIndex) ~= questId then
