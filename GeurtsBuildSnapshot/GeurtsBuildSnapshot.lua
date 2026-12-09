@@ -347,8 +347,9 @@ local function CaptureBuild(forceRefresh)
     local characterName = CleanName(GetUnitName(PLAYER))
     local world = GetWorldName()
     local level = GetUnitLevel(PLAYER)
-    if not characterName or not characterId or characterId == "" or world == "" or level < 1 then
-        return false
+    if not characterName or not characterId or characterId == "" or not world or world == ""
+        or not level or level < 1 then
+        return false, "character data"
     end
 
     local capturedAt = GetTimeStamp()
@@ -452,12 +453,12 @@ local function CancelQueuedCapture(event)
     if event then trace.Event("capture-cancelled", "event", event) end
 end
 
-local function DelayCapture(batch, callback)
+local function DelayCapture(batch, callback, delayMs)
     if batch.timer then return end
     batch.timer = zo_callLater(function()
         batch.timer = nil
         callback(batch)
-    end, saved.options.captureDelayMs)
+    end, delayMs or saved.options.captureDelayMs)
 end
 
 local function FlushCapture(batch)
@@ -466,18 +467,35 @@ local function FlushCapture(batch)
         DelayCapture(batch, FlushCapture)
         return
     end
-    CancelQueuedCapture()
+    CancelCaptureTimer(batch)
     for trigger in pairs(batch.reasons) do
         if TriggerEnabled(trigger) then
             if saved.options.deferCaptureInCombat and IsUnitInCombat(PLAYER) then
                 batch.waitingForCombat = true
-                queuedCaptures = batch
                 return
             end
-            CaptureBuild()
+            batch.waitingForCombat = nil
+            local captured, unavailable = CaptureBuild()
+            if queuedCaptures ~= batch then return end
+            if captured then
+                if batch.retryUntil then trace.Event("capture-retry-succeeded", "trigger", trigger) end
+            else
+                local now = GetFrameTimeMilliseconds()
+                if not batch.retryUntil then
+                    batch.retryUntil = now + 5000
+                    trace.Event("capture-retry-queued", "trigger", trigger, "unavailable", unavailable)
+                end
+                if now < batch.retryUntil then
+                    DelayCapture(batch, FlushCapture, 250)
+                    return
+                end
+                trace.Event("capture-retry-expired", "trigger", trigger, "unavailable", unavailable)
+            end
+            CancelQueuedCapture()
             return
         end
     end
+    CancelQueuedCapture()
 end
 
 local function QueueCapture(trigger, immediately)
