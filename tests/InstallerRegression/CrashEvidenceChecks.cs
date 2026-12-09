@@ -21,6 +21,7 @@ internal static class CrashEvidenceChecks
         CheckReporterBundleRetention(Path.Combine(root, "reporter-retention"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
         CheckEvidenceProcessIsolation();
+        CheckDelayedWindowsFaultMatch();
     }
 
     private static void CheckInstalledAddonSnapshot(string root)
@@ -339,6 +340,39 @@ internal static class CrashEvidenceChecks
         Require(queue.GetPending(observedAt + CrashEvidenceArchive.RetryWindow).Length == 0,
             "The evidence queue retained expired matches.");
         Console.WriteLine("Passed: correlated crash records by process identity and isolated ambiguous evidence");
+    }
+
+    private static void CheckDelayedWindowsFaultMatch()
+    {
+        var faultAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var process = new EsoProcessIdentity(512, faultAt.AddHours(-4));
+        var fault = new EsoApplicationError(process, faultAt, "0xc0000005");
+        var exit = new EsoProcessExit(process.ProcessId, process.StartedAt, faultAt.AddSeconds(61), unchecked((int)0xc0000005));
+        var queue = new EsoCrashEvidenceQueue();
+
+        queue.Schedule(faultAt, faultAt, windowsError: fault);
+        Require(queue.GetPending(faultAt.AddSeconds(60)).Length == 0, "A Windows fault kept scanning source files past the retry window.");
+        queue.Schedule(exit.OccurredAt, exit.OccurredAt, exit);
+        var evidence = queue.GetPending(exit.OccurredAt).Single();
+        Require(evidence.OccurredAt == faultAt && evidence.WindowsError == fault && evidence.Exit == exit,
+            "The launcher exit after 61 seconds did not rejoin its Windows fault.");
+
+        queue.Clear();
+        queue.Schedule(exit.OccurredAt, exit.OccurredAt, exit);
+        var observedAt = exit.OccurredAt.AddSeconds(61);
+        Require(queue.GetPending(observedAt).Length == 0, "An exit kept scanning source files while waiting for Windows evidence.");
+        queue.Schedule(faultAt, observedAt, windowsError: fault);
+        evidence = queue.GetPending(observedAt).Single();
+        Require(evidence.OccurredAt == exit.OccurredAt && evidence.WindowsError == fault && evidence.Exit == exit,
+            "A Windows fault delivered late did not rejoin the already archived exit.");
+
+        queue.Clear();
+        queue.Schedule(faultAt, faultAt, windowsError: fault);
+        var tooLate = exit with { OccurredAt = faultAt + EsoApplicationError.ExitMatchWindow };
+        queue.Schedule(tooLate.OccurredAt, tooLate.OccurredAt, tooLate);
+        Require(queue.GetPending(tooLate.OccurredAt).Single().WindowsError is null,
+            "An exit outside the Windows fault pairing window was merged.");
+        Console.WriteLine("Passed: correlated delayed ESO faults and exits after local file retries stopped");
     }
 
     private static void CheckSavedHistory(string root)

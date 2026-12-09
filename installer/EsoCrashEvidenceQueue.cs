@@ -4,6 +4,10 @@ internal sealed record EsoCrashEvidence(DateTimeOffset OccurredAt, DateTimeOffse
     EsoApplicationHang? Hang, DateTimeOffset? LogCutoff, Guid? WindowsReportId, EsoReporterObservation? Reporter,
     EsoApplicationError? WindowsError)
 {
+    internal DateTimeOffset MatchUntil => (Exit is null) != (WindowsError is null)
+        ? RetryUntil + EsoApplicationError.ExitMatchWindow
+        : RetryUntil;
+
     internal EsoProcessIdentity? Process =>
         Exit is { } exit ? new EsoProcessIdentity(exit.ProcessId, exit.StartedAt)
         : WindowsError is { } error ? error.Process
@@ -23,7 +27,9 @@ internal sealed class EsoCrashEvidenceQueue
     {
         var incoming = new EsoCrashEvidence(occurredAt, observedAt + CrashEvidenceArchive.RetryWindow, exit, hang,
             logCutoff, windowsReportId, reporterObservation, windowsError);
-        var matching = pending.Values.Where(existing => CanCombine(existing, incoming))
+        var matching = pending.Values.Where(existing => existing.MatchUntil > observedAt
+                && (existing.RetryUntil > observedAt || MatchesWindowsError(existing, incoming))
+                && CanCombine(existing, incoming))
             .OrderBy(existing => (existing.OccurredAt - occurredAt).Duration()).ToArray();
         var existing = matching.FirstOrDefault(item => MatchesWindowsError(item, incoming))
             ?? matching.FirstOrDefault(item => MatchesReporter(item, incoming));
@@ -66,9 +72,9 @@ internal sealed class EsoCrashEvidenceQueue
 
     internal EsoCrashEvidence[] GetPending(DateTimeOffset now)
     {
-        foreach (var item in pending.Values.Where(item => item.RetryUntil <= now).ToArray())
+        foreach (var item in pending.Values.Where(item => item.MatchUntil <= now).ToArray())
             pending.Remove(item.OccurredAt);
-        return pending.Values.ToArray();
+        return pending.Values.Where(item => item.RetryUntil > now).ToArray();
     }
 
     internal void Clear() => pending.Clear();

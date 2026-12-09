@@ -2,9 +2,11 @@ namespace GeurtsESOBeastUI;
 
 internal sealed record EsoApplicationError(EsoProcessIdentity Process, DateTimeOffset OccurredAt, string? ExceptionCode)
 {
+    internal static readonly TimeSpan ExitMatchWindow = TimeSpan.FromMinutes(2);
+
     internal bool Matches(EsoProcessExit exit) =>
         Process == new EsoProcessIdentity(exit.ProcessId, exit.StartedAt)
-        && (exit.OccurredAt - OccurredAt).Duration() < CrashEvidenceArchive.RetryWindow;
+        && (exit.OccurredAt - OccurredAt).Duration() < ExitMatchWindow;
 }
 
 internal sealed record EsoWindowsCrashReport(
