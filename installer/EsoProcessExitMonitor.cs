@@ -28,7 +28,11 @@ internal readonly record struct EsoProcessIdentity(int ProcessId, DateTimeOffset
 }
 
 internal readonly record struct EsoProcessExit(int ProcessId, DateTimeOffset StartedAt, DateTimeOffset OccurredAt,
-    int ExitCode, [property: JsonIgnore] string? GamePath = null);
+    int ExitCode, [property: JsonIgnore] string? GamePath = null,
+    IReadOnlyList<EsoProcessSample>? RecentSamples = null);
+
+internal readonly record struct EsoProcessSample(DateTimeOffset SampledAt, long WorkingSetBytes,
+    long PrivateBytes, int HandleCount, double TotalCpuMilliseconds);
 
 internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt, string GamePath,
     (int Id, long Started)? Client)
@@ -53,7 +57,38 @@ internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt
 
 internal sealed class EsoProcessExitMonitor : IDisposable
 {
-    private readonly Dictionary<(int Id, long Started), (Process Process, string? GamePath)> tracked = [];
+    private sealed class Client(Process process, string? gamePath)
+    {
+        private const int SampleLimit = 24;
+        private static readonly TimeSpan SampleInterval = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan SampleWindow = TimeSpan.FromMinutes(2);
+        private readonly Queue<EsoProcessSample> samples = new(SampleLimit);
+        private long? lastSample;
+
+        internal Process Process { get; } = process;
+        internal string? GamePath { get; } = gamePath;
+
+        internal void Sample()
+        {
+            var timestamp = Stopwatch.GetTimestamp();
+            if (lastSample is { } previous && Stopwatch.GetElapsedTime(previous, timestamp) < SampleInterval) return;
+            lastSample = timestamp;
+            try
+            {
+                Process.Refresh();
+                var sample = new EsoProcessSample(DateTimeOffset.UtcNow, Process.WorkingSet64, Process.PrivateMemorySize64,
+                    Process.HandleCount, Process.TotalProcessorTime.TotalMilliseconds);
+                if (samples.Count == SampleLimit) samples.Dequeue();
+                samples.Enqueue(sample);
+            }
+            catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException) { }
+        }
+
+        internal EsoProcessSample[] BeforeExit(DateTimeOffset exitAt) =>
+            samples.Where(sample => sample.SampledAt <= exitAt && exitAt - sample.SampledAt <= SampleWindow).ToArray();
+    }
+
+    private readonly Dictionary<(int Id, long Started), Client> tracked = [];
 
     internal IEnumerable<EsoProcessExit> Observe(
         IReadOnlySet<(int Id, long Started)> running)
@@ -69,23 +104,31 @@ internal sealed class EsoProcessExitMonitor : IDisposable
                 // Keep a handle open so Windows retains the exit status after the game closes.
                 _ = process.SafeHandle;
                 if (process.StartTime.Ticks != key.Started) continue;
-                tracked.Add(key, (process, ReadGamePath(process)));
+                tracked.Add(key, new Client(process, ReadGamePath(process)));
                 process = null;
             }
             catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception) { }
             finally { process?.Dispose(); }
         }
 
-        foreach (var (key, (process, gamePath)) in tracked.ToArray())
+        foreach (var (key, client) in tracked.ToArray())
         {
+            var process = client.Process;
             EsoProcessExit? failure = null;
             try
             {
-                if (!process.HasExited) continue;
+                if (!process.HasExited)
+                {
+                    client.Sample();
+                    continue;
+                }
                 var exitCode = process.ExitCode;
                 if (exitCode != 0)
+                {
+                    var exitAt = new DateTimeOffset(process.ExitTime);
                     failure = new EsoProcessExit(key.Id, new DateTimeOffset(process.StartTime),
-                        new DateTimeOffset(process.ExitTime), exitCode, gamePath);
+                        exitAt, exitCode, client.GamePath, client.BeforeExit(exitAt));
+                }
             }
             catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
 
@@ -97,7 +140,7 @@ internal sealed class EsoProcessExitMonitor : IDisposable
 
     internal void Clear()
     {
-        foreach (var (process, _) in tracked.Values) process.Dispose();
+        foreach (var client in tracked.Values) client.Process.Dispose();
         tracked.Clear();
     }
 
