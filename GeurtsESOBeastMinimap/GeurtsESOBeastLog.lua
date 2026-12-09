@@ -66,13 +66,23 @@ local function StartDiagnostics(addon)
     local lastSample = GetFrameTimeMilliseconds()
     local lastActive, lastLoading, lastZone
     local guiProgress = {}
-    local lastError, lastErrorCode, lastErrorAt
-    local repeatedErrors, errorWindowMs = 0, 2000
+    local errors, firstErrorAt, suppressedErrors = {}, nil, 0
+    local errorWindowMs, maxErrorSignatures = 2000, 16
 
     local function FlushRepeatedErrors()
-        if repeatedErrors > 0 then
-            trace.Event("lua-error-repeated", "code", lastErrorCode, "additional-occurrences", repeatedErrors)
-            repeatedErrors = 0
+        for _, entry in ipairs(errors) do
+            if entry.repeats > 0 then
+                trace.Event("lua-error-repeated", "addon", entry.addon, "code", entry.code,
+                    "additional-occurrences", entry.repeats, entry.line)
+            end
+        end
+        if suppressedErrors > 0 then trace.Event("lua-errors-suppressed", "count", suppressedErrors) end
+        errors, firstErrorAt, suppressedErrors = {}, nil, 0
+    end
+
+    local function FlushExpiredErrors(now)
+        if firstErrorAt and (now < firstErrorAt or now - firstErrorAt >= errorWindowMs) then
+            FlushRepeatedErrors()
         end
     end
 
@@ -95,6 +105,7 @@ local function StartDiagnostics(addon)
         Capture("player-activated", "initial", initial)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_DEACTIVATED, function()
+        if firstErrorAt then FlushRepeatedErrors() end
         guiProgress = {}
         Capture("player-deactivated")
     end)
@@ -152,12 +163,19 @@ local function StartDiagnostics(addon)
         end
         local firstLine = message:match("^[^\r\n]*"):sub(1, 240)
         local now = GetFrameTimeMilliseconds()
-        if firstLine == lastError and errorCode == lastErrorCode and now - lastErrorAt < errorWindowMs then
-            repeatedErrors = repeatedErrors + 1
+        FlushExpiredErrors(now)
+        firstErrorAt = firstErrorAt or now
+        for _, entry in ipairs(errors) do
+            if entry.addon == origin and entry.code == errorCode and entry.line == firstLine then
+                entry.repeats = entry.repeats + 1
+                return
+            end
+        end
+        if #errors >= maxErrorSignatures then
+            suppressedErrors = suppressedErrors + 1
             return
         end
-        FlushRepeatedErrors()
-        lastError, lastErrorCode, lastErrorAt = firstLine, errorCode, now
+        errors[#errors + 1] = {addon = origin, code = errorCode, line = firstLine, repeats = 0}
         -- Report it without querying world state inside the engine's Lua-error handler.
         trace.Event("lua-error", "addon", origin, "code", errorCode, firstLine)
     end)
@@ -166,7 +184,7 @@ local function StartDiagnostics(addon)
     EVENT_MANAGER:RegisterForUpdate(namespace, 250, function()
         local active, loading, zone = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true, PlayerZone()
         local now = GetFrameTimeMilliseconds()
-        if repeatedErrors > 0 and now - lastErrorAt >= errorWindowMs then FlushRepeatedErrors() end
+        FlushExpiredErrors(now)
         if active ~= lastActive or loading ~= lastLoading or zone ~= lastZone then
             lastActive, lastLoading, lastZone = active, loading, zone
             lastSample = now
