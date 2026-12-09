@@ -66,6 +66,10 @@ end
 function recap:RecordCombat(result, hitValue, ability, source, abilityId)
     local kind = resultKinds[result]
     if not kind or hitValue <= 0 then return end
+    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then
+        trace.Sample("combat-event-skipped", "reason", "world-transition")
+        return
+    end
 
     -- Bound memory independently of fight length and reuse entries when the history wraps.
     local index = self.eventHead % MAX_EVENTS + 1
@@ -83,6 +87,8 @@ function recap:RecordCombat(result, hitValue, ability, source, abilityId)
     entry.health = GetUnitPower(PLAYER, COMBAT_MECHANIC_FLAGS_HEALTH)
     entry.shield = self.readShield(PLAYER)
     self.eventHead, self.eventCount = index, math.min(self.eventCount + 1, MAX_EVENTS)
+    trace.Sample("combat-history-sample", "kind", kind, "amount", hitValue,
+        "health", entry.health, "shield", entry.shield, "combat-events", self.eventCount)
     if self.deathTime then self.needsRender = true end
 end
 
