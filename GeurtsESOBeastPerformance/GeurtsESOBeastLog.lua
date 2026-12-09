@@ -184,6 +184,35 @@ local function StartDiagnostics(addon, packageName)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LOGOUT_DISALLOWED, function(_, quitRequested)
         Capture("logout-disallowed", "quit-requested", quitRequested)
     end)
+    if SecurePostHook and ZO_Dialogs_ShowDialog then
+        SecurePostHook(_G, "ZO_Dialogs_ShowDialog", function(name, _, _, gamepad)
+            if name == "LOG_OUT" or name == "GAMEPAD_LOG_OUT" or name == "QUIT" then
+                trace.Event("logout-dialog-requested", "dialog", name, "gamepad", gamepad == true)
+            end
+        end)
+    end
+    if ZO_PreHook and IsProtectedFunction then
+        local function ObserveLogoutAction(name, callback)
+            if type(_G[name]) ~= "function" or IsProtectedFunction(name) then return end
+            -- Record the request before ESO can destroy the in-game Lua state.
+            ZO_PreHook(_G, name, function(...)
+                callback(...)
+                return false
+            end)
+        end
+        ObserveLogoutAction("Logout", function()
+            trace.Event("logout-requested", "quit-requested", false)
+        end)
+        ObserveLogoutAction("Quit", function()
+            trace.Event("logout-requested", "quit-requested", true)
+        end)
+        ObserveLogoutAction("ConfirmLogout", function(quitRequested, option, initialResult)
+            trace.Event("logout-confirmed", "quit-requested", quitRequested, "option", option, "initial-result", initialResult)
+        end)
+        ObserveLogoutAction("CancelLogout", function()
+            trace.Event("logout-canceled")
+        end)
+    end
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_UPDATE_GUI_LOADING_PROGRESS, function(_, guiName, loaded, total)
         if total <= 0 then return end
         -- Keep progress milestones without tracing every asset loaded.
