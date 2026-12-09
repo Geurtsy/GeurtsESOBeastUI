@@ -7,6 +7,7 @@ internal sealed record EsoLauncherExit(DateTimeOffset Timestamp, int ExitCode, d
 {
     private const string RecordPrefix = " CONSOLE - [ANALYTICS] trackEvent ";
     private const int LogTailLimit = 4 * 1024 * 1024;
+    private const int HistoricalLogLimit = 16 * 1024 * 1024;
     private static readonly JsonSerializerOptions LauncherJson = new(JsonSerializerDefaults.Web);
     private sealed record ProcessCompletion(string? Event, string? Application, int? ExitCode, double? TimeRunning, bool? Successful);
 
@@ -37,9 +38,17 @@ internal sealed record EsoLauncherExit(DateTimeOffset Timestamp, int ExitCode, d
                 if (!File.Exists(log)) continue;
 
                 using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (stream.Length > LogTailLimit) stream.Position = stream.Length - LogTailLimit;
+                var logLimit = File.GetLastWriteTimeUtc(log) > exit.OccurredAt.UtcDateTime.AddSeconds(10)
+                    ? HistoricalLogLimit : LogTailLimit;
+                var offset = stream.Length - logLimit;
+                var skipPartialLine = false;
+                if (offset > 0)
+                {
+                    stream.Position = offset - 1;
+                    skipPartialLine = stream.ReadByte() != '\n';
+                }
                 using var reader = new StreamReader(stream);
-                if (stream.Position > 0) reader.ReadLine();
+                if (skipPartialLine) reader.ReadLine();
                 while (reader.ReadLine() is { } line)
                 {
                     var recordStart = line.IndexOf(RecordPrefix, StringComparison.Ordinal);

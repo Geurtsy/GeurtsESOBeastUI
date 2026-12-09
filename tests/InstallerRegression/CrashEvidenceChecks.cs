@@ -559,10 +559,12 @@ internal static class CrashEvidenceChecks
         File.WriteAllText(log, Line(launcherTime, 1, 7199.5, "eso64.exe")
             + Line(launcherTime.AddSeconds(1), 2, 7199.5, "eso64.exe")
             + Line(launcherTime.AddSeconds(1), 1, 7199.5, "unrelated.exe"));
+        File.AppendAllText(log, new string('x', 4 * 1024 * 1024 + 1024) + Environment.NewLine);
+        File.SetLastWriteTimeUtc(log, launcherTime.UtcDateTime.AddMinutes(2));
 
         var archive = Path.Combine(root, "archive");
         Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit) == 2,
-            "The matching launcher exit across midnight was not archived.");
+            "The matching launcher exit across midnight and beyond the live log tail was not archived.");
         var bundle = Directory.GetDirectories(archive).Single();
         var metadata = File.ReadAllText(Path.Combine(bundle, "launcher-exit.json"));
         using var parsed = JsonDocument.Parse(metadata);
@@ -572,7 +574,15 @@ internal static class CrashEvidenceChecks
             && !File.ReadAllText(Path.Combine(bundle, "process-exit.json")).Contains("private-installation-name", StringComparison.Ordinal),
             "An installation path entered the diagnostic archive.");
         Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit) == 0, "The launcher record was duplicated.");
-        Console.WriteLine("Passed: matched launcher exits across midnight and kept install paths out of archived data");
+        var boundary = occurredAt.AddHours(6);
+        var record = Line(boundary, 1, 10, "eso64.exe");
+        var padding = new string('x', 4 * 1024 * 1024 - System.Text.Encoding.UTF8.GetByteCount(record));
+        File.WriteAllText(currentLog, "Earlier record" + Environment.NewLine + record + padding);
+        File.SetLastWriteTimeUtc(currentLog, boundary.UtcDateTime);
+        var boundaryExit = new EsoProcessExit(42, boundary.AddSeconds(-10), boundary, 1, game);
+        Require(EsoLauncherExit.Find(boundaryExit)?.Timestamp == boundary,
+            "The first full record at the launcher tail boundary was skipped.");
+        Console.WriteLine("Passed: matched older launcher exits across midnight and kept install paths out of archived data");
 
         static string Line(DateTimeOffset time, int code, double runtime, string executable) =>
             time.LocalDateTime.ToString("MM/dd/yyyy HH:mm:ss", CultureInfo.InvariantCulture)
