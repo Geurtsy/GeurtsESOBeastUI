@@ -88,7 +88,8 @@ function worldGuide.CreateProjector(playerX, playerY)
 
         local x, y, z = WorldPositionToGuiRender3DPosition(targetX, targetY, targetZ)
         if IsFinite(x) and IsFinite(y) and IsFinite(z) then
-            return {x = x, y = y, z = z, distance = distance}
+            return {x = x, y = y, z = z, distance = distance,
+                worldX = targetX, worldY = targetY - guideHeight, worldZ = targetZ}
         end
     end
 
@@ -105,7 +106,7 @@ function worldGuide.CreateCameraReader(parent, name)
     end
 
     local measuring = false
-    return function(release)
+    return function(release, readAimAxes)
         if release then
             if measuring then measurement:Destroy3DRenderSpace() end
             measuring = false
@@ -124,7 +125,7 @@ function worldGuide.CreateCameraReader(parent, name)
             Set3DRenderSpaceToCurrentCamera(name)
             local x, y, z = measurement:Get3DRenderSpaceOrigin()
             if IsFinite(x) and IsFinite(y) and IsFinite(z) then camera.x, camera.y, camera.z = x, y, z end
-            if IsGameCameraUIModeActive() then
+            if readAimAxes then
                 camera.forward = ReadDirection(measurement.Get3DRenderSpaceForward, measurement)
                 camera.right = ReadDirection(measurement.Get3DRenderSpaceRight, measurement)
                 camera.up = ReadDirection(measurement.Get3DRenderSpaceUp, measurement)
@@ -134,8 +135,8 @@ function worldGuide.CreateCameraReader(parent, name)
     end
 end
 
-function worldGuide.CreateHoverPicker(camera)
-    if not camera or not camera.x or not camera.forward or not camera.right or not camera.up
+function worldGuide.CreateHoverPicker(camera, map)
+    if not map or not camera or not camera.x or not camera.forward or not camera.right or not camera.up
         or not GetWorldDimensionsOfViewFrustumAtDepth then return end
 
     local frustumWidth, frustumHeight = GetWorldDimensionsOfViewFrustumAtDepth(1)
@@ -144,13 +145,19 @@ function worldGuide.CreateHoverPicker(camera)
     local left, top, right, bottom = GuiRoot:GetScreenRect()
     if right <= left or bottom <= top then return end
     local width, height = GuiRoot:GetDimensions()
-    local mouseX, mouseY = GetUIMousePosition()
-    mouseX = (mouseX - left) * width / (right - left)
-    mouseY = (mouseY - top) * height / (bottom - top)
-    if mouseX < 0 or mouseX > width or mouseY < 0 or mouseY > height then return end
+    local cursorMode = IsGameCameraUIModeActive()
+    local aimX, aimY = width * 0.5, height * 0.5
+    if cursorMode then
+        local mouseX, mouseY = GetUIMousePosition()
+        aimX = (mouseX - left) * width / (right - left)
+        aimY = (mouseY - top) * height / (bottom - top)
+        if aimX < 0 or aimX > width or aimY < 0 or aimY > height then return end
+    end
 
     local selected, selectedDistance, selectedDepth
-    local function Consider(title, x, y, z, size)
+    local floor = cursorMode and GetMapFloorInfo()
+    local function Consider(title, x, y, z, size, quest, titleHeight, target, point)
+        if not cursorMode and not quest then return end
         local dx, dy, dz = x - camera.x, y - camera.y, z - camera.z
         local forward, rightAxis, up = camera.forward, camera.right, camera.up
         local depth = dx * forward[1] + dy * forward[2] + dz * forward[3]
@@ -161,12 +168,21 @@ function worldGuide.CreateHoverPicker(camera)
         local screenX = width * 0.5 + (dx * rightAxis[1] + dy * rightAxis[2] + dz * rightAxis[3]) * scaleX
         local screenY = height * 0.5 - (dx * up[1] + dy * up[2] + dz * up[3]) * scaleY
         local halfWidth, halfHeight = size * scaleX * 0.5, size * scaleY * 0.5
-        local offsetX, offsetY = mouseX - screenX, mouseY - screenY
+        local offsetX, offsetY = aimX - screenX, aimY - screenY
         if math.abs(offsetX) > halfWidth or math.abs(offsetY) > halfHeight then return end
 
         local distance = offsetX^2 + offsetY^2
         if not selected or distance < selectedDistance or (distance == selectedDistance and depth < selectedDepth) then
-            selected = {title = title, x = screenX, y = screenY - halfHeight - 4}
+            local labelOffset = titleHeight and math.max(halfHeight, titleHeight * scaleY) or halfHeight
+            selected = {
+                title = cursorMode and title or nil, quest = quest,
+                destination = cursorMode and target and {
+                    x = target.x, y = target.y, mapId = map.id, tileKey = map.tileKey, floor = floor,
+                    worldX = point.worldX, worldY = point.worldY, worldZ = point.worldZ,
+                },
+                x = screenX, y = screenY - labelOffset - 4,
+                markerY = screenY, width = halfWidth * 2, height = halfHeight * 2,
+            }
             selectedDistance, selectedDepth = distance, depth
         end
     end
@@ -174,7 +190,7 @@ function worldGuide.CreateHoverPicker(camera)
     return Consider, function() return selected end
 end
 
-function worldGuide.CreateHoverLabel(parent, name, color)
+function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
     local label = WINDOW_MANAGER:CreateControl(name, parent, CT_LABEL)
     label:SetHidden(true)
     label:SetMouseEnabled(false)
@@ -184,15 +200,239 @@ function worldGuide.CreateHoverLabel(parent, name, color)
     label:SetColor(unpack(color))
     label:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
     label:SetDimensionConstraints(0, 0, 360, 0)
-    return function(selection)
-        if not selection then
-            label:SetHidden(true)
-            return
+
+    local hint = WINDOW_MANAGER:CreateControl(name .. "Hint", parent, CT_LABEL)
+    hint:SetHidden(true)
+    hint:SetMouseEnabled(false)
+    hint:SetDrawLayer(DL_OVERLAY)
+    hint:SetClampedToScreen(true)
+    hint:SetFont("$(BOLD_FONT)|11|soft-shadow-thick")
+    hint:SetColor(unpack(color))
+    hint:SetText("Click for more details")
+
+    local button = WINDOW_MANAGER:CreateControl(name .. "Button", parent, CT_BUTTON)
+    button:SetHidden(true)
+    button:SetDrawLayer(DL_OVERLAY)
+    button:SetMouseEnabled(true)
+    button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
+    local clickableSelection
+    button:SetHandler("OnClicked", function(_, mouseButton)
+        if mouseButton == MOUSE_BUTTON_INDEX_LEFT and clickableSelection and IsGameCameraUIModeActive() then
+            openDetails(clickableSelection)
         end
-        if label:GetText() ~= selection.title then label:SetText(selection.title) end
-        label:ClearAnchors()
-        label:SetAnchor(BOTTOM, GuiRoot, TOPLEFT, selection.x, selection.y)
-        label:SetHidden(false)
+    end)
+
+    return function(selection)
+        local title = selection and selection.title
+        local quest = selection and selection.quest
+        clickableSelection = selection and selection.destination and selection or nil
+        if title then
+            if label:GetText() ~= title then label:SetText(title) end
+            label:ClearAnchors()
+            label:SetAnchor(BOTTOM, GuiRoot, TOPLEFT, selection.x, selection.y)
+        end
+        if quest or clickableSelection then
+            hint:ClearAnchors()
+            if title then
+                hint:SetAnchor(BOTTOM, label, TOP, 0, -1)
+            else
+                hint:SetAnchor(BOTTOM, GuiRoot, TOPLEFT, selection.x, selection.y)
+            end
+        end
+        if clickableSelection then
+            button:ClearAnchors()
+            button:SetAnchor(CENTER, GuiRoot, TOPLEFT, selection.x, selection.markerY)
+            button:SetDimensions(selection.width, selection.height)
+        end
+        label:SetHidden(not title)
+        hint:SetHidden(not (quest or clickableSelection))
+        button:SetHidden(not clickableSelection)
+    end
+end
+
+local function FindPinQuestIndex(quest)
+    if not quest or not quest.id then return end
+    local index = quest.index
+    if index and IsValidQuestIndex(index) and GetJournalQuestId(index) == quest.id then return index end
+    for journalIndex = 1, MAX_JOURNAL_QUESTS do
+        if IsValidQuestIndex(journalIndex) and GetJournalQuestId(journalIndex) == quest.id then return journalIndex end
+    end
+end
+
+local function AddJournalText(tooltip, text)
+    if text and text ~= "" then tooltip:AddLine(text, "ZoFontGameMedium") end
+end
+
+local function AddJournalHeading(tooltip, heading)
+    tooltip:AddVerticalPadding(6)
+    tooltip:AddLine(heading, "ZoFontWinH5")
+end
+
+local function AddJournalDetails(tooltip, index)
+    local name, background, step, stepType, override, completed, _, _, _, questType = GetJournalQuestInfo(index)
+    local zone, location = GetJournalQuestLocationInfo(index)
+    local typeName = GetString("SI_QUESTTYPE", questType)
+    tooltip:AddLine(name, "ZoFontWinH3")
+    AddJournalText(tooltip, typeName)
+    AddJournalText(tooltip, zone)
+    if location ~= zone then AddJournalText(tooltip, location) end
+
+    local ending = completed or IsJournalQuestStepEnding(index, QUEST_MAIN_STEP_INDEX)
+    local goal
+    if ending then
+        local endingGoal, _, _, _, endingBackground, endingStep = GetJournalQuestEnding(index)
+        goal = endingGoal
+        if endingBackground and endingBackground ~= "" then background = endingBackground end
+        if endingStep and endingStep ~= "" then step = endingStep end
+    end
+    if background and background ~= "" then
+        AddJournalHeading(tooltip, "Background")
+        AddJournalText(tooltip, background)
+    end
+
+    AddJournalHeading(tooltip, "Objective")
+    AddJournalText(tooltip, step)
+    if ending then
+        if goal ~= step then AddJournalText(tooltip, goal) end
+        return
+    end
+    if override ~= step then AddJournalText(tooltip, override) end
+    local tasks = {}
+    QUEST_JOURNAL_MANAGER:BuildTextForConditions(index, QUEST_MAIN_STEP_INDEX,
+        GetJournalQuestNumConditions(index, QUEST_MAIN_STEP_INDEX), tasks)
+    if stepType == QUEST_STEP_TYPE_OR and #tasks > 1 then
+        AddJournalText(tooltip, GetString(SI_QUEST_OR_DESCRIPTION))
+    end
+    for _, task in ipairs(tasks) do
+        if task.name ~= step and task.name ~= override then AddJournalText(tooltip, task.name) end
+    end
+
+    for stepIndex = QUEST_MAIN_STEP_INDEX + 1, GetJournalQuestNumSteps(index) do
+        local description, visibility, _, stepOverride, numConditions = GetJournalQuestStepInfo(index, stepIndex)
+        if visibility == QUEST_STEP_VISIBILITY_OPTIONAL or visibility == QUEST_STEP_VISIBILITY_HINT then
+            local details = {}
+            QUEST_JOURNAL_MANAGER:BuildTextForConditions(index, stepIndex, numConditions, details)
+            if (description and description ~= "") or (stepOverride and stepOverride ~= "") or #details > 0 then
+                AddJournalHeading(tooltip, visibility == QUEST_STEP_VISIBILITY_OPTIONAL and "Optional Objective" or "Hint")
+                AddJournalText(tooltip, description)
+                if stepOverride ~= description then AddJournalText(tooltip, stepOverride) end
+                for _, task in ipairs(details) do
+                    if task.name ~= description and task.name ~= stepOverride then AddJournalText(tooltip, task.name) end
+                end
+            end
+        end
+    end
+end
+
+function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
+    local anchor = WINDOW_MANAGER:CreateControl(name, parent, CT_CONTROL)
+    anchor:SetMouseEnabled(false)
+    -- Anchor the action to the active tooltip so both ESO and the HUD tracker can supply its content.
+    local action = WINDOW_MANAGER:CreateControlFromVirtual(name .. "Destination", parent, "ZO_DefaultButton")
+    action:SetWidth(168)
+    action:SetClampedToScreen(true)
+    action:SetMouseEnabled(true)
+    action:SetDrawTier(DT_HIGH)
+    action:SetDrawLayer(DL_OVERLAY)
+    action:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
+    action:SetText("Set Destination")
+    action:SetHidden(true)
+    local tooltip, tooltipController, shownPin, shownIndex
+
+    local function Close()
+        action:SetHidden(true)
+        action:ClearAnchors()
+        if tooltip and tooltip:GetOwner() == anchor then
+            if tooltipController then
+                tooltipController:HideQuestTooltip()
+            else
+                ClearTooltip(tooltip)
+            end
+        end
+        tooltip, tooltipController, shownPin, shownIndex = nil, nil, nil, nil
+    end
+
+    action:SetHandler("OnClicked", function(_, mouseButton)
+        if mouseButton == MOUSE_BUTTON_INDEX_LEFT and shownPin and tooltip:GetOwner() == anchor
+            and not tooltip:IsControlHidden() and setDestination(shownPin.destination) then
+            Close()
+        end
+    end)
+
+    local function Toggle(pin)
+        local quest, destination = pin.quest, pin.destination
+        if not destination then return end
+        local index = FindPinQuestIndex(quest)
+        if quest and quest.index and not index then return end
+        if quest and not index and not quest.name then return end
+
+        local previous = shownPin and shownPin.destination
+        local previousQuest = shownPin and shownPin.quest
+        local sameQuest = previousQuest == quest or (previousQuest and quest
+            and previousQuest.id == quest.id and shownIndex == index and previousQuest.key == quest.key)
+        local isSamePin = sameQuest and previous and previous.mapId == destination.mapId
+            and previous.floor == destination.floor and previous.tileKey == destination.tileKey
+            and previous.x == destination.x and previous.y == destination.y and tooltip:GetOwner() == anchor
+        Close()
+        if isSamePin then return end
+
+        local x, y = pin.x, pin.markerY
+        anchor:ClearAnchors()
+        anchor:SetAnchor(CENTER, GuiRoot, TOPLEFT, x, y)
+        local onRight = x >= GuiRoot:GetWidth() / 2
+        local alignBottom = y >= GuiRoot:GetHeight() / 2
+        local point, relativePoint, offsetX
+        if onRight then
+            point, relativePoint, offsetX = alignBottom and BOTTOMRIGHT or TOPRIGHT, alignBottom and BOTTOMLEFT or TOPLEFT, -14
+        else
+            point, relativePoint, offsetX = alignBottom and BOTTOMLEFT or TOPLEFT, alignBottom and BOTTOMRIGHT or TOPRIGHT, 14
+        end
+
+        if index and tracker and tracker.ShowQuestTooltipAt then
+            local shown = tracker:ShowQuestTooltipAt(index, anchor, point, offsetX, 0, relativePoint,
+                IsJournalQuestStepEnding(index, QUEST_MAIN_STEP_INDEX))
+            if shown and shown ~= InformationTooltip then
+                -- CQuestTracker returns a controller. Anchor the button to its visible tooltip control.
+                tooltip = shown.tooltip
+                if tooltip then
+                    tooltipController = shown
+                else
+                    if shown:GetOwner() == anchor then shown:HideQuestTooltip() end
+                end
+            end
+        end
+        if not tooltip and InformationTooltip then
+            tooltip = InformationTooltip
+            InitializeTooltip(tooltip, anchor, point, offsetX, 0, relativePoint)
+            if index then
+                AddJournalDetails(tooltip, index)
+            elseif quest then
+                tooltip:AddLine(quest.name, "ZoFontWinH3")
+                tooltip:AddLine(quest.repeatable and "Available repeatable quest" or "Available quest", "ZoFontGameSmall")
+                if quest.id then AddJournalText(tooltip, GetString("SI_QUESTTYPE", GetQuestType(quest.id))) end
+                tooltip:AddLine("Accept the quest to see its journal details.", "ZoFontGameSmall")
+            else
+                tooltip:AddLine(pin.title or "Map pin", "ZoFontWinH3")
+            end
+        end
+        if tooltip then
+            shownPin, shownIndex = pin, index
+            if GuiRoot:GetBottom() - tooltip:GetBottom() < action:GetHeight() + 8 then
+                action:SetAnchor(BOTTOM, tooltip, TOP, 0, -4)
+            else
+                action:SetAnchor(TOP, tooltip, BOTTOM, 0, 4)
+            end
+            action:SetHidden(false)
+        end
+    end
+
+    return Toggle, function(keepOpen)
+        if not shownPin then return end
+        if not keepOpen or tooltip:GetOwner() ~= anchor or tooltip:IsControlHidden()
+            or (shownIndex and (not IsValidQuestIndex(shownIndex)
+                or GetJournalQuestId(shownIndex) ~= shownPin.quest.id)) then
+            Close()
+        end
     end
 end
 
@@ -235,7 +475,7 @@ function worldGuide.Create(parent, guideName, icon, color, settings)
     local titleLabel, titleVisible
     local hasRenderSpace, visible, currentIcon = false, false, icon
     local lastX, lastY, lastZ, lastSize, lastHeading, lastText
-    return function(point, markerIcon, camera, release, considerHover, title, alwaysShowText)
+    return function(point, markerIcon, camera, release, considerHover, title, alwaysShowText, quest, target)
         if not point or not camera then
             if visible then
                 guide:SetHidden(true)
@@ -316,7 +556,10 @@ function worldGuide.Create(parent, guideName, icon, color, settings)
                 titleLabel:SetHidden(true)
                 titleVisible = false
             end
-            if considerHover and title and title ~= "" then considerHover(title, x, y, z, size) end
+        end
+        if considerHover and (target or (not titleVisible and title and title ~= "")) then
+            local titleHeight = titleVisible and size * (0.65 + 0.032 * titleLabel:GetTextHeight()) or nil
+            considerHover(not titleVisible and title or nil, x, y, z, size, quest, titleHeight, target, point)
         end
         lastHeading = camera.heading
         if not visible then guide:SetHidden(false) end

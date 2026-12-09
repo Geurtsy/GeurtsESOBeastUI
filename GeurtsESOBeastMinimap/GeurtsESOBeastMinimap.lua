@@ -964,12 +964,22 @@ local function CreateUI()
         "GeurtsESOBeastQuestWorldGuide", minimap.questMarkers.Icon(TRACKING_LEVEL_ASSISTED), nil, settings)
     if questWorldGuides[1] then
         readWorldCamera = worldGuide.CreateCameraReader(root, addonName .. "WorldCamera")
-        updateWorldPinLabel = worldGuide.CreateHoverLabel(root, addonName .. "WorldPinLabel", colors.text)
+        local hud = GeurtsESOBeast.hud or GeurtsWoodlandHUD
+        local toggleTooltip
+        toggleTooltip, questWorldGuides.UpdateTooltip = worldGuide.CreatePinTooltip(root, addonName .. "QuestTooltipAnchor",
+            hud and hud.questTracker, questWorldGuides.SetDestination)
+        updateWorldPinLabel = worldGuide.CreateHoverLabel(root, addonName .. "WorldPinLabel", colors.text, function(pin)
+            if not renderingReady or not questWorldGuides.IsWorldReady() or not IsPlayerActivated()
+                or SCENE_MANAGER.isLoadingScreenShown or jumpPending then return end
+            trace.Event("world-pin-details", "quest", pin.quest and pin.quest.id)
+            toggleTooltip(pin)
+        end)
     end
     updateWaypointWorldGuide = worldGuide.Create(root,
         "GeurtsESOBeastWaypointWorldGuide", waypointIcon, colors.blue, settings)
 
     root:SetHandler("OnEffectivelyHidden", function()
+        if questWorldGuides.UpdateTooltip then questWorldGuides.UpdateTooltip() end
         mode.closeOptions()
         mode.positionMenu:SetHidden(true)
         FinishLayoutDrag(false)
@@ -1073,6 +1083,31 @@ end
 
 local function IsMeasuringMap()
     return LibGPS3 and LibGPS3.IsMeasuring and LibGPS3:IsMeasuring()
+end
+
+function questWorldGuides.SetDestination(destination)
+    if not questWorldGuides.IsWorldReady() or not IsGameCameraUIModeActive() or not IsPlayerActivated()
+        or SCENE_MANAGER.isLoadingScreenShown or jumpPending or IsMeasuringMap()
+        or not WORLD_MAP_MANAGER:IsMapChangingAllowed() or not DoesCurrentMapMatchMapForPlayerLocation()
+        or GetCurrentMapId() ~= destination.mapId or GetMapTileTexture(1) ~= destination.tileKey
+        or GetMapFloorInfo() ~= destination.floor then
+        ZO_Alert(UI_ALERT_CATEGORY_ERROR, nil, "This map pin is no longer available. Select the pin again.")
+        return false
+    end
+
+    local x, y = destination.x, destination.y
+    local placed
+    if ZO_WorldMap_IsNormalizedPointInsideMapBounds(x, y) then
+        PingMap(MAP_PIN_TYPE_PLAYER_WAYPOINT, MAP_TYPE_LOCATION_CENTERED, x, y)
+        local waypointX, waypointY = GetMapPlayerWaypoint()
+        placed = IsFinitePoint(waypointX, waypointY) and math.abs(waypointX - x) < 0.001
+            and math.abs(waypointY - y) < 0.001 and RememberWaypoint(waypointX, waypointY, destination.mapId)
+    else
+        placed = SetPlayerWaypointByWorldLocation(destination.worldX, destination.worldY, destination.worldZ)
+    end
+    trace.Event("world-pin-waypoint", "map", destination.mapId, "placed", placed == true)
+    if not placed then ZO_Alert(UI_ALERT_CATEGORY_ERROR, nil, "ESO could not set a waypoint for this pin.") end
+    return placed
 end
 
 local function ReadWaypoint()
@@ -1715,7 +1750,7 @@ function pan.Draw()
     RenderNavigation(x, y, playerX, playerY, pan.x ~= nil, pan.measureDistance)
 end
 
-local function IsWorldReady()
+function questWorldGuides.IsWorldReady()
     return not root:IsControlHidden() and (HUD_SCENE:IsShowing() or HUD_UI_SCENE:IsShowing())
         and not IsUnitDead("player")
 end
@@ -1776,9 +1811,12 @@ local function HideExtraWorldGuides(first, release)
 end
 
 local function ReleaseWorldGuides()
+    if not questWorldGuides.active then return end
+    questWorldGuides.active = false
     HideExtraWorldGuides(1, true)
     if updateWaypointWorldGuide then updateWaypointWorldGuide(nil, nil, nil, true) end
     if updateWorldPinLabel then updateWorldPinLabel() end
+    if questWorldGuides.UpdateTooltip then questWorldGuides.UpdateTooltip() end
     if readWorldCamera then readWorldCamera(true) end
 end
 
@@ -1838,7 +1876,7 @@ local function RenderWorldQuestGuides(project, showGuides, camera, considerHover
                 end
             end
             questWorldGuides[count](candidate.point, icon, camera, false, considerHover,
-                title, alwaysShowText or target.destination ~= nil)
+                title, alwaysShowText or target.destination ~= nil, quest, target)
             if limit > 0 and count >= limit then break end
         end
     end
@@ -1868,14 +1906,12 @@ local function Update()
     if not mode.active and not ShowsForCombat(settings.combatVisibility) then
         if renderingReady then
             SetRenderingReady(false)
-            HideExtraWorldGuides(1)
-            if updateWaypointWorldGuide then updateWaypointWorldGuide() end
-            if updateWorldPinLabel then updateWorldPinLabel() end
+            ReleaseWorldGuides()
         end
         return
     end
     SetRenderingReady(true)
-    local worldReady = IsWorldReady()
+    local worldReady = questWorldGuides.IsWorldReady()
     if worldReady then minimap.questMarkers.ApplyNativeStyles() end
     local project = UpdateMinimap(worldReady)
     if IsUnitInDungeon("player") or (project and GetMapContentType() == MAP_CONTENT_DUNGEON) then
@@ -1883,8 +1919,13 @@ local function Update()
         return
     end
     local camera = settings.enabled and project and ShowsForCombat(settings.worldCombatVisibility)
-        and readWorldCamera and readWorldCamera()
-    local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(settings.showWorldPinHover and camera or nil)
+        and readWorldCamera and readWorldCamera(false, settings.showWorldPinHover)
+    if not camera then
+        ReleaseWorldGuides()
+        return
+    end
+    questWorldGuides.active = true
+    local considerHover, getHoveredPin = worldGuide.CreateHoverPicker(settings.showWorldPinHover and camera or nil, map)
     local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
     trace.Sample("render-world", "projector", project ~= nil, "camera", camera ~= nil,
         "quests", settings.pinFilters.replaceNativeMarkers, "waypoint", settings.worldWaypointGuide,
@@ -1895,9 +1936,12 @@ local function Update()
         -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
         local localWaypoint = project and settings.worldWaypointGuide and waypoint and waypoint.mapId == map.id and waypoint
         updateWaypointWorldGuide(localWaypoint and project(localWaypoint, maxDistance), nil, camera, false,
-            considerHover, "Player Waypoint")
+            considerHover, "Player Waypoint", false, nil, localWaypoint)
     end
     if updateWorldPinLabel then updateWorldPinLabel(getHoveredPin and getHoveredPin()) end
+    if questWorldGuides.UpdateTooltip then
+        questWorldGuides.UpdateTooltip(settings.showWorldPinHover and IsGameCameraUIModeActive())
+    end
 end
 
 local function ResetWorldGuides()
