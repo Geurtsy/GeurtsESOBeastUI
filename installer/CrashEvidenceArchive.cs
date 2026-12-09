@@ -31,7 +31,8 @@ internal static class CrashEvidenceArchive
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
-        DateTimeOffset? reporterAt = null, EsoApplicationError? windowsError = null)
+        DateTimeOffset? reporterAt = null, EsoApplicationError? windowsError = null,
+        DateTimeOffset? reporterClientStartedAt = null)
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
@@ -45,7 +46,8 @@ internal static class CrashEvidenceArchive
             written++;
         var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
-        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporterAt?.UtcDateTime);
+        var startedAt = exit?.StartedAt ?? windowsError?.Process.StartedAt ?? hang?.StartedAt ?? reporterClientStartedAt;
+        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporterAt?.UtcDateTime, startedAt?.UtcDateTime);
         if (written > 0) PruneBundles(archiveRoot);
         return written;
     }
@@ -81,7 +83,7 @@ internal static class CrashEvidenceArchive
     }
 
     private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle,
-        DateTime? reporterAt)
+        DateTime? reporterAt, DateTime? startedAt)
     {
         if (addOnsPath is null || !string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(addOnsPath)),
             "AddOns", StringComparison.OrdinalIgnoreCase)) return 0;
@@ -116,9 +118,16 @@ internal static class CrashEvidenceArchive
         foreach (var (relative, retainTail) in SessionFiles)
         {
             var file = new FileInfo(Path.Combine(profile, relative));
-            // The client can keep writing until exit and replaces these logs when it restarts.
-            if (file.Exists && InTimeRange(file, utc.AddHours(-4), latestLog)
-                && CopySnapshot(file, Path.Combine(bundle, file.Name), LogLimit, retainTail))
+            var target = Path.Combine(bundle, file.Name);
+            // Native logs can have creation dates from a previous run even when ESO overwrites them.
+            if (retainTail && startedAt is { } sessionStart)
+            {
+                if (MarkPreviousLog(target, sessionStart)) written++;
+                if (MarkPreviousLog(TailPath(target), sessionStart)) written++;
+            }
+            var earliest = retainTail ? startedAt ?? utc.AddHours(-4) : utc.AddHours(-4);
+            if (file.Exists && InTimeRange(file, earliest, latestLog)
+                && CopySnapshot(file, target, LogLimit, retainTail))
                 written++;
         }
         foreach (var addon in AddonLogs)
@@ -231,6 +240,24 @@ internal static class CrashEvidenceArchive
 
     private static string TailPath(string path) => Path.ChangeExtension(path, ".tail.log");
 
+    private static string PreviousSessionName(string name) => "previous-session-" + name;
+
+    private static bool MarkPreviousLog(string path, DateTime sessionStart)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || file.LastWriteTimeUtc >= sessionStart) return false;
+        var previous = Path.Combine(file.DirectoryName!, PreviousSessionName(file.Name));
+        try
+        {
+            File.Move(path, previous);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static bool CopySnapshot(FileInfo file, string target, long limit, bool retainTail = false)
     {
         string? temporary = null;
@@ -308,13 +335,21 @@ internal static class CrashEvidenceArchive
                         || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)
-                        || (source.RetainTail && string.Equals(Path.GetFileName(TailPath(source.Path)),
-                            file.Name, StringComparison.OrdinalIgnoreCase))))
+                        || (source.RetainTail && IsNativeLogVariant(source.Path, file.Name))))
                         file.Delete();
                 }
                 directory.Delete();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    private static bool IsNativeLogVariant(string sourcePath, string name)
+    {
+        var full = Path.GetFileName(sourcePath);
+        var tail = Path.GetFileName(TailPath(sourcePath));
+        return name.Equals(tail, StringComparison.OrdinalIgnoreCase)
+            || name.Equals(PreviousSessionName(full), StringComparison.OrdinalIgnoreCase)
+            || name.Equals(PreviousSessionName(tail), StringComparison.OrdinalIgnoreCase);
     }
 }

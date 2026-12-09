@@ -34,6 +34,8 @@ internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt
     (int Id, long Started)? Client)
 {
     private static readonly TimeSpan MatchWindow = TimeSpan.FromSeconds(15);
+    internal DateTimeOffset? ClientStartedAt =>
+        Client is { } process ? new DateTimeOffset(new DateTime(process.Started, DateTimeKind.Local)) : null;
 
     internal static EsoReporterObservation Create(DateTimeOffset occurredAt, string gamePath,
         IReadOnlyDictionary<(int Id, long Started), DateTimeOffset> recentGames)

@@ -9,11 +9,50 @@ internal static class CrashEvidenceChecks
         CheckSavedHistory(Path.Combine(root, "saved-history"));
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
+        CheckNativeLogSession(Path.Combine(root, "native-log-session"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
+    }
+
+    private static void CheckNativeLogSession(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var logs = Directory.CreateDirectory(Path.Combine(profile, "Logs")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var source = Path.Combine(logs, "interface.log");
+        var occurredAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var startedAt = occurredAt.AddMinutes(-10);
+        var olderWrite = startedAt.UtcDateTime.AddSeconds(-1);
+        File.WriteAllText(source, "previous client log");
+        File.SetCreationTimeUtc(source, olderWrite.AddHours(-1));
+        File.SetLastWriteTimeUtc(source, olderWrite);
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 1,
+            "A native log without known process identity was lost before it could be attributed.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var current = Path.Combine(bundle, "interface.log");
+        var previous = Path.Combine(bundle, "previous-session-interface.log");
+
+        var reportClient = new EsoReporterObservation(occurredAt, @"C:\Game\eso64.exe", (42, startedAt.LocalDateTime.Ticks));
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporterClientStartedAt: reportClient.ClientStartedAt) == 1
+            && !File.Exists(current) && File.ReadAllText(previous) == "previous client log",
+            "A provisional native log written before the identified launch remained attributed to the crash.");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporterClientStartedAt: reportClient.ClientStartedAt) == 0,
+            "A log from before the known process started was captured again.");
+
+        File.WriteAllText(source, "current client log");
+        File.SetCreationTimeUtc(source, olderWrite.AddHours(-1));
+        File.SetLastWriteTimeUtc(source, occurredAt.UtcDateTime.AddSeconds(-1));
+        var exit = new EsoProcessExit(42, startedAt, occurredAt, 1);
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, exit) == 2
+            && File.ReadAllText(current) == "current client log"
+            && File.ReadAllText(previous) == "previous client log",
+            "A log file reused by the current client was not archived with the matching exit.");
+        Console.WriteLine("Passed: separated previous ESO logs while retaining files reused by the current session");
     }
 
     private static void CheckApplicationErrorRecord(string archive)

@@ -172,7 +172,7 @@ internal static class EsoCrashReporter
                         evidence.Remove(occurredAt);
                         continue;
                     }
-                    TryCaptureEvidence(settings, occurredAt, exit, hang, logCutoff, windowsReportId, observedReporter?.OccurredAt,
+                    TryCaptureEvidence(settings, occurredAt, exit, hang, logCutoff, windowsReportId, observedReporter,
                         windowsError);
                 }
                 while (pendingSummaries.TryPeek(out var summary) && TryQueue(summary))
@@ -205,13 +205,13 @@ internal static class EsoCrashReporter
     }
 
     private static void TryCaptureEvidence(UpdaterSettings settings, DateTimeOffset occurredAt, EsoProcessExit? exit,
-        EsoApplicationHang? hang, DateTimeOffset? logCutoff, Guid? windowsReportId, DateTimeOffset? reporterAt,
+        EsoApplicationHang? hang, DateTimeOffset? logCutoff, Guid? windowsReportId, EsoReporterObservation? reporter,
         EsoApplicationError? windowsError)
     {
         try
         {
             if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), occurredAt, EvidenceRoot, exit, hang, logCutoff, windowsReportId,
-                reporterAt, windowsError) > 0)
+                reporter?.OccurredAt, windowsError, reporter?.ClientStartedAt) > 0)
                 UpdaterSettings.Log("Preserved local ESO crash evidence.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
