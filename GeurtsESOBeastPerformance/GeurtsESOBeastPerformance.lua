@@ -112,6 +112,7 @@ local function InstallGamepadTooltips(panelData, entriesBySystem)
         trace.Sample("gamepad-tooltip", "system", data.system, "setting", data.settingId)
     end
 
+    local registered = 0
     for system, entries in pairs(entriesBySystem) do
         for settingId, entry in pairs(entries) do
             local data = panelData[system][settingId]
@@ -119,9 +120,11 @@ local function InstallGamepadTooltips(panelData, entriesBySystem)
                 data.gamepadCustomTooltipFunction = function(tooltipType)
                     GAMEPAD_TOOLTIPS:LayoutGeurtsESOBeastPerformance(tooltipType, data, entry)
                 end
+                registered = registered + 1
             end
         end
     end
+    return registered
 end
 
 local function OnAddOnLoaded(_, addonName)
@@ -144,7 +147,7 @@ local function OnAddOnLoaded(_, addonName)
         UI_SETTING_ = SETTING_TYPE_UI,
         OPTIONS_CUSTOM_SETTING_ = SETTING_TYPE_CUSTOM,
     }
-    local entriesBySystem = {}
+    local entriesBySystem, matchedSettings = {}, 0
     for prefix, system in pairs(systemByPrefix) do
         local entries = {}
         local settings = panelData[system]
@@ -153,6 +156,7 @@ local function OnAddOnLoaded(_, addonName)
                 if constant:sub(1, #prefix) == prefix then
                     local settingId = _G[constant]
                     if settings[settingId] then
+                        if not entries[settingId] then matchedSettings = matchedSettings + 1 end
                         entries[settingId] = entry
                     end
                 end
@@ -160,16 +164,19 @@ local function OnAddOnLoaded(_, addonName)
         end
         entriesBySystem[system] = entries
     end
+    if matchedSettings == 0 then
+        trace.Event("video-settings-unmatched")
+        return
+    end
 
     local keyboard = ZO_Options_OnMouseEnter and InformationTooltip ~= nil
     local gamepad = ZO_Tooltip and GAMEPAD_TOOLTIPS ~= nil
     if keyboard then
         InstallKeyboardTooltips(entriesBySystem)
     end
-    if gamepad then
-        InstallGamepadTooltips(panelData, entriesBySystem)
-    end
-    trace.Event("tooltips-initialized", "keyboard", keyboard == true, "gamepad", gamepad == true)
+    local gamepadSettings = gamepad and InstallGamepadTooltips(panelData, entriesBySystem) or 0
+    trace.Event("tooltips-initialized", "matched-settings", matchedSettings, "keyboard", keyboard == true,
+        "gamepad", gamepadSettings > 0, "gamepad-settings", gamepadSettings)
 end
 
 EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED, OnAddOnLoaded)
