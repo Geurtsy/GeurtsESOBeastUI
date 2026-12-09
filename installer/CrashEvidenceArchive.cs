@@ -103,14 +103,14 @@ internal static class CrashEvidenceArchive
             foreach (var file in recent)
             {
                 var target = Path.Combine(bundle, file.Name);
-                if (CopySnapshot(file, target, DumpLimit, refresh: true)) written++;
+                if (CopySnapshot(file, target, DumpLimit)) written++;
             }
         }
 
         foreach (var (relative, retainTail) in SessionFiles)
         {
             var file = new FileInfo(Path.Combine(profile, relative));
-            // The active client replaces these logs when it restarts.
+            // The client can keep writing until exit and replaces these logs when it restarts.
             if (file.Exists && InTimeRange(file, utc.AddHours(-4), latestLog)
                 && CopySnapshot(file, Path.Combine(bundle, file.Name), LogLimit, retainTail))
                 written++;
@@ -129,7 +129,7 @@ internal static class CrashEvidenceArchive
     {
         var target = Path.Combine(bundle, AddonLogName(addon));
         var file = new FileInfo(Path.Combine(profile, "SavedVariables", addon + ".lua"));
-        if (File.Exists(target) || !file.Exists || !InTimeRange(file, earliest, latest)) return false;
+        if (!file.Exists || !InTimeRange(file, earliest, latest)) return false;
 
         try
         {
@@ -137,6 +137,7 @@ internal static class CrashEvidenceArchive
             if (length <= 0 || length > SavedVariablesLimit || (file.Attributes & FileAttributes.ReparsePoint) != 0)
                 return false;
             var writtenAt = file.LastWriteTimeUtc;
+            if (File.Exists(target) && File.GetLastWriteTimeUtc(target) >= writtenAt) return false;
             using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (input.Length != length) return false;
             using var reader = new StreamReader(input);
@@ -147,7 +148,7 @@ internal static class CrashEvidenceArchive
             {
                 using var writer = new StreamWriter(stream);
                 writer.Write(history);
-            }, writtenAt);
+            }, writtenAt, overwrite: true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -184,9 +185,9 @@ internal static class CrashEvidenceArchive
             ExitCodeHex = $"0x{unchecked((uint)exit.ExitCode):X8}"
         }));
 
-    private static bool WriteRecord(string target, Action<Stream> write, DateTime? writtenAt = null)
+    private static bool WriteRecord(string target, Action<Stream> write, DateTime? writtenAt = null, bool overwrite = false)
     {
-        if (File.Exists(target)) return false;
+        if (!overwrite && File.Exists(target)) return false;
 
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var temporary = target + $".{Guid.NewGuid():N}.tmp";
@@ -195,7 +196,7 @@ internal static class CrashEvidenceArchive
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
                 write(stream);
             if (writtenAt is { } time) File.SetLastWriteTimeUtc(temporary, time);
-            File.Move(temporary, target);
+            File.Move(temporary, target, overwrite);
             return true;
         }
         catch (IOException) when (File.Exists(target)) { return false; }
@@ -224,23 +225,22 @@ internal static class CrashEvidenceArchive
 
     private static string TailPath(string path) => Path.ChangeExtension(path, ".tail.log");
 
-    private static bool CopySnapshot(FileInfo file, string target, long limit, bool retainTail = false, bool refresh = false)
+    private static bool CopySnapshot(FileInfo file, string target, long limit, bool retainTail = false)
     {
         string? temporary = null;
         try
         {
-            if ((!refresh && File.Exists(target)) || (retainTail && File.Exists(TailPath(target)))
-                || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            if ((file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
             var length = file.Length;
             var copyTail = length > limit;
             if (length <= 0 || (copyTail && !retainTail)) return false;
             if (copyTail) target = TailPath(target);
             var writtenAt = file.LastWriteTimeUtc;
-            if (refresh && File.Exists(target))
+            if (File.Exists(target))
             {
                 var previous = new FileInfo(target);
                 if (previous.LastWriteTimeUtc > writtenAt ||
-                    (previous.LastWriteTimeUtc == writtenAt && previous.Length == length))
+                    (previous.LastWriteTimeUtc == writtenAt && previous.Length == Math.Min(length, limit)))
                     return false;
             }
             using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -263,7 +263,7 @@ internal static class CrashEvidenceArchive
             if (input.Length != length || (File.Exists(file.FullName) && File.GetLastWriteTimeUtc(file.FullName) != writtenAt))
                 return false;
             File.SetLastWriteTimeUtc(temporary, writtenAt);
-            File.Move(temporary, target, overwrite: refresh);
+            File.Move(temporary, target, overwrite: true);
             temporary = null;
             return true;
         }

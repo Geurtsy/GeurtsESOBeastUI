@@ -8,10 +8,66 @@ internal static class CrashEvidenceChecks
     {
         CheckSavedHistory(Path.Combine(root, "saved-history"));
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
+        CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
+    }
+
+    private static void CheckFinalSessionLogs(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var logs = Directory.CreateDirectory(Path.Combine(profile, "Logs")).FullName;
+        var saved = Directory.CreateDirectory(Path.Combine(profile, "SavedVariables")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var interfaceLog = Path.Combine(logs, "interface.log");
+        var clientLog = Path.Combine(logs, "client.log");
+        var historyFile = Path.Combine(saved, "GeurtsWoodlandHUD.lua");
+        var reporterAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var exit = new EsoProcessExit(42, reporterAt.AddMinutes(-8), reporterAt.AddSeconds(5), 1);
+        const int tailLimit = 8 * 1024 * 1024;
+
+        void WriteSources(string detail, DateTimeOffset timestamp)
+        {
+            File.WriteAllText(interfaceLog, detail);
+            using (var client = File.Create(clientLog))
+            {
+                client.Position = tailLimit;
+                client.Write(System.Text.Encoding.ASCII.GetBytes(detail));
+            }
+            File.WriteAllText(historyFile, $"GeurtsWoodlandHUDVerboseLog =\n{{\n    [\"message\"] = \"{detail}\",\n}}\n");
+            foreach (var file in new[] { interfaceLog, clientLog, historyFile })
+                File.SetLastWriteTimeUtc(file, timestamp.UtcDateTime);
+        }
+
+        WriteSources("before reporter", reporterAt.AddSeconds(-1));
+        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive) == 3,
+            "The initial full log, bounded log tail and add-on history were not preserved.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var full = Path.Combine(bundle, "interface.log");
+        var tail = Path.Combine(bundle, "client.tail.log");
+        var history = Path.Combine(bundle, "GeurtsWoodlandHUD.verbose.log");
+        Require(File.ReadAllText(full) == "before reporter", "The initial snapshot was lost.");
+
+        WriteSources("last teleport detail", reporterAt.AddSeconds(3));
+        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit) == 4,
+            "The game exit and updated logs were not captured together.");
+        Require(File.ReadAllText(full) == "last teleport detail"
+            && new FileInfo(tail).Length == tailLimit
+            && File.ReadAllText(tail).EndsWith("last teleport detail", StringComparison.Ordinal)
+            && File.ReadAllText(history).Contains("last teleport detail", StringComparison.Ordinal),
+            "The final pre-exit detail is missing from a session log.");
+        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit) == 0,
+            "Unchanged snapshots were needlessly recopied.");
+
+        WriteSources("new client session", exit.OccurredAt.AddSeconds(1));
+        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit) == 0
+            && File.ReadAllText(full) == "last teleport detail",
+            "Logs from the restarted client replaced the archived session.");
+        Console.WriteLine("Passed: refreshed full logs, bounded tails and add-on history through the matched client exit");
     }
 
     private static void CheckReporterProcessMatch(string root)
