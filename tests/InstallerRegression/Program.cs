@@ -24,6 +24,8 @@ await CheckDamagedHudAsync("IBMPlexMono-Medium.slug", missing: false);
 await CheckBackupRecoveryAsync(useLegacy: false);
 await CheckBackupRecoveryAsync(useLegacy: true);
 await CheckRepairPreservesRecoveryAsync();
+using (var fixture = new Fixture())
+    CrashEvidenceChecks.Run(Path.GetDirectoryName(fixture.AddOns)!);
 
 async Task CheckFailedUpdateAsync(string name, Fault fault, Type expectedException, bool fresh = false)
 {

@@ -8,5 +8,8 @@
   <ItemGroup>
     <Compile Include="../../installer/AddonInstaller.cs" Link="AddonInstaller.cs" />
     <Compile Include="../../installer/GitHubReleases.cs" Link="GitHubReleases.cs" />
+    <Compile Include="../../installer/CrashEvidenceArchive.cs" Link="CrashEvidenceArchive.cs" />
+    <Compile Include="../../installer/EsoApplicationHang.cs" Link="EsoApplicationHang.cs" />
+    <Compile Include="../../installer/EsoProcessExitMonitor.cs" Link="EsoProcessExitMonitor.cs" />
   </ItemGroup>
 </Project>

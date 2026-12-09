@@ -1,0 +1,121 @@
+using System.Text.Json;
+using GeurtsESOBeastUI;
+
+internal static class CrashEvidenceChecks
+{
+    internal static void Run(string root)
+    {
+        CheckSavedHistory(Path.Combine(root, "saved-history"));
+        CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
+        CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
+    }
+
+    private static void CheckSavedHistory(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var saved = Directory.CreateDirectory(Path.Combine(profile, "SavedVariables")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var occurredAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        const string history = """
+            GeurtsWoodlandHUDVerboseLog =
+            {
+                ["entries"] =
+                {
+                    [1] =
+                    {
+                        ["message"] = "last teleport detail",
+                    },
+                },
+            }
+            """;
+        var file = Path.Combine(saved, "GeurtsWoodlandHUD.lua");
+        File.WriteAllText(file, """
+            GeurtsWoodlandHUDSavedVariables =
+            {
+                ["private-setting"] = true,
+            }
+            """ + "\n" + history + "\n" + """
+            GeurtsWoodlandHUDChatHistory =
+            {
+                ["private-chat"] = "fixture message",
+            }
+            """);
+        File.SetLastWriteTimeUtc(file, occurredAt.UtcDateTime.AddSeconds(-2));
+        var newer = Path.Combine(saved, "GeurtsESOBeastMinimap.lua");
+        File.WriteAllText(newer, "GeurtsESOBeastMinimapVerboseLog =\n{\n    [\"entries\"] = {},\n}\n");
+        File.SetLastWriteTimeUtc(newer, occurredAt.UtcDateTime.AddSeconds(2));
+
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 1, "Expected one pre-crash add-on history.");
+        var snapshot = Directory.GetFiles(archive, "*.verbose.log", SearchOption.AllDirectories).Single();
+        Require(File.ReadAllText(snapshot).ReplaceLineEndings("\n").TrimEnd() == history.ReplaceLineEndings("\n"),
+            "Saved diagnostic history was lost or included adjacent private data.");
+        Require(File.GetLastWriteTimeUtc(snapshot) == File.GetLastWriteTimeUtc(file), "The save timestamp was lost.");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0, "The history snapshot was copied twice.");
+        Console.WriteLine("Passed: saved only the eligible ESOBeast history without LibDebugLogger");
+    }
+
+    private static void CheckLateReporterFiles(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var errors = Directory.CreateDirectory(Path.Combine(profile, "Errors")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var occurredAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var dump = Path.Combine(errors, Guid.NewGuid().ToString("D") + ".dmp");
+        File.WriteAllText(dump, "partial snapshot");
+        File.SetCreationTimeUtc(dump, occurredAt.UtcDateTime.AddSeconds(1));
+        File.SetLastWriteTimeUtc(dump, occurredAt.UtcDateTime.AddSeconds(3));
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 1, "The first dump snapshot was lost.");
+
+        File.WriteAllText(dump, "whole snapshot");
+        File.SetLastWriteTimeUtc(dump, occurredAt.UtcDateTime.AddSeconds(30));
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 1, "The finished dump was missed.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        Require(File.ReadAllText(Path.Combine(bundle, Path.GetFileName(dump))) == "whole snapshot",
+            "The finished dump did not replace the earlier snapshot.");
+
+        File.Delete(dump);
+        var extra = Path.ChangeExtension(dump, ".extra");
+        File.WriteAllText(extra, "late metadata");
+        File.SetCreationTimeUtc(extra, occurredAt.UtcDateTime.AddSeconds(38));
+        File.SetLastWriteTimeUtc(extra, occurredAt.UtcDateTime.AddSeconds(39));
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 1, "Metadata did not match the archived dump.");
+        Require(File.ReadAllText(Path.Combine(bundle, Path.GetFileName(extra))) == "late metadata", "Late metadata was lost.");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0, "Unchanged reporter files were recopied.");
+        Console.WriteLine("Passed: retained the completed dump and metadata written after native dump cleanup");
+    }
+
+    private static void CheckHangAndExitRecords(string root)
+    {
+        var archive = Path.Combine(root, "archive");
+        var occurredAt = DateTimeOffset.UtcNow.AddSeconds(-5);
+        var startedAt = occurredAt.AddMinutes(-6);
+        var xml = $"""
+            <Event><EventData>
+                <Data Name="ProcessId">0x2a</Data>
+                <Data Name="StartTime">0x{startedAt.UtcDateTime.ToFileTimeUtc():x}</Data>
+            </EventData></Event>
+            """;
+        var hang = EsoApplicationHang.Read(xml, occurredAt)
+            ?? throw new InvalidOperationException("The Windows hang event was not decoded.");
+        var exit = new EsoProcessExit(42, startedAt, occurredAt, unchecked((int)0xC0000005));
+        Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, exit, hang) == 2,
+            "Hang or exit metadata was lost when the game profile was absent.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        using var observedExit = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "process-exit.json")));
+        using var observedHang = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "application-hang.json")));
+        Require(observedExit.RootElement.GetProperty("ExitCodeHex").GetString() == "0xC0000005"
+            && observedHang.RootElement.GetProperty("ProcessId").GetInt32() == 42
+            && observedHang.RootElement.GetProperty("StartedAt").GetDateTimeOffset() == startedAt,
+            "Archived evidence lost the process identity or exception code.");
+        Console.WriteLine("Passed: retained Windows hang and exit records without a game profile");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
