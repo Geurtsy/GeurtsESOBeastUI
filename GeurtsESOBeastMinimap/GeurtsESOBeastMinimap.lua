@@ -966,7 +966,7 @@ local function CreateUI()
         readWorldCamera = worldGuide.CreateCameraReader(root, addonName .. "WorldCamera")
         local hud = GeurtsESOBeast.hud or GeurtsWoodlandHUD
         local toggleTooltip
-        toggleTooltip, questWorldGuides.UpdateTooltip, questWorldGuides.InvalidateTooltipQuest =
+        toggleTooltip, questWorldGuides.UpdateTooltip, questWorldGuides.InvalidateTooltipQuest, questWorldGuides.RefreshTooltipQuest =
             worldGuide.CreatePinTooltip(root, addonName .. "QuestTooltipAnchor", hud and hud.questTracker,
                 questWorldGuides.SetDestination)
         updateWorldPinLabel, questWorldGuides.InvalidateHoverQuest =
@@ -2328,7 +2328,11 @@ local function OnLoad(_, name)
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_CONDITION_COUNTER_CHANGED, function(event, questIndex, ...)
         local completionChanged, siblingChanged = select(13, ...)
-        if completionChanged or siblingChanged then InvalidateQuestObjectives(event, questIndex) end
+        if completionChanged or siblingChanged then
+            InvalidateQuestObjectives(event, questIndex)
+        elseif questWorldGuides.RefreshTooltipQuest and questWorldGuides.RefreshTooltipQuest(questIndex) then
+            trace.Sample("world-pin-details-refreshed", "journal-index", questIndex)
+        end
     end)
     WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()

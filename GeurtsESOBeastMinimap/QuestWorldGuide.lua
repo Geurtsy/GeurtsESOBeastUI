@@ -448,6 +448,15 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
             Close()
             return true
         end
+    end, function(questIndex)
+        if not shownIndex or shownIndex ~= questIndex then return end
+        local pin = shownPin
+        local canRefresh = IsShownQuestCurrent() and tooltip:GetOwner() == anchor and not tooltip:IsControlHidden()
+        Close()
+        if canRefresh then
+            Toggle(pin)
+            return shownPin ~= nil
+        end
     end
 end
 
