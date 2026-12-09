@@ -35,8 +35,9 @@ activation and loading state, FPS, and latency. Repeated add-on errors are count
 ESO controls when the log histories are written to **SavedVariables**. A native crash can interrupt that save. With
 crash reporting enabled, the Windows watcher keeps up to 12 recent evidence folders under
 **%LOCALAPPDATA%/GeurtsESOBeastUI/CrashEvidence**. These hold available ESO reporter files and the last written game
-logs, including LibDebugLogger when installed. The watcher saves a local process exit record even when ESO produces
-no logs or dump. These files stay local. The watcher logs its own activity to
+logs, including the diagnostic sections of ESOBeast's last saved histories and LibDebugLogger when installed.
+The watcher saves a local process exit record even when ESO produces no logs or dump. These files stay local.
+The watcher logs its own activity to
 **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**.
 
 ## Manual installation

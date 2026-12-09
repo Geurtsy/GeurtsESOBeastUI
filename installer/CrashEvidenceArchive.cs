@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 namespace GeurtsESOBeastUI;
@@ -10,6 +11,9 @@ internal static class CrashEvidenceArchive
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
+    private const int SavedVariablesLimit = 64 * 1024 * 1024;
+    private const int VerboseHistoryLimit = 512 * 1024;
+    private static readonly string[] AddonLogs = ["GeurtsWoodlandHUD", "GeurtsESOBeastMinimap", "GeurtsBuildSnapshot"];
     private static readonly (string Path, bool RetainTail)[] SessionFiles =
     [
         (Path.Combine("Logs", "interface.log"), true),
@@ -57,28 +61,86 @@ internal static class CrashEvidenceArchive
                 && CopySnapshot(file, Path.Combine(bundle, file.Name), LogLimit, retainTail))
                 written++;
         }
+        foreach (var addon in AddonLogs)
+        {
+            if (CopyAddonLog(profile, addon, utc, bundle)) written++;
+        }
 
         return written;
     }
 
-    private static bool WriteProcessExit(string bundle, EsoProcessExit exit)
+    private static string AddonLogName(string addon) => addon + ".verbose.log";
+
+    private static bool CopyAddonLog(string profile, string addon, DateTime utc, string bundle)
     {
-        var target = Path.Combine(bundle, ExitRecord);
+        var target = Path.Combine(bundle, AddonLogName(addon));
+        var file = new FileInfo(Path.Combine(profile, "SavedVariables", addon + ".lua"));
+        if (File.Exists(target) || !file.Exists || !InTimeRange(file, utc.AddHours(-4), utc)) return false;
+
+        try
+        {
+            var length = file.Length;
+            if (length <= 0 || length > SavedVariablesLimit || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+                return false;
+            var writtenAt = file.LastWriteTimeUtc;
+            using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (input.Length != length) return false;
+            using var reader = new StreamReader(input);
+            var history = ReadAddonLog(reader, addon + "VerboseLog");
+            if (history is null || input.Length != length || File.GetLastWriteTimeUtc(file.FullName) != writtenAt)
+                return false;
+            return WriteRecord(target, stream =>
+            {
+                using var writer = new StreamWriter(stream);
+                writer.Write(history);
+            }, writtenAt);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadAddonLog(TextReader reader, string variable)
+    {
+        // ESO serializes each global separately, with unindented outer braces.
+        var declaration = variable + " =";
+        string? line;
+        while ((line = reader.ReadLine()) is not null && !line.Equals(declaration, StringComparison.Ordinal)) { }
+        if (line is null || reader.ReadLine() != "{") return null;
+
+        var history = new StringBuilder().AppendLine(declaration).AppendLine("{");
+        while ((line = reader.ReadLine()) is not null)
+        {
+            if (line == "}") return history.AppendLine(line).ToString();
+            if (line.Length == 0 || !char.IsWhiteSpace(line[0]) || history.Length + line.Length > VerboseHistoryLimit)
+                return null;
+            history.AppendLine(line);
+        }
+        return null;
+    }
+
+    private static bool WriteProcessExit(string bundle, EsoProcessExit exit) =>
+        WriteRecord(Path.Combine(bundle, ExitRecord), stream => JsonSerializer.Serialize(stream, new
+        {
+            exit.ProcessId,
+            exit.StartedAt,
+            exit.OccurredAt,
+            exit.ExitCode,
+            ExitCodeHex = $"0x{unchecked((uint)exit.ExitCode):X8}"
+        }));
+
+    private static bool WriteRecord(string target, Action<Stream> write, DateTime? writtenAt = null)
+    {
         if (File.Exists(target)) return false;
 
-        Directory.CreateDirectory(bundle);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var temporary = target + $".{Guid.NewGuid():N}.tmp";
         try
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
-                JsonSerializer.Serialize(stream, new
-                {
-                    exit.ProcessId,
-                    exit.StartedAt,
-                    exit.OccurredAt,
-                    exit.ExitCode,
-                    ExitCodeHex = $"0x{unchecked((uint)exit.ExitCode):X8}"
-                });
+                write(stream);
+            if (writtenAt is { } time) File.SetLastWriteTimeUtc(temporary, time);
             File.Move(temporary, target);
             return true;
         }
@@ -164,6 +226,7 @@ internal static class CrashEvidenceArchive
                 foreach (var file in directory.EnumerateFiles())
                 {
                     if (file.Name.Equals(ExitRecord, StringComparison.OrdinalIgnoreCase)
+                        || AddonLogs.Any(addon => file.Name.Equals(AddonLogName(addon), StringComparison.OrdinalIgnoreCase))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         string.Equals(Path.GetFileName(source.Path), file.Name, StringComparison.OrdinalIgnoreCase)
                         || (source.RetainTail && string.Equals(Path.GetFileName(TailPath(source.Path)),
