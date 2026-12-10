@@ -103,6 +103,34 @@ local function FindErrorFrames(message, firstLine)
     if diagnosticAddons[addon] then return addon, "unknown" end
 end
 
+local function ParseLuaError(message)
+    if type(message) ~= "string" then return end
+    local firstLine = NormalizeMessage(message:match("^[^\r\n]*"), 180)
+    local origin, frame, stack = FindErrorFrames(message, firstLine)
+    return origin, frame, stack, firstLine
+end
+
+local function RecordStartupErrors(trace, maxErrorSignatures)
+    -- ESO's error frame receives errors before any of our add-ons can attach their logger.
+    local errorFrame = ZO_ERROR_FRAME
+    if not errorFrame then return end
+    local recorded = 0
+    local maxStartupErrorsToRead = 64
+    for index = 1, maxStartupErrorsToRead do
+        local errorData = errorFrame:GetError(index)
+        if not errorData then break end
+        local origin, frame, stack, firstLine = ParseLuaError(errorData.errorString)
+        if origin then
+            local code = errorData.errorCode or "unavailable"
+            trace.Event("startup-lua-error", "addon", origin, "code", code,
+                "occurrences", errorData.count, "frame", frame, firstLine)
+            if stack then trace.Event("startup-lua-error-stack", "code", code, stack) end
+            recorded = recorded + 1
+            if recorded >= maxErrorSignatures then break end
+        end
+    end
+end
+
 local function StartDiagnostics(addon, packageName)
     local trace = log.For(addon, "Diagnostics")
     local namespace = "GeurtsESOBeastDiagnostics"
@@ -293,9 +321,7 @@ local function StartDiagnostics(addon, packageName)
         Capture("soul-gem-resurrection-started", "duration-ms", durationMs)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LUA_ERROR, function(_, message, errorCode)
-        if type(message) ~= "string" then return end
-        local firstLine = NormalizeMessage(message:match("^[^\r\n]*"), 180)
-        local origin, frame, stack = FindErrorFrames(message, firstLine)
+        local origin, frame, stack, firstLine = ParseLuaError(message)
         if not origin then return end
         local errorTransition = transition and transitionId or 0
         errorCode = errorCode or "unavailable"
@@ -340,6 +366,7 @@ local function StartDiagnostics(addon, packageName)
         if returned then FinishTransition(transition.activated and "activated" or "loading-ended") end
     end)
     Capture("diagnostics-start", "package", packageName, "client", GetESOVersionString(), "api", GetAPIVersion())
+    RecordStartupErrors(trace, maxErrorSignatures)
 end
 
 local function TraceLoadedPackage(addon, packageName)
