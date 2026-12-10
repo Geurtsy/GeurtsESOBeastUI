@@ -707,6 +707,19 @@ function log:Anchor()
             width = dockWidth / scale
             self:UpdateInventorySections(width)
         end
+    else
+        local availableWidth, availableHeight = parent:GetDimensions()
+        if availableWidth > 0 and availableHeight > 0 then
+            local pulseScale = self.style.pulseScale
+            local minimumHeight = MIN_HEIGHT + self.preferredInventoryHeight
+            local fittedScale = math.min(scale, availableWidth / (WIDTH * pulseScale),
+                availableHeight / (minimumHeight * pulseScale))
+            if fittedScale < scale then
+                trace.Sample("layout-scale-limited", "viewport-width", availableWidth, "viewport-height", availableHeight,
+                    "configured-scale", scale, "rendered-scale", fittedScale)
+                scale = fittedScale
+            end
+        end
     end
     panel:SetScale(scale)
     self:LayoutWidth(width)
