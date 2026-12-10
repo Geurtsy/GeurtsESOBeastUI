@@ -28,8 +28,11 @@ internal static class CrashEvidenceArchive
     private const int VerboseHistoryLimit = 512 * 1024;
     private static readonly string[] AddonLogs =
         ["GeurtsWoodlandHUD", "GeurtsESOBeastMinimap", "GeurtsBuildSnapshot", "GeurtsESOBeastPerformance"];
-    private static readonly string WindowsReportArchive = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft", "Windows", "WER", "ReportArchive");
+    private static readonly string[] WindowsReportFolders = ["ReportArchive", "ReportQueue"];
+    private static readonly string[] WindowsReportRoots = WindowsReportFolders.SelectMany(folder =>
+        new[] { Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.LocalApplicationData }
+            .Select(scope => Environment.GetFolderPath(scope)).Where(Path.IsPathFullyQualified)
+            .Select(root => Path.Combine(root, "Microsoft", "Windows", "WER", folder))).ToArray();
     private static readonly (string Path, bool RetainTail)[] SessionFiles =
     [
         (Path.Combine("Logs", "interface.log"), true),
@@ -180,7 +183,7 @@ internal static class CrashEvidenceArchive
         if (File.Exists(target)) return false;
         try
         {
-            var report = EsoWindowsCrashReport.Find(WindowsReportArchive, reportId, occurredAt);
+            var report = EsoWindowsCrashReport.Find(WindowsReportRoots, reportId, occurredAt);
             return report is not null && WriteRecord(target, stream => JsonSerializer.Serialize(stream, report));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

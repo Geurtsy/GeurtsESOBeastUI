@@ -1275,8 +1275,12 @@ internal static class CrashEvidenceChecks
     {
         var reportId = Guid.NewGuid();
         var occurredAt = DateTimeOffset.UtcNow.AddSeconds(-5);
-        var unrelatedReport = Directory.CreateDirectory(Path.Combine(root, "AppCrash_eso64.exe_unrelated")).FullName;
-        var matchedReport = Directory.CreateDirectory(Path.Combine(root, "AppCrash_eso64.exe_matched")).FullName;
+        var archive = Path.Combine(root, "ReportArchive");
+        var queue = Path.Combine(root, "ReportQueue");
+        var unrelatedReport = Directory.CreateDirectory(Path.Combine(archive, "AppCrash_eso64.exe_unrelated")).FullName;
+        var lockedReport = Directory.CreateDirectory(Path.Combine(archive, "AppCrash_eso64.exe_locked")).FullName;
+        var matchedReport = Directory.CreateDirectory(Path.Combine(queue, "AppCrash_eso64.exe_matched")).FullName;
+        string[] folders = [archive, queue];
         var fields = $"""
             ReportIdentifier={reportId}
             Sig[0].Value=eso64.exe
@@ -1292,15 +1296,24 @@ internal static class CrashEvidenceChecks
             """;
         File.WriteAllText(Path.Combine(unrelatedReport, "Report.wer"),
             $"IntegratorReportIdentifier={Guid.NewGuid()}\n" + fields);
-        Require(EsoWindowsCrashReport.Find(root, reportId, occurredAt) is null, "An unrelated Windows report was accepted.");
+        Require(EsoWindowsCrashReport.Find(folders, reportId, occurredAt) is null, "An unrelated Windows report was accepted.");
+        var locked = Path.Combine(lockedReport, "Report.wer");
+        File.WriteAllText(locked, $"IntegratorReportIdentifier={reportId}\n" + fields);
         File.WriteAllText(Path.Combine(matchedReport, "Report.wer"), $"IntegratorReportIdentifier={reportId}\n" + fields);
-        var report = EsoWindowsCrashReport.Find(root, reportId, occurredAt);
+        Directory.SetLastWriteTimeUtc(matchedReport, occurredAt.UtcDateTime.AddHours(2));
+        EsoWindowsCrashReport? report;
+        using (File.Open(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            report = EsoWindowsCrashReport.Find(folders, reportId, occurredAt);
         Require(report is not null && report.FaultModule == "StackHash_2264" && report.ExceptionCode == "c0000005"
             && report.GraphicsModules.SequenceEqual(new[] { "dxgi.dll", "gameoverlayrenderer64.dll" }),
             "The matching Windows crash report did not preserve the allowlisted diagnostic fields.");
         Require(!JsonSerializer.Serialize(report).Contains("fixture-private-directory", StringComparison.Ordinal),
             "The crash archive exposed a user directory.");
-        Console.WriteLine("Passed: matched the Windows report identifier and kept fault and graphics fields without paths");
+        File.WriteAllText(locked, $"IntegratorReportIdentifier={reportId}\n" +
+            fields.Replace("StackHash_2264", "StackHash_Archive", StringComparison.Ordinal));
+        Require(EsoWindowsCrashReport.Find(folders, reportId, occurredAt)?.FaultModule == "StackHash_Archive",
+            "The finalized Windows report was ignored when both stores contained the matching ID.");
+        Console.WriteLine("Passed: matched queued or finalized Windows reports, even with delayed timestamps and locked files");
     }
 
     private static void CheckLauncherExit(string root)

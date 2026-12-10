@@ -52,18 +52,35 @@ internal sealed record EsoWindowsCrashReport(
         "discordhook64.dll", "RTSSHooks64.dll", "graphics-hook64.dll", "reshade64.dll",
     };
 
-    internal static EsoWindowsCrashReport? Find(string root, Guid reportId, DateTimeOffset occurredAt)
+    internal static EsoWindowsCrashReport? Find(IEnumerable<string> roots, Guid reportId, DateTimeOffset occurredAt)
     {
-        if (!Directory.Exists(root)) return null;
-        var utc = occurredAt.UtcDateTime;
-        foreach (var directory in new DirectoryInfo(root).EnumerateDirectories("AppCrash_eso*.exe_*")
-            .Where(item => (item.Attributes & FileAttributes.ReparsePoint) == 0
-                && item.LastWriteTimeUtc >= utc.AddMinutes(-1) && item.LastWriteTimeUtc <= utc.AddMinutes(2)))
+        foreach (var root in roots)
         {
-            var report = new FileInfo(Path.Combine(directory.FullName, "Report.wer"));
+            if (!Directory.Exists(root)) continue;
+            try
+            {
+                // Queue processing can change directory timestamps. Prefer nearby records and match by report ID.
+                var candidates = new DirectoryInfo(root).EnumerateDirectories("AppCrash_eso*.exe_*")
+                    .Where(item => (item.Attributes & FileAttributes.ReparsePoint) == 0)
+                    .OrderBy(item => (item.LastWriteTimeUtc - occurredAt.UtcDateTime).Duration());
+                foreach (var candidate in candidates)
+                {
+                    var report = new FileInfo(Path.Combine(candidate.FullName, "Report.wer"));
+                    if (ReadSnapshot(report, reportId) is { } result) return result;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
+    private static EsoWindowsCrashReport? ReadSnapshot(FileInfo report, Guid reportId)
+    {
+        try
+        {
             if (!report.Exists || report.Length <= 0 || report.Length > ReportLimit
                 || (report.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
+                return null;
             var length = report.Length;
             var savedAt = report.LastWriteTimeUtc;
             using var stream = new FileStream(report.FullName, FileMode.Open, FileAccess.Read,
@@ -73,6 +90,7 @@ internal sealed record EsoWindowsCrashReport(
                 && File.GetLastWriteTimeUtc(report.FullName) == savedAt)
                 return result;
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         return null;
     }
 
@@ -88,7 +106,10 @@ internal sealed record EsoWindowsCrashReport(
             var key = line[..equals];
             var value = line[(equals + 1)..];
             if (key == "IntegratorReportIdentifier")
-                matchesId = Guid.TryParse(value, out var parsed) && parsed == reportId;
+            {
+                if (!Guid.TryParse(value, out var parsed) || parsed != reportId) return null;
+                matchesId = true;
+            }
             else if (key.Length == 12 && key.StartsWith("Sig[", StringComparison.Ordinal)
                 && key.AsSpan(5).SequenceEqual("].Value") && key[4] is >= '0' and <= '7' && value.Length <= 128)
                 signature[key[4] - '0'] = value;
