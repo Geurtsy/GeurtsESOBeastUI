@@ -6236,8 +6236,9 @@ local function UpdateRunning()
     playerLayout.trace.Event("renderer", ticking == true)
     if ticking then
         nextDetailRefresh = 0
-        Refresh()
+        -- Schedule subsequent updates before the immediate refresh can raise a Lua error.
         EVENT_MANAGER:RegisterForUpdate(ADDON, 125, Refresh)
+        Refresh()
     else
         EVENT_MANAGER:UnregisterForUpdate(ADDON)
         hud.quickslotPicker:Close()
