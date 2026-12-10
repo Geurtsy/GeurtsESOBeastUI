@@ -42,8 +42,11 @@ internal static class CrashEvidenceArchive
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
-        EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null, Guid? nativeReportId = null)
+        EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null, Guid? nativeReportId = null,
+        string? closedSessionRoot = null)
     {
+        var savedSession = closedSessionRoot is null ? null : FindClosedSession(closedSessionRoot, exit, windowsError);
+        exit ??= savedSession?.Exit;
         var bundle = BundlePath(archiveRoot, occurredAt);
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
         if (exit is { } gameExit && CopyLauncherExit(bundle, gameExit)) written++;
@@ -69,6 +72,8 @@ internal static class CrashEvidenceArchive
             written += ReclassifyEarlierReporterFiles(bundle, knownStart);
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime,
             startedAt?.UtcDateTime, nativeReportId, captureCrashFiles: true);
+        if (savedSession is { } session)
+            written += RestoreClosedSessionLogs(session.Folder, bundle, session.Exit.StartedAt.UtcDateTime, latestLog);
         if (written > 0)
         {
             if (WriteNativeCrashContext(bundle)) written++;
@@ -94,6 +99,54 @@ internal static class CrashEvidenceArchive
             PruneBundles(archiveRoot, ClosedSessionLimit);
         }
         return written;
+    }
+
+    private static (string Folder, EsoProcessExit Exit)? FindClosedSession(string archiveRoot, EsoProcessExit? exit,
+        EsoApplicationError? fault)
+    {
+        if (exit is { ExitCode: not 0 } || (exit is null && fault is null)) return null;
+
+        foreach (var folder in Bundles(archiveRoot).OrderByDescending(directory => directory.Name, StringComparer.Ordinal)
+            .Take(ClosedSessionLimit))
+        {
+            var file = new FileInfo(Path.Combine(folder.FullName, ExitRecord));
+            try
+            {
+                if (!file.Exists || file.Length > 64 * 1024 || (file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                using var stream = File.OpenRead(file.FullName);
+                var saved = JsonSerializer.Deserialize<EsoProcessExit>(stream);
+                if (saved.ExitCode != 0 || saved.ProcessId <= 0 || saved.StartedAt >= saved.OccurredAt) continue;
+
+                var matches = exit is { } observed
+                    ? saved.ProcessId == observed.ProcessId && saved.StartedAt == observed.StartedAt && saved.OccurredAt == observed.OccurredAt
+                    : fault?.Matches(saved) == true;
+                if (matches) return (folder.FullName, saved);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        }
+
+        return null;
+    }
+
+    private static int RestoreClosedSessionLogs(string source, string bundle, DateTime startedAt, DateTime latestLog)
+    {
+        var written = 0;
+        foreach (var (relative, retainTail) in SessionFiles)
+        {
+            if (!retainTail) continue;
+            var name = Path.GetFileName(relative);
+            if (Restore(name, LogLimit)) written++;
+            if (Restore(TailPath(name), LogLimit)) written++;
+        }
+        foreach (var addon in AddonLogs)
+            if (Restore(AddonLogName(addon), VerboseHistoryLimit)) written++;
+        return written;
+
+        bool Restore(string name, long limit)
+        {
+            var file = new FileInfo(Path.Combine(source, name));
+            return file.Exists && InTimeRange(file, startedAt, latestLog) && CopySnapshot(file, Path.Combine(bundle, name), limit);
+        }
     }
 
     private static string BundlePath(string archiveRoot, DateTimeOffset occurredAt) =>

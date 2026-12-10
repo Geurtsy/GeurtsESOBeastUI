@@ -556,6 +556,27 @@ internal static class CrashEvidenceChecks
             File.ReadAllText(Path.Combine(bundle, "interface.log")) == "last log entry from the closed session",
             "A restart replaced the previous session's archived interface log.");
 
+        Write(history, "GeurtsESOBeastMinimapVerboseLog =\n{\n    [\"message\"] = \"replacement session\",\n}\n", ended.AddSeconds(3));
+        var faultAt = ended.AddSeconds(12);
+        var fault = new EsoApplicationError(new EsoProcessIdentity(exit.ProcessId, exit.StartedAt), faultAt, "0xC0000005");
+        var crashArchive = Path.Combine(root, "matched-crash");
+        CrashEvidenceArchive.Capture(addOns, faultAt, crashArchive, windowsError: fault, closedSessionRoot: archive);
+        var match = Directory.GetDirectories(crashArchive).Single();
+        var restoredLog = Path.Combine(match, "interface.log");
+        var restoredHistory = Path.Combine(match, "GeurtsESOBeastMinimap.verbose.log");
+        Require(File.Exists(restoredLog)
+            && File.ReadAllText(restoredLog) == "last log entry from the closed session"
+            && File.ReadAllText(restoredHistory).Contains("fixture transition", StringComparison.Ordinal)
+            && File.Exists(Path.Combine(match, "process-exit.json")),
+            "A delayed Windows report lost the matching closed-session logs after a restart.");
+
+        var differentProcess = fault with { Process = new EsoProcessIdentity(exit.ProcessId, ended.AddSeconds(1)) };
+        var unrelatedArchive = Path.Combine(root, "unrelated-crash");
+        CrashEvidenceArchive.Capture(null, faultAt, unrelatedArchive, windowsError: differentProcess, closedSessionRoot: archive);
+        var unrelated = Directory.GetDirectories(unrelatedArchive).Single();
+        Require(!File.Exists(Path.Combine(unrelated, "interface.log")) && !File.Exists(Path.Combine(unrelated, "process-exit.json")),
+            "A reused process ID pulled evidence from the wrong ESO session.");
+
         for (var count = 1; count <= 3; count++)
         {
             var later = ended.AddMinutes(count);

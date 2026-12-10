@@ -219,7 +219,8 @@ internal static class EsoCrashReporter
                 return;
             }
             if (CrashEvidenceArchive.Capture(addOns, item.OccurredAt, EvidenceRoot, exit,
-                item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError), item.NativeReportId) > 0)
+                item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError),
+                item.NativeReportId, closedSessionRoot: ClosedSessionRoot) > 0)
                 UpdaterSettings.Log(addOns is null ? "Preserved local ESO crash evidence. The game's log profile was unavailable."
                     : "Preserved local ESO crash evidence.");
         }
