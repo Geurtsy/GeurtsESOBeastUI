@@ -21,12 +21,40 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
 
     internal static bool IsConfigured => File.Exists(SettingsFile);
 
-    internal static UpdaterSettings Load()
+    internal static UpdaterSettings Load() => Load(SettingsFile);
+
+    private static UpdaterSettings Load(string path)
     {
-        if (!IsConfigured) return new UpdaterSettings(null, false, true);
-        using var source = File.Open(SettingsFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        return JsonSerializer.Deserialize<UpdaterSettings>(source)
-            ?? throw new InvalidDataException("The updater settings file is empty.");
+        try
+        {
+            using var source = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return JsonSerializer.Deserialize<UpdaterSettings>(source)
+                ?? throw new InvalidDataException("The updater settings file is empty.");
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new UpdaterSettings(null, false, true);
+        }
+    }
+
+    internal static UpdaterSettings? TryLoad(string? path = null)
+    {
+        try { return Load(path ?? SettingsFile); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    internal static UpdaterSettings? LoadForWatcher(string component, ref bool settingsUnavailable)
+    {
+        var settings = TryLoad();
+        if (settings is null && !settingsUnavailable)
+            Log($"{component} will retry when the ESOBeast settings file can be read.");
+        if (settings is not null && settingsUnavailable)
+            Log($"{component} can read ESOBeast settings again.");
+        settingsUnavailable = settings is null;
+        return settings;
     }
 
     internal void Apply()

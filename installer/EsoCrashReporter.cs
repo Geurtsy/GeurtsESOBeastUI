@@ -53,12 +53,14 @@ internal static class EsoCrashReporter
         CancellationTokenSource? enabled = null;
         var upload = Task.CompletedTask;
         var nextUpload = DateTimeOffset.MinValue;
+        var settingsUnavailable = false;
 
         try
         {
             do
             {
-                var settings = UpdaterSettings.Load();
+                var settings = UpdaterSettings.LoadForWatcher("ESO crash monitoring", ref settingsUnavailable);
+                if (settings is null) continue;
                 if (!settings.ReportCrashes || !UpdaterSettings.IsRegisteredWatcher())
                 {
                     if (enabled is not null)
@@ -253,20 +255,24 @@ internal static class EsoCrashReporter
                 try
                 {
                     if (record?.UserId is not { } owner) return;
+                    if (owner != user && !(record.Id == 1002 && owner.IsWellKnown(WellKnownSidType.LocalSystemSid))) return;
+                    var settings = UpdaterSettings.TryLoad();
+                    if (settings is null)
+                    {
+                        // Leave this event unseen so a fresh subscription can replay it after settings recover.
+                        reportFailure(new IOException("ESOBeast settings were unavailable while reading a Windows crash event."));
+                        return;
+                    }
+                    if (!settings.ReportCrashes) return;
                     var created = record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow;
                     var occurredAt = new DateTimeOffset(created);
                     if (record.Id == 1002)
                     {
-                        if ((owner == user || owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
-                            && UpdaterSettings.Load().ReportCrashes
-                            && EsoApplicationHang.Read(record.ToXml(), created) is { } hang
+                        if (EsoApplicationHang.Read(record.ToXml(), created) is { } hang
                             && admit(record.RecordId, occurredAt))
                             hangs.Enqueue(hang);
                         return;
                     }
-                    if (owner != user) return;
-                    var settings = UpdaterSettings.Load();
-                    if (!settings.ReportCrashes) return;
                     var summary = ReadCrashSummary(record, occurredAt, settings);
                     if (admit(record.RecordId, occurredAt)) events.Enqueue(summary);
                 }

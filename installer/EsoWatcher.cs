@@ -29,10 +29,12 @@ internal static class EsoWatcher
         var seen = FindGameProcesses(session);
         var firstCheck = true;
         var retryWhenGameCloses = false;
+        var settingsUnavailable = false;
         do
         {
-            var preferences = UpdaterSettings.Load();
             if (!UpdaterSettings.IsRegisteredWatcher()) return;
+            var preferences = UpdaterSettings.LoadForWatcher("ESO add-on updates", ref settingsUnavailable);
+            if (preferences is null) continue;
             if (!preferences.AutoUpdate)
             {
                 firstCheck = true;
