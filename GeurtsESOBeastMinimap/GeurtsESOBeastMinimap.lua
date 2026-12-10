@@ -968,7 +968,7 @@ local function CreateUI()
         local toggleTooltip
         toggleTooltip, questWorldGuides.UpdateTooltip, questWorldGuides.InvalidateTooltipQuest, questWorldGuides.RefreshTooltipQuest =
             worldGuide.CreatePinTooltip(root, addonName .. "QuestTooltipAnchor", hud and hud.questTracker,
-                questWorldGuides.SetDestination)
+                questWorldGuides.SetDestination, function(target) return target == waypoint end)
         updateWorldPinLabel, questWorldGuides.InvalidateHoverQuest =
             worldGuide.CreateHoverLabel(root, addonName .. "WorldPinLabel", colors.text, function(pin)
                 if not renderingReady or not questWorldGuides.IsWorldReady() or not IsPlayerActivated()

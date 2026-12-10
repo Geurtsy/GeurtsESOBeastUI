@@ -177,6 +177,7 @@ function worldGuide.CreateHoverPicker(camera, map)
             local labelOffset = titleHeight and math.max(halfHeight, titleHeight * scaleY) or halfHeight
             selected = {
                 title = cursorMode and title or nil, quest = quest,
+                waypoint = not quest and target or nil,
                 destination = cursorMode and target and {
                     x = target.x, y = target.y, mapId = map.id, tileKey = map.tileKey, floor = floor,
                     worldX = point.worldX, worldY = point.worldY, worldZ = point.worldZ,
@@ -354,7 +355,7 @@ local function AddJournalDetails(tooltip, index)
     end
 end
 
-function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
+function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination, isCurrentWaypoint)
     local anchor = WINDOW_MANAGER:CreateControl(name, parent, CT_CONTROL)
     anchor:SetMouseEnabled(false)
     -- Anchor the action to the active tooltip so both ESO and the HUD tracker can supply its content.
@@ -382,9 +383,15 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
         tooltip, tooltipController, shownPin, shownIndex = nil, nil, nil, nil
     end
 
-    local function IsShownQuestCurrent()
-        return not shownIndex or (IsValidQuestIndex(shownIndex)
-            and GetJournalQuestId(shownIndex) == shownPin.quest.id)
+    local function IsWaypointCurrent(pin)
+        if not pin.waypoint or isCurrentWaypoint(pin.waypoint) then return true end
+        trace.Sample("waypoint-tooltip-invalidated", "map", pin.waypoint.mapId)
+        return false
+    end
+
+    local function IsShownPinCurrent()
+        return IsWaypointCurrent(shownPin) and (not shownIndex or (IsValidQuestIndex(shownIndex)
+            and GetJournalQuestId(shownIndex) == shownPin.quest.id))
     end
 
     action:SetHandler("OnClicked", function(_, mouseButton)
@@ -394,7 +401,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
             Close()
             return
         end
-        if not IsShownQuestCurrent() then
+        if not IsShownPinCurrent() then
             Close()
             return
         end
@@ -405,7 +412,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
     end)
 
     local function Toggle(pin)
-        if not IsPinInteractionReady() then
+        if not IsPinInteractionReady() or not IsWaypointCurrent(pin) then
             Close()
             return
         end
@@ -420,6 +427,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
         local sameQuest = previousQuest == quest or (previousQuest and quest
             and previousQuest.id == quest.id and shownIndex == index and previousQuest.key == quest.key)
         local isSamePin = sameQuest and previous and destination and previous.mapId == destination.mapId
+            and shownPin.waypoint == pin.waypoint
             and previous.floor == destination.floor and previous.tileKey == destination.tileKey
             and previous.x == destination.x and previous.y == destination.y and tooltip:GetOwner() == anchor
         Close()
@@ -482,7 +490,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
     return Toggle, function(keepOpen)
         if not shownPin then return end
         if not keepOpen or not IsPinInteractionReady() or tooltip:GetOwner() ~= anchor
-            or tooltip:IsControlHidden() or not IsShownQuestCurrent() then Close() end
+            or tooltip:IsControlHidden() or not IsShownPinCurrent() then Close() end
     end, function(questIndex)
         if shownIndex and shownIndex == questIndex then
             Close()
@@ -496,7 +504,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination)
             return
         end
         local pin = shownPin
-        local canRefresh = IsShownQuestCurrent() and tooltip:GetOwner() == anchor and not tooltip:IsControlHidden()
+        local canRefresh = IsShownPinCurrent() and tooltip:GetOwner() == anchor and not tooltip:IsControlHidden()
         Close()
         if canRefresh then
             Toggle(pin)
