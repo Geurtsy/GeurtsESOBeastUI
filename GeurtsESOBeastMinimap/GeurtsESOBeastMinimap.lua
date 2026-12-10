@@ -1941,6 +1941,7 @@ local function Update()
     if questWorldGuides.jumpRecovering then
         questWorldGuides.jumpRecovering = false
         playerActive, inCombat = true, IsUnitInCombat("player")
+        questOffers.Resume()
         trace.Event("jump-recovery-world-ready")
     end
     if not mode.active and not ShowsForCombat(settings.combatVisibility) then
@@ -2377,9 +2378,9 @@ local function OnLoad(_, name)
     WORLD_MAP_QUEST_BREADCRUMBS:RegisterCallback("QuestAvailable", function() dataAt = 0 end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
-        questOffers.Invalidate()
         questWorldGuides.jumpRecovering = false
         playerActive, jumpPending, inCombat = true, false, IsUnitInCombat("player")
+        questOffers.Resume()
         ResumeRendering()
     end)
     local function Deactivate(event)
@@ -2388,6 +2389,7 @@ local function OnLoad(_, name)
         trace.Event(disconnected and "server-disconnected" or "player-deactivated")
         questWorldGuides.jumpRecovering = false
         playerActive = false
+        questOffers.Suspend()
         SuspendRendering()
     end
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_PLAYER_DEACTIVATED, Deactivate)
@@ -2396,6 +2398,7 @@ local function OnLoad(_, name)
         trace.Event("prepare-for-jump")
         questWorldGuides.jumpRecovering = false
         jumpPending = true
+        questOffers.Suspend()
         SuspendRendering()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_JUMP_FAILED, function(_, reason)
@@ -2403,6 +2406,7 @@ local function OnLoad(_, name)
         if not jumpPending then return end
         jumpPending = false
         questWorldGuides.jumpRecovering = true
+        questOffers.Resume()
         ResumeRendering()
     end)
     for _, event in ipairs({EVENT_LINKED_WORLD_POSITION_CHANGED, EVENT_PLAYER_TELEPORTED_LOCALLY}) do
