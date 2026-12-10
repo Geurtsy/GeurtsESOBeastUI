@@ -64,7 +64,9 @@ internal sealed class EsoCrashEvidenceQueue
     }
 
     private static bool CanCombine(EsoCrashEvidence existing, EsoCrashEvidence incoming) =>
-        (existing.Process is null || incoming.Process is null || existing.Process == incoming.Process)
+        (existing.Process == incoming.Process
+            || (existing.Process is null && existing.Reporter is null)
+            || (incoming.Process is null && incoming.Reporter is null))
         && (incoming.Exit is null || existing.Exit is null)
         && (incoming.Hang is null || existing.Hang is null)
         && (incoming.WindowsReportId is null || existing.WindowsReportId is null || existing.WindowsReportId == incoming.WindowsReportId)

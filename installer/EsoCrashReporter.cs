@@ -44,7 +44,7 @@ internal static class EsoCrashReporter
         var hangs = new ConcurrentQueue<EsoApplicationHang>();
         var pendingSummaries = new Queue<CrashSummary>();
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
-        var recentGames = new Dictionary<(int Id, long Started), DateTimeOffset>();
+        var recentGames = new Dictionary<(int Id, long Started), EsoRecentClient>();
         var evidence = new EsoCrashEvidenceQueue();
         var outbox = new EsoCrashOutbox(Outbox, UpdaterSettings.Log);
         var windows = new EsoWindowsEventSubscription(
@@ -52,7 +52,6 @@ internal static class EsoCrashReporter
         CancellationTokenSource? enabled = null;
         var upload = Task.CompletedTask;
         var nextUpload = DateTimeOffset.MinValue;
-        var lastGame = DateTimeOffset.MinValue;
         var lastWindowsCrash = DateTimeOffset.MinValue;
         CrashSummary? reporter = null;
 
@@ -76,7 +75,6 @@ internal static class EsoCrashReporter
                         recentGames.Clear();
                         evidence.Clear();
                         processExits.Clear();
-                        lastGame = DateTimeOffset.MinValue;
                         reporter = null;
                     }
                     continue;
@@ -92,9 +90,9 @@ internal static class EsoCrashReporter
 
                 windows.Poll(now);
                 var running = EsoWatcher.FindGameProcesses(session);
-                if (running.Count != 0) lastGame = now;
-                foreach (var game in running) recentGames[game] = now;
-                foreach (var game in recentGames.Where(entry => now - entry.Value > EsoProcessExitMonitor.ProcessHistoryRetention)
+                var exits = processExits.Observe(running).ToArray();
+                foreach (var game in running) recentGames[game] = new EsoRecentClient(now, processExits.GetGamePath(game));
+                foreach (var game in recentGames.Where(entry => now - entry.Value.LastSeen > EsoProcessExitMonitor.ProcessHistoryRetention)
                     .Select(entry => entry.Key).ToArray())
                     recentGames.Remove(game);
                 foreach (var current in FindEsoReporters(session))
@@ -103,12 +101,12 @@ internal static class EsoCrashReporter
                     var observedAt = DateTimeOffset.UtcNow;
                     if (!EsoReporterObservation.IsWithinDetectionWindow(occurredAt, observedAt)
                         || !seenReporters.Add((current.Id, current.Started))) continue;
-                    evidence.Schedule(occurredAt, observedAt,
-                        reporterObservation: EsoReporterObservation.Create(occurredAt, current.Game, recentGames));
-                    if (EsoReporterObservation.IsWithinDetectionWindow(lastGame, observedAt))
+                    var observation = EsoReporterObservation.Create(occurredAt, observedAt, current.Game, recentGames);
+                    evidence.Schedule(occurredAt, observedAt, reporterObservation: observation);
+                    if (observation.HasRecentClient)
                         reporter = CreateSummary(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
                     else
-                        UpdaterSettings.Log("ESO's crash reporter appeared without an observed game client. Checking local crash evidence.");
+                        UpdaterSettings.Log("ESO's crash reporter had no recently observed client from the same installation. Checking local crash evidence.");
                 }
                 seenReporters.RemoveWhere(process =>
                     EsoReporterObservation.OutsideDetectionWindow(new DateTimeOffset(process.Started), now));
@@ -119,7 +117,7 @@ internal static class EsoCrashReporter
                     evidence.Schedule(report.OccurredAt, now, windowsReportId: report.WindowsReportId, windowsError: report.WindowsError);
                     pendingSummaries.Enqueue(report);
                 }
-                foreach (var exit in processExits.Observe(running))
+                foreach (var exit in exits)
                 {
                     UpdaterSettings.Log($"ESO client exited with code {exit.ExitCode} at {exit.OccurredAt:O}. Checking for local crash evidence.");
                     evidence.Schedule(exit.OccurredAt, now, exit);

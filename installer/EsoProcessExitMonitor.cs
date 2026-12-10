@@ -34,8 +34,10 @@ internal readonly record struct EsoProcessExit(int ProcessId, DateTimeOffset Sta
 internal readonly record struct EsoProcessSample(DateTimeOffset SampledAt, long WorkingSetBytes,
     long PrivateBytes, int HandleCount, double TotalCpuMilliseconds);
 
+internal readonly record struct EsoRecentClient(DateTimeOffset LastSeen, string? GamePath);
+
 internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt, string GamePath,
-    (int Id, long Started)? Client)
+    (int Id, long Started)? Client, bool HasRecentClient = false)
 {
     private static readonly TimeSpan DetectionWindow = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MatchWindow = TimeSpan.FromSeconds(15);
@@ -48,12 +50,16 @@ internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt
     internal static bool OutsideDetectionWindow(DateTimeOffset startedAt, DateTimeOffset now) =>
         now - startedAt >= DetectionWindow;
 
-    internal static EsoReporterObservation Create(DateTimeOffset occurredAt, string gamePath,
-        IReadOnlyDictionary<(int Id, long Started), DateTimeOffset> recentGames)
+    internal static EsoReporterObservation Create(DateTimeOffset occurredAt, DateTimeOffset observedAt, string gamePath,
+        IReadOnlyDictionary<(int Id, long Started), EsoRecentClient> recentGames)
     {
-        var candidates = recentGames.Where(game => game.Key.Started <= occurredAt.LocalDateTime.Ticks
-            && game.Value >= occurredAt - MatchWindow).Select(game => game.Key).Take(2).ToArray();
-        return new EsoReporterObservation(occurredAt, gamePath, candidates.Length == 1 ? candidates[0] : null);
+        var recent = recentGames.Where(game => game.Key.Started <= occurredAt.LocalDateTime.Ticks
+            && IsWithinDetectionWindow(game.Value.LastSeen, observedAt)
+            && string.Equals(game.Value.GamePath, gamePath, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var candidates = recent.Where(game => game.Value.LastSeen >= occurredAt - MatchWindow)
+            .Select(game => game.Key).Take(2).ToArray();
+        return new EsoReporterObservation(occurredAt, gamePath, candidates.Length == 1 ? candidates[0] : null,
+            HasRecentClient: recent.Length != 0);
     }
 
     internal bool Matches(EsoProcessExit exit) =>
@@ -75,7 +81,7 @@ internal sealed class EsoProcessExitMonitor : IDisposable
         private long? lastSample;
 
         internal Process Process { get; } = process;
-        internal string? GamePath { get; } = gamePath;
+        internal string? GamePath { get; private set; } = gamePath;
 
         internal void Sample()
         {
@@ -85,6 +91,7 @@ internal sealed class EsoProcessExitMonitor : IDisposable
             try
             {
                 Process.Refresh();
+                GamePath ??= ReadGamePath(Process);
                 var sample = new EsoProcessSample(DateTimeOffset.UtcNow, Process.WorkingSet64, Process.PrivateMemorySize64,
                     Process.HandleCount, Process.TotalProcessorTime.TotalMilliseconds);
                 if (samples.Count == SampleLimit) samples.Dequeue();
@@ -150,6 +157,12 @@ internal sealed class EsoProcessExitMonitor : IDisposable
             process.Dispose();
             if (failure is { } exit) yield return exit;
         }
+    }
+
+    internal string? GetGamePath((int Id, long Started) process)
+    {
+        if (tracked.TryGetValue(process, out var client)) return client.GamePath;
+        return exited.TryGetValue(process, out var exit) ? exit.GamePath : null;
     }
 
     internal EsoProcessExit? FindCorroboratedZeroExit(EsoApplicationError? fault, EsoReporterObservation? reporter)

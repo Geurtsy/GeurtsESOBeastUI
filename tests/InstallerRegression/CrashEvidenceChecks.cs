@@ -323,14 +323,18 @@ internal static class CrashEvidenceChecks
             var startedAt = new DateTimeOffset(child.StartTime);
             var identity = new EsoProcessIdentity(child.Id, startedAt);
             var gamePath = child.MainModule?.FileName ?? throw new InvalidOperationException("The fixture client executable path is unavailable.");
-            Require(!monitor.Observe(new HashSet<(int, long)> { (child.Id, startedAt.LocalDateTime.Ticks) }).Any()
+            var key = (child.Id, startedAt.LocalDateTime.Ticks);
+            Require(!monitor.Observe(new HashSet<(int, long)> { key }).Any()
+                && string.Equals(monitor.GetGamePath(key), gamePath, StringComparison.OrdinalIgnoreCase)
                 && monitor.SamplesBefore(identity, DateTimeOffset.UtcNow).Length > 0,
-                "The live process fixture was not sampled.");
+                "The live process fixture did not provide its executable and process samples.");
             child.StandardInput.WriteLine();
             child.StandardInput.Flush();
             Require(child.WaitForExit(5000) && child.ExitCode == 0, "The process fixture did not exit cleanly.");
             var exitedAt = new DateTimeOffset(child.ExitTime);
             Require(!monitor.Observe(new HashSet<(int, long)>()).Any(), "A clean exit was classified as a failure.");
+            Require(string.Equals(monitor.GetGamePath(key), gamePath, StringComparison.OrdinalIgnoreCase),
+                "The recently exited process lost its executable path.");
             var faultAt = exitedAt.AddMinutes(3);
             Require(monitor.SamplesBefore(identity, faultAt) is { Length: > 0 } samples
                 && samples.All(sample => sample.SampledAt <= exitedAt),
@@ -493,8 +497,8 @@ internal static class CrashEvidenceChecks
         var startedAt = first.AddMinutes(-15);
         const string gamePath = @"C:\Private\ESO\eso64.exe";
         var matched = new EsoReporterObservation(first, gamePath, (42, startedAt.LocalDateTime.Ticks));
-        var unmatched = EsoReporterObservation.Create(second, gamePath,
-            new Dictionary<(int Id, long Started), DateTimeOffset>());
+        var unmatched = EsoReporterObservation.Create(second, second, gamePath,
+            new Dictionary<(int Id, long Started), EsoRecentClient>());
 
         Require(CrashEvidenceArchive.Capture(null, first, archive, reporter: matched) == 1
             && CrashEvidenceArchive.Capture(null, second, archive, reporter: unmatched) == 1,
@@ -561,25 +565,50 @@ internal static class CrashEvidenceChecks
     private static void CheckReporterProcessMatch(string root)
     {
         var reporterAt = new DateTimeOffset(2026, 12, 10, 1, 56, 29, TimeSpan.FromHours(8));
+        var observedAt = reporterAt.AddSeconds(4);
         var startedAt = reporterAt.AddHours(-4);
         const string clientPath = @"C:\Game\game\client\eso64.exe";
-        var recentGames = new Dictionary<(int Id, long Started), DateTimeOffset>
+        const string otherInstall = @"D:\OtherGame\game\client\eso64.exe";
+        var otherClient = (Id: 28, Started: startedAt.AddMinutes(1).LocalDateTime.Ticks);
+        var recentGames = new Dictionary<(int Id, long Started), EsoRecentClient>
         {
-            [(42, startedAt.LocalDateTime.Ticks)] = reporterAt.AddSeconds(-1),
-            [(83, reporterAt.AddSeconds(2).LocalDateTime.Ticks)] = reporterAt.AddSeconds(3),
-            [(79, startedAt.AddMinutes(-10).LocalDateTime.Ticks)] = reporterAt.AddMinutes(-1),
+            [(42, startedAt.LocalDateTime.Ticks)] = new(reporterAt.AddSeconds(-1), clientPath.ToUpperInvariant()),
+            [(83, reporterAt.AddSeconds(2).LocalDateTime.Ticks)] = new(reporterAt.AddSeconds(3), clientPath),
+            [(79, startedAt.AddMinutes(-10).LocalDateTime.Ticks)] = new(reporterAt.AddMinutes(-1), clientPath),
+            [otherClient] = new(reporterAt, otherInstall),
+            [(61, startedAt.AddMinutes(2).LocalDateTime.Ticks)] = new(reporterAt, null),
         };
-        var reporter = EsoReporterObservation.Create(reporterAt, clientPath, recentGames);
+        var reporter = EsoReporterObservation.Create(reporterAt, observedAt, clientPath, recentGames);
         var exit = new EsoProcessExit(42, startedAt, reporterAt.AddSeconds(5), 1, clientPath);
-        Require(reporter.Matches(exit), "A five-second delay lost the observed reporter's ESO exit.");
+        Require(reporter.HasRecentClient && reporter.Matches(exit),
+            "Other installs or path casing prevented the reporter from matching its ESO exit.");
         Require(!reporter.Matches(exit with { ProcessId = 83 })
             && !reporter.Matches(exit with { StartedAt = startedAt.AddSeconds(1) })
             && !reporter.Matches(exit with { GamePath = @"D:\OtherGame\game\client\eso64.exe" })
             && !reporter.Matches(exit with { OccurredAt = reporterAt.AddSeconds(16) }),
             "Unrelated client metadata matched the ESO reporter.");
-        recentGames[(25, startedAt.AddMinutes(1).LocalDateTime.Ticks)] = reporterAt;
-        Require(!EsoReporterObservation.Create(reporterAt, clientPath, recentGames).Matches(exit),
+        recentGames[(25, startedAt.AddMinutes(1).LocalDateTime.Ticks)] = new(reporterAt, clientPath);
+        var ambiguous = EsoReporterObservation.Create(reporterAt, observedAt, clientPath, recentGames);
+        Require(ambiguous.HasRecentClient && ambiguous.Client is null && !ambiguous.Matches(exit),
             "An ambiguous reporter was attributed to one of two observed game clients.");
+        recentGames.Remove((25, startedAt.AddMinutes(1).LocalDateTime.Ticks));
+        recentGames[(42, startedAt.LocalDateTime.Ticks)] = new(reporterAt.AddSeconds(-25), clientPath);
+        var delayed = EsoReporterObservation.Create(reporterAt, observedAt, clientPath, recentGames);
+        Require(delayed.HasRecentClient && delayed.Client is null,
+            "A delayed reporter either lost its recently observed installation or adopted an unproven process identity.");
+        recentGames.Remove((42, startedAt.LocalDateTime.Ticks));
+        var unbound = EsoReporterObservation.Create(reporterAt, observedAt, clientPath, recentGames);
+        Require(!unbound.HasRecentClient && unbound.Client is null,
+            "A different installation, a future client, or an unreadable executable corroborated a native reporter.");
+
+        var queue = new EsoCrashEvidenceQueue();
+        var otherFault = new EsoApplicationError(new EsoProcessIdentity(otherClient.Id, startedAt.AddMinutes(1)),
+            reporterAt.AddSeconds(1), "0xc0000005");
+        queue.Schedule(otherFault.OccurredAt, observedAt, windowsError: otherFault);
+        queue.Schedule(reporterAt, observedAt, reporterObservation: unbound);
+        var pending = queue.GetPending(observedAt);
+        Require(pending.Length == 2 && pending.Single(item => item.Reporter == unbound).Process is null,
+            "A nearby Windows fault assigned an unbound reporter to a different installation.");
 
         var profile = Path.Combine(root, "live");
         var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
