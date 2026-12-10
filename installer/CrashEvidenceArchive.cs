@@ -84,12 +84,11 @@ internal static class CrashEvidenceArchive
             startedAt?.UtcDateTime, nativeReportId, captureCrashFiles: true);
         if (savedSession is { } session)
             written += RestoreClosedSessionLogs(session.Folder, bundle, session.Exit.StartedAt.UtcDateTime, latestLog);
-        if (written > 0)
-        {
-            if (WriteNativeCrashContext(bundle)) written++;
-            if (startedAt is { } started && WriteLoadingTimeline(bundle, started, latestLog)) written++;
-            PruneBundles(archiveRoot);
-        }
+        if (written > 0 && WriteNativeCrashContext(bundle)) written++;
+        if ((written > 0 || savedSession is not null) && startedAt is { } started
+            && WriteLoadingTimeline(bundle, started, latestLog, savedSession?.Folder))
+            written++;
+        if (written > 0) PruneBundles(archiveRoot);
         return written;
     }
 
@@ -222,13 +221,25 @@ internal static class CrashEvidenceArchive
             && MoveSnapshot(file.FullName, PrefixedLogPath(file.FullName, PreviousSessionPrefix)));
     }
 
-    private static bool WriteLoadingTimeline(string bundle, DateTimeOffset startedAt, DateTime latestLog)
+    private static bool WriteLoadingTimeline(string bundle, DateTimeOffset startedAt, DateTime latestLog,
+        string? closedSessionFolder = null)
     {
         var target = new FileInfo(Path.Combine(bundle, LoadingTimelineRecord));
         var endedAt = new DateTimeOffset(latestLog);
         var previous = EsoLoadingTimeline.ReadSaved(target, startedAt, endedAt);
         var events = new List<EsoLoadingEvent>(previous);
         var writtenAt = previous.Length > 0 ? target.LastWriteTimeUtc : startedAt.UtcDateTime;
+        if (closedSessionFolder is not null)
+        {
+            // Earlier markers can survive in the closed session timeline after its log tail rolls over.
+            var archived = new FileInfo(Path.Combine(closedSessionFolder, LoadingTimelineRecord));
+            var markers = EsoLoadingTimeline.ReadSaved(archived, startedAt, endedAt);
+            if (markers.Length > 0)
+            {
+                events.AddRange(markers);
+                if (archived.LastWriteTimeUtc > writtenAt) writtenAt = archived.LastWriteTimeUtc;
+            }
+        }
         var fullLog = Path.Combine(bundle, "interface.log");
         foreach (var source in new[] { fullLog, TailPath(fullLog) }.Select(path => new FileInfo(path))
             .Where(file => file.Exists && InTimeRange(file, startedAt.UtcDateTime, latestLog)))

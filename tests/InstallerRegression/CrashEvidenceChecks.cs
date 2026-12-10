@@ -421,6 +421,33 @@ internal static class CrashEvidenceChecks
         CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit, logCutoff: disconnectedAt.AddSeconds(-1));
         Require(!File.Exists(path) && File.Exists(Path.Combine(bundle, "after-session-interface.tail.log")),
             "A reclassified native log still had a loading timeline attributed to the matched session.");
+        var closedSessions = Path.Combine(root, "closed-loading-session");
+        // A large log retains only its tail, so each snapshot can replace the preceding markers.
+        var padding = new string('x', 8 * 1024 * 1024);
+        File.WriteAllLines(source, [padding, Line(shownAt, "Show")]);
+        File.SetLastWriteTimeUtc(source, shownAt.UtcDateTime);
+        CrashEvidenceArchive.CaptureClosedSession(addOns, exit.OccurredAt, closedSessions, exit, null);
+        File.WriteAllLines(source, [padding, Line(hiddenAt, "Hide")]);
+        File.SetLastWriteTimeUtc(source, hiddenAt.UtcDateTime);
+        CrashEvidenceArchive.CaptureClosedSession(addOns, exit.OccurredAt, closedSessions, exit, null);
+        var closed = Directory.GetDirectories(closedSessions).Single();
+        Require(JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(Path.Combine(closed, "loading-timeline.json")))
+            ?.Select(item => item.Event).SequenceEqual(["LoadingScreenShown", "LoadingScreenHidden"]) == true,
+            "The closed session did not retain both markers before recovery.");
+
+        var faultAt = exit.OccurredAt.AddSeconds(12);
+        var fault = new EsoApplicationError(new EsoProcessIdentity(exit.ProcessId, exit.StartedAt), faultAt, "0xC0000005");
+        File.WriteAllLines(source, [Line(faultAt, "Show")]);
+        File.SetLastWriteTimeUtc(source, faultAt.UtcDateTime);
+        var recovered = Path.Combine(root, "recovered-loading-crash");
+        CrashEvidenceArchive.Capture(addOns, faultAt, recovered, windowsError: fault, closedSessionRoot: closedSessions);
+        var recoveredTimeline = Path.Combine(Directory.GetDirectories(recovered).Single(), "loading-timeline.json");
+        Require(JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(recoveredTimeline))?.SequenceEqual(
+        [
+            new EsoLoadingEvent(shownAt, "LoadingScreenShown"),
+            new EsoLoadingEvent(hiddenAt, "LoadingScreenHidden"),
+        ]) == true, "A delayed fault lost original loading markers after the interface log was overwritten.");
+
         Console.WriteLine("Passed: preserved loading and disconnect markers inside the matched ESO session only");
     }
 
