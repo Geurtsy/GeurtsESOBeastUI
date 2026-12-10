@@ -108,9 +108,19 @@ local function CanTravel()
         and (ActiveWayshrine() or (not IsInCampaign() and CanLeaveCurrentLocationViaTeleport()))
 end
 
+local function DialogBlockReason()
+    if ZO_Dialogs_IsShowingDialog() then return "dialog-showing" end
+    if ZO_Dialogs_IsDialogQueuePaused() then return "dialog-queue-paused" end
+end
+
 local function ConfirmTravel(node, name, questName, origin, session)
     trace.Event("confirm-travel", "node", node, "origin", origin or 0, "wayshrine", origin ~= nil,
         "picker", session ~= nil)
+    local blocked = session and shrineSession ~= session and "picker-session-ended" or DialogBlockReason()
+    if blocked then
+        trace.Event("travel-confirmation-blocked", "reason", blocked, "node", node)
+        return
+    end
     local allowed = CanTravel()
     if not allowed or (origin and ActiveWayshrine() ~= origin) then
         trace.Event("travel-confirmation-blocked", "reason", allowed and "origin-changed" or "travel-unavailable")
@@ -335,7 +345,12 @@ end
 
 local function ShowPicker(session)
     if not travel.IsPickerEnabled() or shrineSession ~= session or not CanTravel()
-        or ActiveWayshrine() ~= session.origin or ZO_Dialogs_IsShowingDialog() then return end
+        or ActiveWayshrine() ~= session.origin then return end
+    local blocked = DialogBlockReason()
+    if blocked then
+        trace.Event("wayshrine-picker-blocked", "reason", blocked, "origin", session.origin)
+        return
+    end
     session.mode = "picker"
     return ZO_Dialogs_ShowDialog(PICKER_DIALOG, session) ~= nil
 end
