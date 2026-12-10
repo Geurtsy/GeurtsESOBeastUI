@@ -317,6 +317,23 @@ local function CloseShrineSession(endInteraction)
     return restored
 end
 
+local function ReleasePickerForAction(session, action)
+    if not session or shrineSession ~= session then return false end
+    if not ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then return false end
+    -- ESO may show a queued dialog or run another callback while releasing the picker.
+    if shrineSession ~= session then return false end
+    local blocked = not IsWorldReady() and "world-transition"
+        or ActiveWayshrine() ~= session.origin and "origin-changed"
+        or DialogBlockReason()
+    if blocked then
+        trace.Event("wayshrine-picker-action-blocked", "action", action, "reason", blocked, "origin", session.origin)
+        CloseShrineSession(true)
+        return false
+    end
+    session.mode = action
+    return true
+end
+
 function travel.OpenWaypoint(point)
     if ZO_Dialogs_IsShowingDialog() then return end
     if not CanTravel() or not WORLD_MAP_MANAGER:IsMapChangingAllowed() then
@@ -518,9 +535,7 @@ local function RegisterPicker(style)
     shrine:SetDrawLayer(DL_TEXT)
     local _, mapLabel = style.Button(window, width - 2 * inset, 42, inset, 72, function()
         local session = window.data
-        if session and shrineSession == session and IsWorldReady() and ActiveWayshrine() == session.origin
-            and ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then
-            session.mode = "map"
+        if ReleasePickerForAction(session, "map") then
             if SetMapToPlayerLocation() == SET_MAP_RESULT_MAP_CHANGED then
                 CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
             end
@@ -584,9 +599,7 @@ local function RegisterPicker(style)
         rows[index] = row
         local button, text = style.Button(control, travelWidth, 34, rowWidth - travelWidth - 6, 6, function()
             local quest, session = row.quest, window.data
-            if travel.IsPickerEnabled() and quest and session and shrineSession == session
-                and ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then
-                session.mode = "lookup"
+            if travel.IsPickerEnabled() and quest and ReleasePickerForAction(session, "lookup") then
                 travel.Open(quest.index, quest.id, session)
             end
         end, {rounded = true, stretch = true})
