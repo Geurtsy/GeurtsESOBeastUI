@@ -42,7 +42,7 @@ internal static class EsoCrashReporter
         using var processExits = new EsoProcessExitMonitor();
         var events = new ConcurrentQueue<CrashSummary>();
         var hangs = new ConcurrentQueue<EsoApplicationHang>();
-        var pendingSummaries = new Queue<CrashSummary>();
+        var summaries = new EsoCrashSummaryQueue(UpdaterSettings.Log);
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var recentGames = new Dictionary<(int Id, long Started), EsoRecentClient>();
         var evidence = new EsoCrashEvidenceQueue();
@@ -52,8 +52,6 @@ internal static class EsoCrashReporter
         CancellationTokenSource? enabled = null;
         var upload = Task.CompletedTask;
         var nextUpload = DateTimeOffset.MinValue;
-        var lastWindowsCrash = DateTimeOffset.MinValue;
-        CrashSummary? reporter = null;
 
         try
         {
@@ -71,11 +69,10 @@ internal static class EsoCrashReporter
                         enabled = null;
                         events.Clear();
                         hangs.Clear();
-                        pendingSummaries.Clear();
+                        summaries.Clear();
                         recentGames.Clear();
                         evidence.Clear();
                         processExits.Clear();
-                        reporter = null;
                     }
                     continue;
                 }
@@ -104,7 +101,10 @@ internal static class EsoCrashReporter
                     var observation = EsoReporterObservation.Create(occurredAt, observedAt, current.Game, recentGames);
                     evidence.Schedule(occurredAt, observedAt, reporterObservation: observation);
                     if (observation.HasRecentClient)
-                        reporter = CreateSummary(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                    {
+                        var summary = CreateSummary(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                        summaries.AddReporter(summary, observation, observedAt);
+                    }
                     else
                         UpdaterSettings.Log("ESO's crash reporter had no recently observed client from the same installation. Checking local crash evidence.");
                 }
@@ -113,9 +113,8 @@ internal static class EsoCrashReporter
 
                 while (events.TryDequeue(out var report))
                 {
-                    lastWindowsCrash = report.OccurredAt;
                     evidence.Schedule(report.OccurredAt, now, windowsReportId: report.WindowsReportId, windowsError: report.WindowsError);
-                    pendingSummaries.Enqueue(report);
+                    summaries.AddWindows(report);
                 }
                 foreach (var exit in exits)
                 {
@@ -133,14 +132,7 @@ internal static class EsoCrashReporter
                 }
                 foreach (var item in evidence.GetPending(now))
                     TryCaptureEvidence(settings, item, item.GetLogCutoff(recentGames.Keys), processExits);
-                while (pendingSummaries.TryPeek(out var summary) && outbox.TryQueue(summary))
-                    pendingSummaries.Dequeue();
-
-                if (reporter is not null && now - reporter.OccurredAt > TimeSpan.FromSeconds(30))
-                {
-                    if ((reporter.OccurredAt - lastWindowsCrash).Duration() <= TimeSpan.FromSeconds(45) || outbox.TryQueue(reporter))
-                        reporter = null;
-                }
+                summaries.Flush(now, outbox.TryQueue);
 
                 if (upload.IsCompleted && now >= nextUpload)
                 {

@@ -24,9 +24,60 @@ internal static class CrashEvidenceChecks
         CheckReporterFreshness();
         CheckReporterBundleRetention(Path.Combine(root, "reporter-retention"));
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
+        CheckOverlappingCrashSummaries();
         CheckEvidenceProcessIsolation();
         CheckDelayedWindowsFaultMatch();
         CheckWindowsEventSubscriptionRecovery();
+    }
+
+    private static void CheckOverlappingCrashSummaries()
+    {
+        var firstAt = new DateTimeOffset(2026, 12, 10, 3, 40, 0, TimeSpan.FromHours(8));
+        var secondAt = firstAt.AddSeconds(2);
+        var first = new EsoProcessIdentity(42, firstAt.AddHours(-1));
+        var second = new EsoProcessIdentity(83, secondAt.AddMinutes(-1));
+        var reused = first with { StartedAt = first.StartedAt.AddMinutes(1) };
+        const string game = @"C:\ESO\game\client\eso64.exe";
+        var firstSummary = new CrashSummary(firstAt, true, "12.1.7", null, null, null, null, null, null, null);
+        var secondSummary = firstSummary with { OccurredAt = secondAt, ClientVersion = "12.1.8" };
+        var unboundSummary = firstSummary with { OccurredAt = secondAt, ClientVersion = "12.1.9" };
+        var faultSummary = firstSummary with { OccurredAt = secondAt, ReporterOnly = false };
+        var matchingWindows = faultSummary with { WindowsError = new EsoApplicationError(second, secondAt, null) };
+        var unrelatedWindows = faultSummary with { WindowsError = new EsoApplicationError(reused, secondAt, null) };
+        var logs = new List<string>();
+        var queued = new List<CrashSummary>();
+        var summaries = new EsoCrashSummaryQueue(logs.Add);
+        bool Save(CrashSummary summary)
+        {
+            queued.Add(summary);
+            return true;
+        }
+
+        var firstReporter = new EsoReporterObservation(firstAt, game, (first.ProcessId, first.StartedAt.LocalDateTime.Ticks));
+        var secondReporter = new EsoReporterObservation(secondAt, game, (second.ProcessId, second.StartedAt.LocalDateTime.Ticks));
+        var observedAt = secondAt.AddSeconds(5);
+        summaries.AddWindows(matchingWindows);
+        summaries.AddReporter(firstSummary, firstReporter, observedAt);
+        summaries.AddReporter(secondSummary, secondReporter, observedAt);
+        summaries.AddReporter(unboundSummary, new EsoReporterObservation(secondAt, game, null), observedAt);
+        summaries.AddWindows(unrelatedWindows);
+        summaries.Flush(observedAt.AddSeconds(29), Save);
+        Require(queued.SequenceEqual([matchingWindows, unrelatedWindows]), "A reporter skipped the Windows fault grace period.");
+        summaries.Flush(observedAt.AddSeconds(30), summary => summary != firstSummary && Save(summary));
+        Require(queued.SequenceEqual([matchingWindows, unrelatedWindows, unboundSummary]) && logs.Count == 1,
+            "An overlapping reporter was lost, blocked by a write failure, or matched to the wrong Windows fault.");
+        summaries.Flush(observedAt.AddSeconds(31), Save);
+        Require(queued.SequenceEqual([matchingWindows, unrelatedWindows, unboundSummary, firstSummary]),
+            "A write failure dropped an independent ESO reporter summary.");
+
+        summaries.AddWindows(matchingWindows);
+        summaries.AddReporter(firstSummary, firstReporter, observedAt);
+        summaries.Clear();
+        summaries.AddReporter(secondSummary, secondReporter, observedAt);
+        summaries.Flush(observedAt.AddSeconds(31), Save);
+        Require(queued.SequenceEqual([matchingWindows, unrelatedWindows, unboundSummary, firstSummary, secondSummary]),
+            "Clearing monitoring left a queued summary or reused a Windows fault in the new session.");
+        Console.WriteLine("Passed: isolated overlapping ESO reporter summaries and retried an independent outbox failure");
     }
 
     internal static async Task CheckOutboxAsync(string root)
