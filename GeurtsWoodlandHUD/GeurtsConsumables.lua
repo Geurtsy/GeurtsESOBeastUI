@@ -53,7 +53,6 @@ function picker:Close()
 end
 
 function picker:ShowPage(page)
-    self:HideTooltip()
     local pages = math.max(1, math.ceil(#self.items / ROWS_PER_PAGE))
     local visibleRows = math.max(1, math.min(#self.items, ROWS_PER_PAGE))
     local statusTop = LIST_TOP + visibleRows * ROW_STEP
@@ -64,6 +63,9 @@ function picker:ShowPage(page)
     local first = (self.page - 1) * ROWS_PER_PAGE
     for index, row in ipairs(self.rows) do
         local item = self.items[first + index]
+        if self.tooltipOwner == row.button and not SameStack(row.item, item) then
+            self:HideTooltip()
+        end
         row.item = item
         row.button:SetHidden(not item)
         if item then
