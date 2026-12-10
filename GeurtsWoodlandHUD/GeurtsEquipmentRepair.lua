@@ -175,8 +175,18 @@ function repair:CheckRequest()
         self:Suspend()
         return
     end
-    local condition = CurrentCondition(pending.item)
-    if not condition then
+    local matchedItem, improvedCondition = false, false
+    for _, item in ipairs(pending.items) do
+        local condition = CurrentCondition(item)
+        if condition then
+            matchedItem = true
+            if condition > item.condition then
+                improvedCondition = true
+                break
+            end
+        end
+    end
+    if not matchedItem then
         self:Finish("Equipped gear changed.", "gear-changed")
         return
     end
@@ -186,14 +196,14 @@ function repair:CheckRequest()
         self:Finish("Repair kit stack changed before ESO confirmed the repair.", "kit-stack-changed")
         return
     end
-    if condition > pending.condition and count < kit.count then
+    if improvedCondition and count < kit.count then
         self:Finish(pending.kitName and pending.kitName .. " used." or "Item repaired.", "confirmed")
     elseif GetFrameTimeSeconds() >= pending.expires then
         self:Finish("ESO did not confirm the repair.", "confirmation-timeout")
     end
 end
 
-function repair:Request(item, kit, kitName)
+function repair:Request(items, kit, kitName)
     if not CanReadInventory() then
         self:Suspend()
         return
@@ -207,17 +217,17 @@ function repair:Request(item, kit, kitName)
     end
     kit.count = count
     self.pending = {
-        item = item, kit = kit, condition = item.condition,
-        kitName = kitName, expires = GetFrameTimeSeconds() + 5,
+        items = items, kit = kit, kitName = kitName,
+        expires = GetFrameTimeSeconds() + 5,
     }
-    trace.Event("repair-requested", "instant-kit", kitName ~= nil)
+    trace.Event("repair-requested", "instant-kit", kitName ~= nil, "items", #items)
     if kitName then
         if not CallSecureProtected("UseItem", kit.bag, kit.slot) then
             self:Finish("ESO couldn't use this repair kit.", "use-rejected")
             return
         end
     else
-        RepairItemWithRepairKit(BAG_WORN, item.slot, kit.bag, kit.slot)
+        RepairItemWithRepairKit(BAG_WORN, items[1].slot, kit.bag, kit.slot)
     end
     if not self.pending then return end
     self.status:SetText("Repairing…")
@@ -242,7 +252,7 @@ function repair:RepairOne(item)
         self:Refresh()
         return
     end
-    self:Request(item, kit)
+    self:Request({item}, kit)
 end
 
 function repair:UseKit(entry)
@@ -262,13 +272,15 @@ function repair:UseKit(entry)
         self:Refresh()
         return
     end
+    local damaged = {}
     for _, item in ipairs(self:ReadEquipment()) do
-        if item.condition < 100 then
-            self:Request(item, kit, entry.name)
-            return
-        end
+        if item.condition < 100 then damaged[#damaged + 1] = item end
     end
-    self:Refresh()
+    if #damaged > 0 then
+        self:Request(damaged, kit, entry.name)
+    else
+        self:Refresh()
+    end
 end
 
 function repair:Close()
