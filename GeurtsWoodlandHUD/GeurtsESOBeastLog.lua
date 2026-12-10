@@ -206,15 +206,18 @@ local function StartDiagnostics(addon, packageName)
     end
 
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PREPARE_FOR_JUMP, function(_, destination, _description, _texture, displayType)
+        if transition and transition.jumpFailed then FinishTransition("jump-failed-retried") end
         StartTransition("prepare-for-jump")
         Capture("prepare-for-jump", "destination", destination, "display-type", displayType)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_ACTIVATED, function(_, initial)
-        worldSuspended = false
+        worldSuspended = SCENE_MANAGER.isLoadingScreenShown == true
         Capture("player-activated", "initial", initial)
         if transition then
             transition.activated = true
-            if not SCENE_MANAGER.isLoadingScreenShown then FinishTransition("activated") end
+            if not worldSuspended then
+                FinishTransition(transition.jumpFailed and "jump-failed" or "activated")
+            end
         end
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_DEACTIVATED, function()
@@ -224,10 +227,8 @@ local function StartDiagnostics(addon, packageName)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_JUMP_FAILED, function(_, reason)
         Capture("jump-failed", "reason", reason)
-        if transition then
-            FinishTransition("jump-failed")
-            worldSuspended = false
-        end
+        -- ESO can report failure before the loading screen or activation state has recovered.
+        if transition then transition.jumpFailed = true end
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_DISCONNECTED_FROM_SERVER, function()
         worldSuspended = true
@@ -353,7 +354,7 @@ local function StartDiagnostics(addon, packageName)
         local now = GetFrameTimeMilliseconds()
         FlushExpiredErrors(now)
         if loading and not lastLoading then StartTransition("loading-screen") end
-        local returned = transition and active and not loading and (transition.activated or lastLoading)
+        local returned = transition and active and not loading and (transition.activated or transition.jumpFailed or lastLoading)
         if returned then worldSuspended = false end
         local zone = CanReadWorld(active, loading) and PlayerZone() or nil
         if active ~= lastActive or loading ~= lastLoading or zone ~= lastZone then
@@ -364,7 +365,10 @@ local function StartDiagnostics(addon, packageName)
             lastSample = now
             Capture("heartbeat")
         end
-        if returned then FinishTransition(transition.activated and "activated" or "loading-ended") end
+        if returned then
+            local outcome = transition.activated and "activated" or "loading-ended"
+            FinishTransition(transition.jumpFailed and "jump-failed" or outcome)
+        end
     end)
     Capture("diagnostics-start", "package", packageName, "client", GetESOVersionString(), "api", GetAPIVersion())
     RecordStartupErrors(trace, maxErrorSignatures)
