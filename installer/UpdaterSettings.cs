@@ -11,6 +11,7 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
     private static readonly Version FirstSelfUpdatingInstaller = new(1, 0, 5, 0);
     internal const string WatcherMutex = @"Local\GeurtsESOBeastUI.UpdateWatcher";
     private const string RegistrationMutex = @"Local\GeurtsESOBeastUI.UpdateRegistration";
+    private const string LogMutex = @"Local\GeurtsESOBeastUI.UpdaterLog";
     internal static readonly string DataDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
     private static readonly string SettingsFile = Path.Combine(DataDirectory, "settings.json");
@@ -21,12 +22,40 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
 
     internal static bool IsConfigured => File.Exists(SettingsFile);
 
-    internal static UpdaterSettings Load()
+    internal static UpdaterSettings Load() => Load(SettingsFile);
+
+    private static UpdaterSettings Load(string path)
     {
-        if (!IsConfigured) return new UpdaterSettings(null, false, true);
-        using var source = File.Open(SettingsFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        return JsonSerializer.Deserialize<UpdaterSettings>(source)
-            ?? throw new InvalidDataException("The updater settings file is empty.");
+        try
+        {
+            using var source = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return JsonSerializer.Deserialize<UpdaterSettings>(source)
+                ?? throw new InvalidDataException("The updater settings file is empty.");
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new UpdaterSettings(null, false, true);
+        }
+    }
+
+    internal static UpdaterSettings? TryLoad(string? path = null)
+    {
+        try { return Load(path ?? SettingsFile); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    internal static UpdaterSettings? LoadForWatcher(string component, ref bool settingsUnavailable)
+    {
+        var settings = TryLoad();
+        if (settings is null && !settingsUnavailable)
+            Log($"{component} will retry when the ESOBeast settings file can be read.");
+        if (settings is not null && settingsUnavailable)
+            Log($"{component} can read ESOBeast settings again.");
+        settingsUnavailable = settings is null;
+        return settings;
     }
 
     internal void Apply()
@@ -155,8 +184,14 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
     {
         try
         {
-            Directory.CreateDirectory(DataDirectory);
-            File.AppendAllText(LogFile, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} {message}{Environment.NewLine}");
+            using var loggingLock = new Mutex(false, LogMutex);
+            if (!TryAcquire(loggingLock, TimeSpan.FromSeconds(2))) return;
+            try
+            {
+                Directory.CreateDirectory(DataDirectory);
+                File.AppendAllText(LogFile, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} {message}{Environment.NewLine}");
+            }
+            finally { loggingLock.ReleaseMutex(); }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

@@ -348,7 +348,7 @@ local playerLayout = {
             tooltip = "Assign ESO's Free Look key. Holding it also zooms the third-person camera in Geurtsy Mode."},
         {id = "LOCK_LAYOUT", name = "Toggle HUD layout lock", key = "lockHudLayout",
             tooltip = "Assign a key to lock or unlock moving and resizing the regular HUD panels."},
-        {id = "LOOT_LOG", name = "Toggle Loot Log", key = "showLootLog",
+        {id = "LOOT_LOG", name = "Toggle Inventory Manager", key = "showLootLog",
             tooltip = "Assign a key to show or hide the reward history without changing recording preferences."},
         {id = "QUEST_TRACKER", name = "Toggle Quest Tracker", key = "showQuestTracker",
             tooltip = "Assign a key to show or hide the custom Quest Tracker."},
@@ -1250,17 +1250,11 @@ local function ReadEquipmentCondition(visitItem)
 end
 
 function indicatorLayout.HasContent()
-    return settings.showUpkeepFood or settings.showUpkeepGear or settings.showUpkeepBackpack or settings.showUpkeepBank
-        or settings.showReloadButton
-        or settings.showInventoryShortcuts and (settings.showEatShortcut or settings.showDrinkShortcut or settings.showRepairShortcut)
+    return settings.showUpkeepFood or settings.showUpkeepBackpack or settings.showUpkeepBank or settings.showReloadButton
 end
 
 function indicatorLayout.SetCapacity(label, bag, extraBag, threshold)
-    local used, capacity = GetNumBagUsedSlots(bag), GetBagUseableSize(bag)
-    if extraBag then
-        used = used + GetNumBagUsedSlots(extraBag)
-        capacity = capacity + GetBagUseableSize(extraBag)
-    end
+    local used, capacity = hud.GetBagUsage(bag, extraBag)
     local available = math.max(0, capacity - used)
     local text = "–"
     if capacity > 0 then
@@ -1311,14 +1305,18 @@ function indicatorLayout.UpdateFood(foodName, foodTime)
     SetThemedColor(indicators.foodTimer, expiresSoon and COLORS.cooldownText or COLORS.text)
 end
 
-function indicatorLayout.UpdateGear(condition, repair)
+function indicatorLayout.UpdateInventoryGear()
+    local inventory = playerLayout.lootLog
+    if not inventory.visible or not settings.showUpkeepGear then return end
+    local condition = ReadEquipmentCondition()
+    local repair = condition and condition < settings.repairWarningPercent
     local terse = activePalette == THEMES.matrix or settings.upkeepGearFormat == "percent"
     local text = terse and "–" or "No repairable gear"
     if condition then
         text = condition .. "%"
         if not terse then text = (repair and "Repair gear" or "OK") .. "  ·  " .. text end
     end
-    local label = indicators.readouts.gear.value
+    local label = inventory.gearValue
     label:SetText(text)
     SetThemedColor(label, repair and COLORS.cooldownText or COLORS.text)
 end
@@ -1330,16 +1328,10 @@ function playerLayout:ShowUpkeepPanel()
 end
 
 local function UpdateIndicators(foodName, foodTime)
+    indicatorLayout.UpdateInventoryGear()
     if not playerLayout:ShowUpkeepPanel() then return end
-
-    local condition, repair
     if settings.showUpkeepFood then
         indicatorLayout.UpdateFood(foodName, foodTime)
-    end
-    if settings.showUpkeepGear then
-        condition = ReadEquipmentCondition()
-        repair = condition and condition < settings.repairWarningPercent
-        indicatorLayout.UpdateGear(condition, repair)
     end
     if settings.showUpkeepBackpack then
         indicatorLayout.SetCapacity(indicators.readouts.bag.value, BAG_BACKPACK, nil, settings.lowBagSpaceWarning)
@@ -1347,7 +1339,7 @@ local function UpdateIndicators(foodName, foodTime)
     if settings.showUpkeepBank then
         indicatorLayout.SetCapacity(indicators.readouts.bank.value, BAG_BANK, BAG_SUBSCRIBER_BANK, settings.lowBankSpaceWarning)
     end
-    playerLayout.trace.Sample("upkeep", "food-active", foodTime ~= nil, "condition", condition, "repair-needed", repair == true)
+    playerLayout.trace.Sample("upkeep", "food-active", foodTime ~= nil)
 end
 
 function indicatorLayout.HeightScale()
@@ -1359,22 +1351,18 @@ function matrix.PositionIndicators()
     local heightScale = indicatorLayout.HeightScale()
     local mode, editor = playerLayout:IsMode(), playerLayout.editor
     local isMatrix = activePalette == THEMES.matrix
-    local showShortcuts, showReload = settings.showInventoryShortcuts, settings.showReloadButton
+    local showReload = settings.showReloadButton
     local buttons = indicators.buttons
-    local shortcutCount = 0
-    for _, shortcut in ipairs(buttons.shortcuts) do
-        if showShortcuts and settings[shortcut.key] then shortcutCount = shortcutCount + 1 end
-    end
-    local showButtons = shortcutCount > 0 or showReload or mode
+    local showEdit = mode and not editor.active
+    local showButtons = showReload or showEdit
     local paddingX = isMatrix and indicatorLayout.matrixPaddingX or 0
     local paddingY = isMatrix and indicatorLayout.matrixPaddingY or 0
     local inset, contentWidth = indicatorLayout.inset, indicatorLayout.width
     local width = contentWidth + 2 * paddingX
     local preferredScale = playerLayout.panels:Scale("upkeep") * playerLayout.panels:ModeScale()
     local showBag, showBank = settings.showUpkeepBackpack, settings.showUpkeepBank
-    local showSummary = settings.showUpkeepGear or showBag or showBank
-    local summaryHeight = isMatrix and (showSummary and 26 or 0)
-        or (settings.showUpkeepGear and 19 or 0) + ((showBag or showBank) and 22 or 0)
+    local showSummary = showBag or showBank
+    local summaryHeight = showSummary and (isMatrix and 26 or 22) or 0
     local naturalHeight = (5 + (settings.showUpkeepFood and (isMatrix and 24 or 19) or 0)
         + summaryHeight + 2 * paddingY + (showButtons and 25 or 0) + (isMatrix and 0 or 1)) * heightScale
     local physicalWidth, physicalHeight = width * preferredScale, naturalHeight * preferredScale
@@ -1417,19 +1405,14 @@ function matrix.PositionIndicators()
     Position(dividers[1], TOPLEFT, inset + paddingX, y - 4 + paddingY)
     local columns = 0
     if isMatrix then
-        local positions = {{inset, 43, 82}, {108, 140, 200}, {227, 270, contentWidth - inset}}
-        if not (settings.showUpkeepGear and showBag and showBank) then
-            positions = {{inset, 51, 139}, {157, 200, 288}}
-        end
-        for _, readout in ipairs({readouts.gear, readouts.bag, readouts.bank}) do
+        local positions = {{inset, 51, 139}, {157, 200, 288}}
+        for _, readout in ipairs({readouts.bag, readouts.bank}) do
             local enabled = settings[readout.key]
             if enabled then columns = columns + 1 end
             PositionReadout(readout, enabled, unpack(positions[math.max(1, columns)]))
         end
         if showSummary then y = y + 26 end
     else
-        PositionReadout(readouts.gear, settings.showUpkeepGear, inset, indicatorLayout.statusX, contentWidth - inset)
-        if settings.showUpkeepGear then y = y + 19 end
         local leftWidth = (contentWidth - 2 * inset - 20) / 2
         local bagColumn = inset
         local bankColumn = showBag and contentWidth - inset - leftWidth or inset
@@ -1452,11 +1435,6 @@ function matrix.PositionIndicators()
     for index = 1, 2 do dividers[index]:SetWidth((width - 2 * inset) * widthRatio) end
 
     local row = {}
-    for _, shortcut in ipairs(buttons.shortcuts) do
-        local visible = showShortcuts and settings[shortcut.key]
-        shortcut.control:SetHidden(not visible)
-        if visible then row[#row + 1] = {shortcut.control, buttons.width, buttons.gap} end
-    end
     buttons.reload:SetHidden(not showReload)
     if showReload then row[#row + 1] = {buttons.reload, buttons.reloadWidth, buttons.reloadGap} end
     buttons.edit:SetHidden(not mode)
@@ -2008,7 +1986,6 @@ local function CreateIndicators()
     local background = Backdrop(panel, width, 1, 0, 0, COLORS.panel, COLORS.border)
     matrix.RoundPanel(background)
     panel:SetClampedToScreen(true)
-    panel:SetHandler("OnEffectivelyHidden", indicatorLayout.CloseShortcuts)
     local function CreateReadout(key, title, shortTitle)
         local caption = Label(panel, 1, 17, 0, 0, 12, COLORS.gold, nil, true, true)
         local value = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, key ~= "showUpkeepFood")
@@ -2017,7 +1994,6 @@ local function CreateIndicators()
     end
     local readouts = {
         food = CreateReadout("showUpkeepFood", "Food / drink"),
-        gear = CreateReadout("showUpkeepGear", "Gear"),
         bag = CreateReadout("showUpkeepBackpack", "Bag space", "BAG"),
         bank = CreateReadout("showUpkeepBank", "Bank space", "BANK"),
     }
@@ -2036,27 +2012,9 @@ local function CreateIndicators()
         foodTimer = Label(panel, 1, 17, 0, 0, 12, COLORS.text, TEXT_ALIGN_RIGHT, true, true),
     }
     indicators.foodTimer:SetHidden(true)
-    local buttonWidth, buttonHeight, buttonGap = 64, 19, 7
+    local buttonHeight, buttonGap = 19, 7
     local buttonStyle = {stretch = true}
     local reloadWidth, reloadGap = 74, 14
-    local shortcuts = {}
-    for index, shortcut in ipairs({
-        { text = "Eat", consumable = "food", key = "showEatShortcut" },
-        { text = "Drink", consumable = "drink", key = "showDrinkShortcut" },
-        { text = "Repair", key = "showRepairShortcut" },
-    }) do
-        local button, label = CreateHudButton(panel, buttonWidth, buttonHeight, 0, 65, function()
-            if shortcut.consumable then
-                hud.equipmentRepair:Close()
-                hud.consumables:Open(shortcut.consumable)
-            else
-                hud.consumables:Close()
-                hud.equipmentRepair:Toggle()
-            end
-        end, buttonStyle)
-        matrix.Caption(label, shortcut.text)
-        shortcuts[index] = {control = button, key = shortcut.key}
-    end
     local reload, label = CreateHudButton(panel, reloadWidth, buttonHeight, 0, 65, function()
         playerLayout.trace.Event("reload-ui")
         ReloadUI()
@@ -2072,7 +2030,7 @@ local function CreateIndicators()
     local preview, previewLabel = CreateHudButton(panel, 80, buttonHeight, 0, 0,
         function() playerLayout:EditGeurtsyLayout(true) end, buttonStyle)
     indicators.buttons = {
-        shortcuts = shortcuts, reload = reload, width = buttonWidth, height = buttonHeight, gap = buttonGap,
+        reload = reload, height = buttonHeight, gap = buttonGap,
         reloadWidth = reloadWidth, reloadGap = reloadGap, edit = edit, editLabel = editLabel,
         preview = preview, previewLabel = previewLabel,
     }
@@ -6138,12 +6096,13 @@ function playerLayout:ApplyModeVisibility()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
     hud.questTracker:SetModeFade(self:PanelHidden("journal") and 0 or exploration)
     local lootFade = 0
-    if locked then
-        lootFade = exploration
-    elseif settings.showLootLog and self:ShowsForCombat(settings.lootCombatVisibility) then
-        lootFade = 1
+    if settings.showLootLog and not self:PanelHidden("loot") then
+        if locked then
+            lootFade = exploration
+        elseif self:ShowsForCombat(settings.lootCombatVisibility) then
+            lootFade = 1
+        end
     end
-    if self:PanelHidden("loot") then lootFade = 0 end
     self.lootLog.panel:SetAlpha(opacity * lootFade)
     self.lootLog:SetVisible(ticking and lootFade > 0)
     self:FadeModeCompass()
@@ -6278,8 +6237,9 @@ local function UpdateRunning()
     playerLayout.trace.Event("renderer", ticking == true)
     if ticking then
         nextDetailRefresh = 0
-        Refresh()
+        -- Schedule subsequent updates before the immediate refresh can raise a Lua error.
         EVENT_MANAGER:RegisterForUpdate(ADDON, 125, Refresh)
+        Refresh()
     else
         EVENT_MANAGER:UnregisterForUpdate(ADDON)
         hud.quickslotPicker:Close()
@@ -6302,12 +6262,21 @@ end
 
 function playerLayout.SuspendForTransition(event)
     playerLayout.trace.Event("transition-suspend", event)
-    EVENT_MANAGER:UnregisterForUpdate(playerLayout.transition.updateName)
+    local transition = playerLayout.transition
+    if event == EVENT_PREPARE_FOR_JUMP then
+        transition.jumpPending = true
+    elseif event == EVENT_DISCONNECTED_FROM_SERVER then
+        transition.jumpPending = false
+    end
+    EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
     activeCharacter = false
+    playerLayout.interaction:ConfigureTravel(false, "world-transition")
     playerLayout.mode.debugCombat = nil
     playerLayout.interaction:ClosePlayerDialog()
+    hud.consumables:Close()
+    hud.equipmentRepair:Suspend()
     indicatorLayout.target:Forget()
-    hud.questTravel.Suspend()
+    hud.questTravel.Suspend(event)
     UpdateRunning()
     StopGroupPreview()
     StopSkillPreview()
@@ -6316,8 +6285,9 @@ end
 
 function playerLayout.ResumeAfterTransition()
     playerLayout.trace.Event("transition-activation")
-    if activeCharacter then playerLayout.SuspendForTransition() end
     local transition = playerLayout.transition
+    transition.jumpPending = false
+    if activeCharacter then playerLayout.SuspendForTransition() end
     EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
     local resumeAt = GetFrameTimeMilliseconds() + transition.settleMs
     EVENT_MANAGER:RegisterForUpdate(transition.updateName, 50, function()
@@ -6332,6 +6302,8 @@ function playerLayout.ResumeAfterTransition()
         playerLayout:RefreshFreeLookBinding(true)
         playerLayout.inCombat = IsUnitInCombat(PLAYER)
         playerLayout.trace.Event("transition-resumed")
+        hud.deathRecap:OnDeath()
+        playerLayout.lootLog:ResumeInventory(playerLayout.inCombat)
         UpdateRunning()
     end)
 end
@@ -6502,7 +6474,7 @@ function playerLayout:CreateLayoutEditor()
     PanelSize(ReadCompanion, BOTTOM, false, 1, "companionHeight", "Companion height")
     PanelSize(ReadGroup, BOTTOM, false, 1, "groupHeight", "Maximum group height")
     PanelSize(ReadChat, TOP, false, -1, "chatHeight", "Chat height")
-    PanelSize(ReadLoot, BOTTOM, false, 1, "lootHeight", "Resize Loot Log against Journal")
+    PanelSize(ReadLoot, BOTTOM, false, 1, "lootHeight", "Resize Inventory Manager against Journal")
     PanelSize(ReadMap, TOP, false, -1, "minimapHeight", "Resize Minimap against Journal")
     editor:Bind(ReadJournal, BOTTOMRIGHT, false, 1, "Resize Journal against Minimap", function()
         return editor:PanelExtent(_G.GeurtsESOBeastMinimapWindow or ReadLoot(), false)
@@ -6553,7 +6525,7 @@ function playerLayout:CreateLayoutEditor()
     for _, panel in ipairs({
         {"performance", "Performance", ReadPerformance}, {"commands", "Group Commands", ReadCommands},
         {"companion", "Companion", ReadCompanion}, {"group", "Group", ReadGroup}, {"chat", "Chat", ReadChat},
-        {"loot", "Loot Log", ReadLoot}, {"journal", "Journal", ReadJournal}, {"minimap", "Minimap", ReadMap},
+        {"loot", "Inventory Manager", ReadLoot}, {"journal", "Journal", ReadJournal}, {"minimap", "Minimap", ReadMap},
         {"compass", "Compass", ReadCompass}, {"upkeep", "Upkeep", ReadUpkeep}, {"target", "Target", ReadTarget},
         {"buffs", "Buffs", ReadBuffs}, {"quickslots", "Quick Slots", ReadQuickslots},
         {"abilities", "Abilities", ReadAbilities}, {"attributes", "Attributes", ReadAttributes},
@@ -6606,10 +6578,14 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
     }
     playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle, settings)
-    hud.deathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition)
+    hud.deathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition, function()
+        return activeCharacter
+    end)
     hud.boons.Initialize(panelStyle)
     hud.questTravel.Initialize(panelStyle, function()
         return settings.enabled and settings.showWayshrineQuestPicker
+    end, function()
+        return activeCharacter
     end)
     quickslots = CreateQuickslots(playerWindow)
     hud.quickslotPicker:Initialize(root, {
@@ -6676,7 +6652,9 @@ local function CreateUI()
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
-    }, function() playerLayout:ExpandRightPanel("loot") end)
+    }, function() playerLayout:ExpandRightPanel("loot") end, function()
+        return activeCharacter
+    end)
     hud.chatBox:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Button = CreateHudButton, Label = Label, Color = SetThemedColor,
         Hover = matrix.AddButtonHover,
@@ -7373,8 +7351,8 @@ local function RegisterSettings()
             "Show the Target Info panel. It moves to the top in combat."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show the FPS and Ping monitor on the HUD."),
         Checkbox("Quest tracker", "showQuestTracker", "Show journal quests and quest actions on the HUD."),
-        Checkbox("Loot Log panel", "showLootLog",
-            "Show the reward history panel. Recording can continue while the panel is hidden."),
+        Checkbox("Inventory Manager", "showLootLog",
+            "Show inventory shortcuts, gear condition, and the loot history. Recording can continue while the panel is hidden."),
     }}
     local nativeUI = {name = "Native ESO UI", controls = {
         Checkbox("Hide ESO resource bars", "hideDefaultAttributes",
@@ -7412,8 +7390,8 @@ local function RegisterSettings()
         }
     end
     local combatDisplay = {name = "Combat Display", controls = {
-        CombatVisibility("Loot Log visibility", "lootCombatVisibility",
-            "Choose when the Loot Log is visible outside Geurtsy Mode. Geurtsy Mode fades it out in combat. Rewards can still be recorded while hidden."),
+        CombatVisibility("Inventory Manager visibility", "lootCombatVisibility",
+            "Choose when Inventory Manager is visible outside Geurtsy Mode. Geurtsy Mode fades it out in combat. Rewards can still be recorded while hidden."),
         CombatVisibility("Quest Tracker visibility", "questCombatVisibility",
             "Choose when the custom tracker is visible. Quest map filters and Native ESO UI preferences still apply."),
         CombatVisibility("Upkeep panel visibility", "upkeepCombatVisibility",
@@ -7748,12 +7726,10 @@ local function RegisterSettings()
                 function() return not settings.targetShowDebuffs end),
         } },
         { name = "Upkeep Panel", controls = {
-            Checkbox("Upkeep panel", "showIndicators", "Food, equipment condition, inventory space and shortcuts."),
+            Checkbox("Upkeep panel", "showIndicators", "Food status, storage capacity, and Reload UI."),
             { type = "header", name = "Status readouts" },
             Checkbox("Food and drink status", "showUpkeepFood",
                 "Show your active food or drink buff status, including when you have no buff."),
-            Checkbox("Equipment condition", "showUpkeepGear",
-                "Show the condition of worn equipment and any durability warning."),
             Checkbox("Backpack capacity", "showUpkeepBackpack",
                 "Show backpack capacity so you can see when it is nearly full."),
             Checkbox("Bank capacity", "showUpkeepBank", "Show how much bank storage is in use."),
@@ -7762,15 +7738,10 @@ local function RegisterSettings()
             Slider("Food and drink warning (minutes left)", "foodExpiryWarningMinutes", 0, 15,
                 "Highlight the current buff when it is about to expire. Zero disables the early warning.",
                 nil, nil, UpkeepReadoutDisabled("showUpkeepFood")),
-            Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
-                "Warns when any equipped item's durability falls below this percentage.",
-                nil, nil, UpkeepReadoutDisabled("showUpkeepGear")),
             Slider("Low backpack space warning (free slots)", "lowBagSpaceWarning", 0, 30,
                 "Highlight backpack capacity when free slots reach this number. Zero disables the warning.",
                 nil, nil, UpkeepReadoutDisabled("showUpkeepBackpack")),
             { type = "header", name = "Shortcuts" },
-            Checkbox("Eat, Drink and Repair buttons", "showInventoryShortcuts",
-                "Enable the Upkeep shortcuts for food, drinks and equipment repairs."),
             Checkbox("Reload UI button", "showReloadButton", "Show a shortcut on the Upkeep panel to reload ESO's interface."),
             {
                 type = "button", name = "Reset indicator position",
@@ -7809,9 +7780,17 @@ local function RegisterSettings()
             Checkbox("Hide unfinished quests", "hideUnfinishedQuests",
                 "Filter compass and world map quest markers. Focused quests, turn-ins and explicit Show choices stay visible."),
         } },
-        { name = "Loot Log", controls = {
-            Checkbox("Show Loot Log panel", "showLootLog",
-                "Show the reward history panel. Recording can continue while the panel is hidden."),
+        { name = "Inventory Manager", controls = {
+            Checkbox("Show Inventory Manager", "showLootLog",
+                "Show inventory shortcuts, gear condition, and the loot history. Recording can continue while the panel is hidden."),
+            { type = "header", name = "Gear and shortcuts" },
+            Checkbox("Equipment condition", "showUpkeepGear",
+                "Show the condition of worn equipment and any durability warning."),
+            Slider("Repair warning threshold (%)", "repairWarningPercent", 1, 100,
+                "Warns when any equipped item's durability falls below this percentage.",
+                nil, nil, function() return not settings.showUpkeepGear end),
+            Checkbox("Eat, Drink and Repair buttons", "showInventoryShortcuts",
+                "Show Inventory Manager shortcuts for food, drinks and equipment repairs."),
             { type = "header", name = "History view" },
             { type = "dropdown", name = "Show saved rewards", settingKey = "lootHistoryFilter", default = DEFAULTS.lootHistoryFilter,
                 choices = lootChoices, choicesValues = lootValues,
@@ -7831,8 +7810,8 @@ local function RegisterSettings()
             Checkbox("Companion XP", "recordLootCompanionXP", "Record experience gained by your active companion."),
             Checkbox("Antiquity leads", "recordLootLeads", "Record new leads found for the Antiquities system."),
             Checkbox("Collectibles", "recordLootCollectibles", "Record collectible unlocks reported by ESO."),
-            { type = "button", name = "Reset Loot Log layout",
-                tooltip = "Restore the Loot Log panel's default size and position.", disabled = ModeLocksLayout, func = ResetLootLayout },
+            { type = "button", name = "Reset Inventory Manager layout",
+                tooltip = "Restore the Inventory Manager's default size and position.", disabled = ModeLocksLayout, func = ResetLootLayout },
         } },
         { name = "Chat", controls = {
             { type = "header", name = "Combat chat cards" },
@@ -7888,7 +7867,7 @@ local function RegisterSettings()
         {"Player attributes", "attributes"}, {"Player buffs", "buffs"}, {"Ability bars", "abilities"},
         {"QuickSlots", "quickslots"}, {"Party frames", "group"}, {"Solo companion frame", "companion"},
         {"Upkeep panel", "upkeep"}, {"FPS and Ping monitor", "performanceMonitor"}, {"Interaction panel", "interaction"}, {"Cursor Key", "cursor"},
-        {"Loot Log", "loot"}, {"Chat frame", "chat"}, {"Compass", "compass"},
+        {"Inventory Manager", "loot"}, {"Chat frame", "chat"}, {"Compass", "compass"},
     }) do
         local label, key = unpack(panel)
         panelScales[#panelScales + 1] = {
@@ -8125,9 +8104,6 @@ local function RegisterSettings()
                 "Compact timers show whole minutes or hours for longer buffs.", function()
                     return not settings.showIndicators or not settings.showUpkeepFood or not settings.showFoodCountdown
                 end),
-            SettingsChoice("Equipment condition format", "upkeepGearFormat", {"Theme default", "Percentage only"}, {"theme", "percent"},
-                "Woodland normally shows the repair status alongside the percentage. Matrix always shows the percentage.",
-                UpkeepReadoutDisabled("showUpkeepGear")),
             SettingsChoice("Backpack and bank capacity format", "upkeepCapacityFormat",
                 {"Used / total slots", "Free slots", "Percentage used"}, {"used", "free", "percent"},
                 "Choose how both capacity readouts show space.", function()
@@ -8142,10 +8118,6 @@ local function RegisterSettings()
             Slider("Low bank space warning (free slots)", "lowBankSpaceWarning", 0, 50,
                 "Highlight bank capacity when free slots reach this number. Zero disables the warning.",
                 nil, nil, UpkeepReadoutDisabled("showUpkeepBank")),
-            { type = "header", name = "Inventory shortcut buttons" },
-            Checkbox("Show Eat button", "showEatShortcut", "Show the button for choosing and consuming food from Upkeep.", nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
-            Checkbox("Show Drink button", "showDrinkShortcut", "Show the button for choosing and consuming a drink from Upkeep.", nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
-            Checkbox("Show Repair button", "showRepairShortcut", "Show the equipment repair shortcut in the Upkeep panel.", nil, UpkeepReadoutDisabled("showInventoryShortcuts")),
         } },
         { name = "Quest Tracker", controls = {
             { type = "header", name = "List and objectives" },
@@ -8259,7 +8231,16 @@ local function RegisterSettings()
             Slider("Side padding", "chatSidePadding", 0, 32, "Adds room at the left and right edges."),
             Slider("Bottom padding", "chatBottomPadding", 0, 32, "Adds room below the chat input."),
         } },
-        { name = "Loot Log", controls = {
+        { name = "Inventory Manager", controls = {
+            { type = "header", name = "Gear" },
+            SettingsChoice("Equipment condition format", "upkeepGearFormat", {"Theme default", "Percentage only"}, {"theme", "percent"},
+                "Woodland normally shows the repair status alongside the percentage. Matrix always shows the percentage.",
+                function() return not settings.showUpkeepGear end),
+            { type = "header", name = "Inventory shortcut buttons" },
+            Checkbox("Show Eat button", "showEatShortcut", "Show the button for choosing and consuming food from Inventory Manager.", nil, function() return not settings.showInventoryShortcuts end),
+            Checkbox("Show Drink button", "showDrinkShortcut", "Show the button for choosing and consuming a drink from Inventory Manager.", nil, function() return not settings.showInventoryShortcuts end),
+            Checkbox("Show Repair button", "showRepairShortcut", "Show the equipment repair shortcut in Inventory Manager.", nil, function() return not settings.showInventoryShortcuts end),
+            { type = "header", name = "Loot Log" },
             { type = "dropdown", name = "History sort order",
                 tooltip = "Choose whether matching rewards are listed from newest to oldest or oldest to newest.", settingKey = "lootHistoryOrder", default = DEFAULTS.lootHistoryOrder,
                 choices = {"Newest first", "Oldest first"}, choicesValues = {"newest", "oldest"},
@@ -8390,7 +8371,7 @@ end
 local function OnLoaded(_, addonName)
     if addonName ~= ADDON then return end
     EVENT_MANAGER:UnregisterForEvent(ADDON, EVENT_ADD_ON_LOADED)
-    GeurtsESOBeast.log.Attach("HUD", GeurtsWoodlandHUDVerboseLog)
+    GeurtsESOBeast.log.Attach("HUD", GeurtsWoodlandHUDVerboseLog, ADDON)
     SLASH_COMMANDS["/esobeastlog"] = GeurtsESOBeast.log.ShowRecent
     playerLayout.trace.Event("initialize", GetAPIVersion())
     local defaults = playerLayout.CopyDefault(DEFAULTS)
@@ -8479,6 +8460,7 @@ local function OnLoaded(_, addonName)
         if not hasFocus then playerLayout:ReleaseFreeLookFov() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_GAME_CAMERA_UI_MODE_CHANGED, function()
+        playerLayout.lootLog:Anchor()
         if IsGameCameraUIModeActive() then playerLayout:ReleaseFreeLookFov() end
     end)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
@@ -8515,9 +8497,11 @@ local function OnLoaded(_, addonName)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_ACTIVATED, playerLayout.ResumeAfterTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEACTIVATED, playerLayout.SuspendForTransition)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PREPARE_FOR_JUMP, playerLayout.SuspendForTransition)
-    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_JUMP_FAILED, function()
-        playerLayout.trace.Event("jump-failed")
-        if IsPlayerActivated() then playerLayout.ResumeAfterTransition() end
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_DISCONNECTED_FROM_SERVER, playerLayout.SuspendForTransition)
+    EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_JUMP_FAILED, function(_, reason)
+        local jumpPending = playerLayout.transition.jumpPending == true
+        playerLayout.trace.Event("jump-failed", "reason", reason, "pending", jumpPending)
+        if jumpPending then playerLayout.ResumeAfterTransition() end
     end)
     if IsPlayerActivated() then playerLayout.ResumeAfterTransition() end
 end

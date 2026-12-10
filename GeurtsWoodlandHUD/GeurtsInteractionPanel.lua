@@ -174,6 +174,17 @@ function panel:Initialize(parent, skillPanel, style, settings)
     self.normalView = self:CreatePromptView()
     self.playerView = self:CreatePromptView()
     self:HookPlayerInteraction()
+    SecurePostHook(_G, "ZO_Dialogs_ShowDialog", function(name, data, _, isGamepad)
+        if not self.watchingTravel or isGamepad or not data then return end
+        for _, travelName in ipairs(TRAVEL_DIALOGS) do
+            if name == travelName then
+                -- ESO also calls ShowDialog to queue requests. Only attach to the one it actually showed.
+                local shown = ZO_Dialogs_FindDialog(name)
+                if shown and shown.data == data then self:UpdateTravel("native-show") end
+                return
+            end
+        end
+    end)
 end
 
 function panel:CreatePromptBackdrop(parent, grow)
@@ -296,7 +307,7 @@ function panel:UpdateHud(enabled)
 end
 
 local function MeasureHudLabel(style, label, width, preferredSize)
-    style.Width(label, width)
+    label:SetWidth(width)
     label:SetHeight(0)
     for size = preferredSize, MIN_FONT_SIZE, -1 do
         style.SetLabelSize(label, size)
@@ -359,9 +370,9 @@ function panel:LayoutPrompt(view, width, height, widthRatio, theme)
     totalHeight = totalHeight - GAP
     view.layoutHeight = math.max(height, totalHeight + 2 * INSET_Y)
     -- Reserve the largest animated footprint so the surrounding HUD stays anchored.
-    style.Width(view.control, width * style.pulseScale)
+    view.control:SetWidth(width * style.pulseScale)
     view.control:SetHeight(view.layoutHeight * style.pulseScale)
-    style.Width(view.face, width)
+    view.face:SetWidth(width)
     view.face:SetHeight(view.layoutHeight)
     local y = math.floor((view.layoutHeight - totalHeight) / 2)
     for _, label in ipairs({view.title, view.detail}) do
@@ -373,7 +384,7 @@ function panel:LayoutPrompt(view, width, height, widthRatio, theme)
     end
     for index, rowHeight in ipairs(rowHeights) do
         local button = view.rows[index].button
-        style.Width(button, contentWidth)
+        button:SetWidth(contentWidth)
         button:SetHeight(rowHeight)
         style.Anchor(button, TOPLEFT, view.face, INSET_X, y)
         y = y + rowHeight + GAP
@@ -395,7 +406,7 @@ function panel:Layout(width, height, widthRatio, theme, gap)
         end
     end
     if self.stackWidth ~= width then
-        style.Width(self.control, width * style.pulseScale)
+        self.control:SetWidth(width * style.pulseScale)
         self.stackWidth = width
     end
     if self.stackHeight ~= totalHeight then
@@ -539,6 +550,12 @@ local function TravelButtonEnabled(button)
     return not button:IsControlHidden() and button:IsEnabled()
 end
 
+local function TravelUnavailableReason(self)
+    if not self.watchingTravel then return "disabled" end
+    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return "world-transition" end
+    if IsInGamepadPreferredMode() then return "gamepad-mode" end
+end
+
 function panel:GetTravelView(dialog, nativeButtons)
     local cached = self.travelViews[dialog]
     if cached then return cached end
@@ -560,15 +577,33 @@ function panel:GetTravelView(dialog, nativeButtons)
     end
 
     for index, nativeButton in ipairs(nativeButtons) do
+        local pressedFor
         local button, label = style.Button(control, 1, 1, 0, 0, function()
             local active = self.travel
-            if active and active.dialog == dialog and active.data == dialog.data
-                and ZO_Dialogs_FindDialog(active.name) == dialog and TravelButtonEnabled(nativeButton) then
-                nativeButton:OnClicked()
+            local pressed = pressedFor
+            pressedFor = nil
+            if not pressed then return end
+            local reason = TravelUnavailableReason(self)
+            if reason or pressed ~= active or dialog.instanceId ~= pressed.instanceId or dialog.data ~= pressed.data
+                or dialog.hiding or ZO_Dialogs_FindDialog(pressed.name) ~= dialog then
+                trace.Event("travel-confirmation-click-discarded", "dialog", pressed.name, "instance", pressed.instanceId,
+                    "reason", reason or "stale-dialog")
+                if reason and pressed == active then self:RestoreTravel(reason) end
+                return
             end
+            if not TravelButtonEnabled(nativeButton) then return end
+            trace.Event("travel-confirmation-button", "dialog", pressed.name, "instance", pressed.instanceId,
+                "action", index == 1 and "confirm" or "cancel", "node", pressed.data.nodeIndex)
+            nativeButton:OnClicked()
         end, {border = index == 1 and style.colors.green or style.colors.border, rounded = true, stretch = true})
-        label:SetText(index == 1 and GetString(SI_DIALOG_CONFIRM) or GetString(SI_DIALOG_CANCEL))
-        view.buttons[index] = {control = button, label = label, native = nativeButton}
+        ZO_PreHookHandler(button, "OnMouseDown", function(_, mouseButton)
+            local active = self.travel
+            if mouseButton == MOUSE_BUTTON_INDEX_LEFT and active and active.dialog == dialog then
+                pressedFor = active
+            end
+        end)
+        local name = GetString(index == 1 and SI_DIALOG_CONFIRM or SI_DIALOG_CANCEL)
+        view.buttons[index] = {control = button, label = label, native = nativeButton, name = name}
     end
 
     control:SetMouseEnabled(true)
@@ -582,7 +617,7 @@ function panel:GetTravelView(dialog, nativeButtons)
     control:SetHandler("OnEffectivelyHidden", ClearTooltip)
     -- Restore before ESO can reuse the keyboard dialog for the next prompt in its queue.
     ZO_PreHookHandler(dialog, "OnEffectivelyHidden", function()
-        if self.travel and self.travel.dialog == dialog then self:RestoreTravel() end
+        if self.travel and self.travel.dialog == dialog then self:RestoreTravel("native-hidden") end
     end)
 
     self.travelViews[dialog] = view
@@ -634,51 +669,80 @@ local function LayoutTravel(style, view, quest, destination, cost, insufficient)
         row.control:SetDimensions(buttonWidth, buttonHeight)
         row.control:ClearAnchors()
         row.control:SetAnchor(TOPRIGHT, view.control, TOPRIGHT, -pad, buttonY)
-        FitTravelText(style, row.label, row.label:GetText(), buttonWidth - 4,
-            math.max(9, math.min(13, math.floor(buttonHeight - 2))))
         buttonY = buttonY + buttonHeight + gap
     end
 end
 
-function panel:RestoreTravel()
+local function HideTravelVisual(control, originalAlpha)
+    if not control then return end
+    local alpha = control:GetAlpha()
+    if originalAlpha[control] == nil then originalAlpha[control] = alpha end
+    if alpha ~= 0 then control:SetAlpha(0) end
+    for index = 1, control:GetNumChildren() do
+        HideTravelVisual(control:GetChild(index), originalAlpha)
+    end
+end
+
+local function HideNativeTravelVisuals(active)
+    local dialog = active.dialog
+    -- Keep the native dialog and its modal underlay active so its keybinds and confirmation still apply.
+    for index = 1, dialog:GetNumChildren() do
+        local child = dialog:GetChild(index)
+        if child ~= active.underlay and child ~= active.view.control then
+            HideTravelVisual(child, active.originalAlpha)
+        end
+    end
+end
+
+function panel:RestoreTravel(reason)
     local saved = self.travel
     if not saved then return end
     self.travel = nil
+    trace.Event("travel-confirmation-closed", "dialog", saved.name, "instance", saved.instanceId, "node", saved.data.nodeIndex,
+        "confirmed-fast-travel", saved.data.confirmedFastTravel, "reason", reason)
     saved.view.control:SetHidden(true)
-    saved.dialog:SetAlpha(saved.alpha)
+    for control, alpha in pairs(saved.originalAlpha) do control:SetAlpha(alpha) end
     saved.dialog:SetMouseEnabled(saved.mouse)
-    saved.underlay:SetInheritAlpha(saved.underlayInheritsAlpha)
     for index, row in ipairs(saved.view.buttons) do row.native:SetMouseEnabled(saved.buttonMouse[index]) end
 end
 
-function panel:UpdateTravel()
+function panel:UpdateTravel(source)
+    local reason = TravelUnavailableReason(self)
+    if reason then
+        trace.Sample("travel-confirmation-update-skipped", "reason", reason)
+        self:RestoreTravel(reason)
+        return
+    end
     trace.Sample("travel-confirmation-update")
     local dialog
-    if not IsInGamepadPreferredMode() then
-        for _, name in ipairs(TRAVEL_DIALOGS) do
-            dialog = ZO_Dialogs_FindDialog(name)
-            if dialog then break end
-        end
+    for _, name in ipairs(TRAVEL_DIALOGS) do
+        dialog = ZO_Dialogs_FindDialog(name)
+        if dialog then break end
     end
     if not dialog or not dialog.data then
-        self:RestoreTravel()
+        self:RestoreTravel("native-missing")
+        return
+    end
+    if dialog.hiding then
+        self:RestoreTravel("native-closing")
         return
     end
     -- The panel can be hidden by the map scene and still have usable anchor bounds.
     local width, height = self.skillPanel:GetDimensions()
     if width <= 1 or height <= 1 then
-        self:RestoreTravel()
+        self:RestoreTravel("bounds-unavailable")
         return
     end
 
     local active = self.travel
-    if active and (dialog ~= active.dialog or dialog.data ~= active.data or dialog.name ~= active.name) then
-        self:RestoreTravel()
+    if active and (dialog ~= active.dialog or dialog.instanceId ~= active.instanceId
+        or dialog.data ~= active.data or dialog.name ~= active.name) then
+        self:RestoreTravel("instance-replaced")
         active = nil
     end
     local destination = ReadTravelDestination(dialog)
     if not destination or destination == "" then
-        self:RestoreTravel()
+        self:RestoreTravel("destination-unavailable")
         return
     end
 
@@ -688,19 +752,19 @@ function panel:UpdateTravel()
         if not primary or not cancel or not underlay then return end
         local view = self:GetTravelView(dialog, {primary, cancel})
         active = {
-            dialog = dialog, data = dialog.data, name = dialog.name, view = view,
-            alpha = dialog:GetAlpha(), mouse = dialog:IsMouseEnabled(), underlay = underlay,
-            underlayInheritsAlpha = underlay:GetInheritsAlpha(),
+            dialog = dialog, instanceId = dialog.instanceId, data = dialog.data, name = dialog.name, view = view,
+            mouse = dialog:IsMouseEnabled(), underlay = underlay, originalAlpha = {},
             buttonMouse = {primary:IsMouseEnabled(), cancel:IsMouseEnabled()},
         }
         self.travel = active
-        underlay:SetInheritAlpha(false)
-        dialog:SetAlpha(0)
+        trace.Event("travel-confirmation-opened", "dialog", active.name, "instance", active.instanceId, "node", active.data.nodeIndex,
+            "source", source or "poll", "destination", destination)
         dialog:SetMouseEnabled(false)
         primary:SetMouseEnabled(false)
         cancel:SetMouseEnabled(false)
-        view.control:SetHidden(false)
     end
+    HideNativeTravelVisuals(active)
+    active.view.control:SetHidden(false)
 
     local quest = self.settings.showTravelQuestName and dialog.data.geurtsQuestName
     local price, insufficient = ReadTravelCost(dialog)
@@ -720,6 +784,14 @@ function panel:UpdateTravel()
     local colors = self.style.colors
     for index, row in ipairs(view.buttons) do
         local enabled = TravelButtonEnabled(row.native)
+        local key = ReadLabel(row.native.keyLabel)
+        local text = key and (key .. "  " .. row.name) or row.name
+        local buttonWidth, buttonHeight = row.control:GetDimensions()
+        if row.label:GetText() ~= text or row.labelWidth ~= buttonWidth or row.labelHeight ~= buttonHeight then
+            row.labelWidth, row.labelHeight = buttonWidth, buttonHeight
+            FitTravelText(self.style, row.label, text, buttonWidth - 4,
+                math.max(9, math.min(13, math.floor(buttonHeight - 2))))
+        end
         if row.enabled ~= enabled then
             row.enabled = enabled
             row.control:SetEnabled(enabled)
@@ -728,15 +800,15 @@ function panel:UpdateTravel()
     end
 end
 
-function panel:ConfigureTravel(enabled)
+function panel:ConfigureTravel(enabled, reason)
     if enabled == self.watchingTravel then return end
     trace.Event("travel-dialog", "enabled", enabled == true)
     self.watchingTravel = enabled
     if enabled then
-        self:UpdateTravel()
         EVENT_MANAGER:RegisterForUpdate(TRAVEL_UPDATE, 125, function() self:UpdateTravel() end)
+        self:UpdateTravel("enabled")
     else
         EVENT_MANAGER:UnregisterForUpdate(TRAVEL_UPDATE)
-        self:RestoreTravel()
+        self:RestoreTravel(reason or "disabled")
     end
 end

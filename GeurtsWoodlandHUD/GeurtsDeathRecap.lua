@@ -1,6 +1,7 @@
 local hud = GeurtsESOBeast.hud
 hud.deathRecap = {}
 local recap = hud.deathRecap
+local trace = GeurtsESOBeast.log.For("HUD", "DeathRecap")
 
 local NAME = "GeurtsWoodlandDeathRecap"
 local MIN_LOOKBACK, MAX_LOOKBACK = 1, 60
@@ -62,14 +63,23 @@ local function SetSoulGemPreference(choice)
     SetSetting(SETTING_TYPE_IN_WORLD, IN_WORLD_UI_SETTING_DEFAULT_SOUL_GEM, choice)
 end
 
+local function IsWorldReady(self)
+    return self.isHudActive() and IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
+end
+
 function recap:RecordCombat(result, hitValue, ability, source, abilityId)
     local kind = resultKinds[result]
     if not kind or hitValue <= 0 then return end
+    if not IsWorldReady(self) then
+        trace.Sample("combat-event-skipped", "reason", "world-transition")
+        return
+    end
 
     -- Bound memory independently of fight length and reuse entries when the history wraps.
     local index = self.eventHead % MAX_EVENTS + 1
     local entry = self.events[index]
     if entry then
+        if not self.overwrittenAt then trace.Event("combat-history-wrapped", "capacity", MAX_EVENTS) end
         self.overwrittenAt = entry.time
     else
         entry = {}
@@ -81,6 +91,8 @@ function recap:RecordCombat(result, hitValue, ability, source, abilityId)
     entry.health = GetUnitPower(PLAYER, COMBAT_MECHANIC_FLAGS_HEALTH)
     entry.shield = self.readShield(PLAYER)
     self.eventHead, self.eventCount = index, math.min(self.eventCount + 1, MAX_EVENTS)
+    trace.Sample("combat-history-sample", "kind", kind, "amount", hitValue,
+        "health", entry.health, "shield", entry.shield, "combat-events", self.eventCount)
     if self.deathTime then self.needsRender = true end
 end
 
@@ -130,8 +142,8 @@ local function ReadAttacks()
         }
     end
     table.sort(attacks, function(left, right)
-        if left.killingBlow ~= right.killingBlow then return left.killingBlow end
-        return left.ago < right.ago
+        if left.ago ~= right.ago then return left.ago < right.ago end
+        return left.killingBlow and not right.killingBlow
     end)
     return attacks
 end
@@ -443,15 +455,14 @@ function recap:Render()
             local opposite = #displayed - index + 1
             displayed[index], displayed[opposite] = displayed[opposite], displayed[index]
         end
-        -- ESO lists its fallback killing blow first even when another attack happened later.
-        if not recorded then
-            table.sort(displayed, function(left, right) return left.ago > right.ago end)
-        end
     elseif order == "largest" then
         table.sort(displayed, function(left, right)
             if left.amount ~= right.amount then return left.amount > right.amount end
             return (left.ago or self.deathTime - left.time) < (right.ago or self.deathTime - right.time)
         end)
+    end
+    if not recorded and #events > 0 then
+        trace.Sample("recap-native-history", "displayed-attacks", #displayed, "order", order)
     end
     local emptyMessage = filter == "damage" and "No damage in this time range."
         or filter == "recovery" and "No healing or absorption in this time range." or "No events in this time range."
@@ -678,7 +689,8 @@ function recap:UpdateSoulGems()
 end
 
 function recap:PreferSoulGem(gem)
-    if not self.settings.deathRecapShowSoulGems or not self.open or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
+    if not IsWorldReady(self) or not self.settings.deathRecapShowSoulGems or not self.open
+        or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
     self:UpdateSoulGems()
     if not self.soulGemButtons[gem.id].enabled then return end
     local previous, choice = GetSoulGemPreference(), tostring(gem.choice)
@@ -701,13 +713,15 @@ function recap:RestoreSoulGemPreference()
 end
 
 function recap:ActivateRespawn(index)
-    if not self.open or not self:OwnsRespawnPrompt() or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
+    if not IsWorldReady(self) or not self.open or not self:OwnsRespawnPrompt()
+        or not IsUnitDead(PLAYER) or ZO_Dialogs_IsShowingDialog() then return end
     local shown = self.respawnButtons[index].option
     local prompt = hud.interactionPanel:ReadDeathPrompt()
     local current = prompt and prompt.options[index]
     if current and shown and current.button == shown.button and current.enabled
         and (prompt.kind == "Resurrect") == IsResurrectPending()
         and (prompt.kind ~= "Resurrect" or prompt.title == self.respawnTitle:GetText()) then
+        trace.Event("respawn-selected", "kind", prompt.kind, "slot", current.slot)
         current.button:OnClicked()
     end
 end
@@ -732,6 +746,7 @@ function recap:RestoreCursor()
 end
 
 function recap:Update()
+    if not IsWorldReady(self) then return end
     if not IsUnitDead(PLAYER) then
         self:Reset()
         return
@@ -781,6 +796,8 @@ end
 
 function recap:SetOpen(open, immediate)
     if open == self.open and not (immediate and self.closing) then return end
+    if open and not IsWorldReady(self) then return end
+    trace.Event("recap-view", "open", open, "immediate", immediate == true)
     self.open = open
     if open then
         if not self.control then self:CreateView() end
@@ -821,11 +838,14 @@ function recap:SetOpen(open, immediate)
 end
 
 function recap:OnDeath()
-    if self.deathTime or not IsUnitDead(PLAYER) then return end
+    if not self.enabled or self.deathTime or not IsWorldReady(self) or not IsUnitDead(PLAYER) then return end
     self.deathTime = GetFrameTimeMilliseconds()
+    trace.Event("recap-start", "combat-events", self.eventCount,
+        "auto-open", self.settings.deathRecapOpenAutomatically == true)
     self:SetLookback(self.settings.deathRecapLookbackSeconds)
     self.eventOffset = 0
     self.attacks = ReadAttacks()
+    trace.Event("recap-attack-data", "killing-attacks", #self.attacks)
     -- Keep the native recap button available to reopen our screen, including on deaths without attack data.
     DEATH:SetDeathRecapToggleButtonsEnabled(true)
     if self.settings.deathRecapOpenAutomatically then self:SetOpen(true) end
@@ -876,15 +896,16 @@ function recap:Configure(settings)
         end)
         EVENT_MANAGER:AddFilterForEvent(NAME, EVENT_COMBAT_EVENT,
             REGISTER_FILTER_TARGET_COMBAT_UNIT_TYPE, COMBAT_UNIT_TYPE_PLAYER, REGISTER_FILTER_IS_ERROR, false)
-        if IsUnitDead(PLAYER) then self:OnDeath() end
+        self:OnDeath()
     else
         EVENT_MANAGER:UnregisterForEvent(NAME, EVENT_COMBAT_EVENT)
         self:Reset()
     end
 end
 
-function recap:Initialize(style, readShield, readEquipmentCondition)
+function recap:Initialize(style, readShield, readEquipmentCondition, isHudActive)
     self.style = style
+    self.isHudActive = isHudActive
     self.readShield = readShield
     self.readEquipmentCondition = readEquipmentCondition
     self.open = false
@@ -911,17 +932,13 @@ function recap:Initialize(style, readShield, readEquipmentCondition)
         if self.enabled and self.deathTime then return false end
         return nativeHide(toggle)
     end
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_DEAD, function()
-        if self.enabled then self:OnDeath() end
-    end)
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_DEAD, function() self:OnDeath() end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ALIVE, function() self:Reset() end)
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_DEACTIVATED, function() self:Reset() end)
     DEATH_RECAP:RegisterCallback("OnDeathRecapAvailableChanged", function(available)
-        if not self.enabled or not self.deathTime or not IsUnitDead(PLAYER) then return end
+        if not self.enabled or not self.deathTime or not IsWorldReady(self) or not IsUnitDead(PLAYER) then return end
         self.attacks = ReadAttacks()
+        trace.Event("recap-attack-data", "available", available, "killing-attacks", #self.attacks)
         if not available then DEATH:SetDeathRecapToggleButtonsEnabled(true) end
-    end)
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ACTIVATED, function()
-        if self.enabled and IsUnitDead(PLAYER) then self:OnDeath() end
     end)
 end

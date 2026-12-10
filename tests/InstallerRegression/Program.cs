@@ -3,6 +3,12 @@ using System.Net;
 using System.Security.Cryptography;
 using GeurtsESOBeastUI;
 
+if (args is ["--process-sample-fixture"])
+{
+    Console.ReadLine();
+    return;
+}
+
 if (args.Length != 6)
     throw new ArgumentException("Provide the HUD, Minimap and Build Snapshot ZIP paths and versions.");
 
@@ -24,6 +30,12 @@ await CheckDamagedHudAsync("IBMPlexMono-Medium.slug", missing: false);
 await CheckBackupRecoveryAsync(useLegacy: false);
 await CheckBackupRecoveryAsync(useLegacy: true);
 await CheckRepairPreservesRecoveryAsync();
+using (var fixture = new Fixture())
+{
+    var root = Path.GetDirectoryName(fixture.AddOns)!;
+    CrashEvidenceChecks.Run(root);
+    await CrashEvidenceChecks.CheckOutboxAsync(Path.Combine(root, "crash-outbox"));
+}
 
 async Task CheckFailedUpdateAsync(string name, Fault fault, Type expectedException, bool fresh = false)
 {

@@ -2,8 +2,11 @@
 ## Description: Detailed video-setting tooltips with performance impact and explanations of available values.
 ## Author: Geurtsy
 ## APIVersion: 101051
-## Version: 1.0.2
-## AddOnVersion: 102
+## Version: 1.0.3
+## AddOnVersion: 103
+## OptionalDependsOn: LibDebugLogger
+## SavedVariables: GeurtsESOBeastPerformanceVerboseLog
 
+GeurtsESOBeastLog.lua
 VideoSettings.lua
 GeurtsESOBeastPerformance.lua

@@ -34,6 +34,7 @@ local WEAPON_PAIRS = {
 }
 
 local playerActive = false
+local jumpPending = false
 local equipmentDirty = true
 local equipmentOptions
 local queuedCaptures
@@ -336,13 +337,19 @@ local function ReadKeybindings(capturedAt)
     end
 end
 
+local function CanReadCharacter()
+    return playerActive and not jumpPending and IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
+end
+
 local function CaptureBuild(forceRefresh)
+    if not CanReadCharacter() then return false end
     local characterId = GetCurrentCharacterId()
     local characterName = CleanName(GetUnitName(PLAYER))
     local world = GetWorldName()
     local level = GetUnitLevel(PLAYER)
-    if not characterName or not characterId or characterId == "" or world == "" or level < 1 then
-        return false
+    if not characterName or not characterId or characterId == "" or not world or world == ""
+        or not level or level < 1 then
+        return false, "character data"
     end
 
     local capturedAt = GetTimeStamp()
@@ -433,32 +440,73 @@ local function TriggerEnabled(trigger)
     return options.captureOnChange and options[trigger] and (not setupTriggers[trigger] or options.captureGearChanges)
 end
 
+local function CancelCaptureTimer(batch)
+    if not batch.timer then return end
+    zo_removeCallLater(batch.timer)
+    batch.timer = nil
+end
+
+local function CancelQueuedCapture(event)
+    if not queuedCaptures then return end
+    CancelCaptureTimer(queuedCaptures)
+    queuedCaptures = nil
+    if event then trace.Event("capture-cancelled", "event", event) end
+end
+
+local function DelayCapture(batch, callback, delayMs)
+    if batch.timer then return end
+    batch.timer = zo_callLater(function()
+        batch.timer = nil
+        callback(batch)
+    end, delayMs or saved.options.captureDelayMs)
+end
+
 local function FlushCapture(batch)
     if queuedCaptures ~= batch or not playerActive then return end
-    queuedCaptures = nil
+    if not CanReadCharacter() then
+        DelayCapture(batch, FlushCapture)
+        return
+    end
+    CancelCaptureTimer(batch)
     for trigger in pairs(batch.reasons) do
         if TriggerEnabled(trigger) then
             if saved.options.deferCaptureInCombat and IsUnitInCombat(PLAYER) then
                 batch.waitingForCombat = true
-                queuedCaptures = batch
                 return
             end
-            CaptureBuild()
+            batch.waitingForCombat = nil
+            local captured, unavailable = CaptureBuild()
+            if queuedCaptures ~= batch then return end
+            if captured then
+                if batch.retryUntil then trace.Event("capture-retry-succeeded", "trigger", trigger) end
+            else
+                local now = GetFrameTimeMilliseconds()
+                if not batch.retryUntil then
+                    batch.retryUntil = now + 5000
+                    trace.Event("capture-retry-queued", "trigger", trigger, "unavailable", unavailable)
+                end
+                if now < batch.retryUntil then
+                    DelayCapture(batch, FlushCapture, 250)
+                    return
+                end
+                trace.Event("capture-retry-expired", "trigger", trigger, "unavailable", unavailable)
+            end
+            CancelQueuedCapture()
             return
         end
     end
+    CancelQueuedCapture()
 end
 
 local function QueueCapture(trigger, immediately)
     if not playerActive or not TriggerEnabled(trigger) then return end
-    local existing = queuedCaptures ~= nil
     queuedCaptures = queuedCaptures or {reasons = {}}
     local batch = queuedCaptures
     batch.reasons[trigger] = true
     if immediately then
         FlushCapture(batch)
-    elseif not existing then
-        zo_callLater(function() FlushCapture(batch) end, saved.options.captureDelayMs)
+    elseif not batch.waitingForCombat then
+        DelayCapture(batch, FlushCapture)
     end
 end
 
@@ -499,7 +547,7 @@ end
 
 local function ExportGuildRoster(guildSlotText)
     trace.Event("guild-export-requested")
-    if not playerActive then
+    if not CanReadCharacter() then
         d("Geurts Build Snapshot: wait until your character has finished loading.")
         return
     end
@@ -584,13 +632,12 @@ local function ExportGuildRoster(guildSlotText)
 end
 
 local function ManualCapture(reload)
-    local captured, unavailable
-    if playerActive then captured, unavailable = CaptureBuild(true) end
+    local captured, unavailable = CaptureBuild(true)
     if not captured then
         d("Geurts Build Snapshot: " .. (unavailable or "character data") .. " is not ready. Try again after loading finishes.")
         return
     end
-    queuedCaptures = nil
+    CancelQueuedCapture()
     if reload then
         ReloadUI("ingame")
     else
@@ -605,7 +652,7 @@ local function SetCaptureDelay(value)
 end
 
 local function CaptureStatus()
-    local character = playerActive and saved.characters[GetCurrentCharacterId()]
+    local character = CanReadCharacter() and saved.characters[GetCurrentCharacterId()]
     if not character then return "No build captured for this character yet." end
     local timestamp = character.capturedAtUnix
     if type(timestamp) ~= "number" then return "A saved build is available for this character." end
@@ -720,7 +767,7 @@ local function OnLoaded(_, addonName)
         return
     end
     EVENT_MANAGER:UnregisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED)
-    log.Attach("BuildSnapshot", GeurtsBuildSnapshotVerboseLog)
+    log.Attach("BuildSnapshot", GeurtsBuildSnapshotVerboseLog, ADDON_NAME)
     SLASH_COMMANDS["/esobeastlog"] = log.ShowRecent
     trace.Event("initialize", GetAPIVersion())
     saved = ZO_SavedVars:NewAccountWide("GeurtsBuildSnapshotSavedVariables", 1, nil,
@@ -731,16 +778,31 @@ local function OnLoaded(_, addonName)
 
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_ACTIVATED, function()
         trace.Event("player-activated")
-        queuedCaptures = nil
-        playerActive = true
+        CancelQueuedCapture()
+        playerActive, jumpPending = true, false
         equipmentDirty = true
         skillsDirty = true
         UpdateGuildChoices()
         QueueCapture("captureOnLogin", true)
     end)
-    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_DEACTIVATED, function()
-        trace.Event("player-deactivated")
-        playerActive, queuedCaptures = false, nil
+    local function SuspendCapture(event)
+        playerActive = false
+        CancelQueuedCapture(event)
+        trace.Event("capture-suspended", "event", event)
+    end
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_DEACTIVATED, SuspendCapture)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_DISCONNECTED_FROM_SERVER, function(event)
+        jumpPending = false
+        SuspendCapture(event)
+    end)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PREPARE_FOR_JUMP, function(event)
+        jumpPending = true
+        SuspendCapture(event)
+    end)
+    EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_JUMP_FAILED, function(_, reason)
+        if not jumpPending then return end
+        playerActive, jumpPending = true, false
+        trace.Event("capture-returned-after-jump-failed", "reason", reason)
     end)
 
     EVENT_MANAGER:RegisterForEvent(ADDON_NAME, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)

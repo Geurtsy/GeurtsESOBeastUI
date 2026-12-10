@@ -473,6 +473,21 @@ function tracker:HideQuestTooltip()
     self.questTooltip, self.tooltipRow = nil, nil
 end
 
+function tracker:ShowQuestTooltipAt(index, owner, point, offsetX, offsetY, relativePoint, ending, showProgress, allowJournalFallback)
+    local tooltip = getCalamathTooltip and getCalamathTooltip()
+    if tooltip and tooltip.ShowQuestTooltip and tooltip.GetOwner and tooltip.HideQuestTooltip then
+        tooltip:ShowQuestTooltip(index, owner, point, offsetX, offsetY, relativePoint)
+        return tooltip
+    end
+    if allowJournalFallback == false then return end
+    tooltip = InformationTooltip
+    if tooltip then
+        InitializeTooltip(tooltip, owner, point, offsetX, offsetY, relativePoint)
+        ShowJournalTooltip(tooltip, index, ending, showProgress)
+    end
+    return tooltip
+end
+
 function tracker:ShowQuestTooltip(row)
     local index = row.quest and FindQuest(row.quest.id)
     if not index then
@@ -481,17 +496,9 @@ function tracker:ShowQuestTooltip(row)
     end
 
     local point, offsetX, relativePoint = QuestTooltipAnchor(self.panel)
-    local tooltip = getCalamathTooltip and getCalamathTooltip()
-    if tooltip and tooltip.ShowQuestTooltip and tooltip.GetOwner and tooltip.HideQuestTooltip then
-        tooltip:ShowQuestTooltip(index, self.panel, point, offsetX, 0, relativePoint)
-    elseif InformationTooltip then
-        tooltip = InformationTooltip
-        InitializeTooltip(tooltip, self.panel, point, offsetX, 0, relativePoint)
-        ShowJournalTooltip(tooltip, index, row.quest.ending, self.settings.showQuestObjectiveProgress)
-    else
-        return
-    end
-    self.questTooltip, self.tooltipRow = tooltip, row
+    local tooltip = self:ShowQuestTooltipAt(index, self.panel, point, offsetX, 0, relativePoint,
+        row.quest.ending, self.settings.showQuestObjectiveProgress)
+    if tooltip then self.questTooltip, self.tooltipRow = tooltip, row end
 end
 
 function tracker:OpenQuestJournal(quest)
