@@ -258,9 +258,9 @@ function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
         button:SetHidden(not clickableSelection)
     end
 
-    return Show, function(questIndex)
+    return Show, function(questIndex, questId)
         local quest = clickableSelection and clickableSelection.quest
-        if quest and quest.index == questIndex then Show() end
+        if quest and ((questIndex and quest.index == questIndex) or (questId and quest.id == questId)) then Show() end
     end
 end
 
@@ -491,8 +491,9 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination, isCu
         if not shownPin then return end
         if not keepOpen or not IsPinInteractionReady() or tooltip:GetOwner() ~= anchor
             or tooltip:IsControlHidden() or not IsShownPinCurrent() then Close() end
-    end, function(questIndex)
-        if shownIndex and shownIndex == questIndex then
+    end, function(questIndex, questId)
+        local quest = shownPin and shownPin.quest
+        if (shownIndex and shownIndex == questIndex) or (questId and quest and quest.id == questId) then
             Close()
             return true
         end

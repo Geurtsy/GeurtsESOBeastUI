@@ -2309,7 +2309,7 @@ local function OnLoad(_, name)
         questOffers.Invalidate()
         dataAt = 0
     end
-    for _, event in ipairs({EVENT_QUEST_ADDED, EVENT_QUEST_COMPLETE,
+    for _, event in ipairs({EVENT_QUEST_COMPLETE,
             EVENT_COMPANION_ACTIVATED, EVENT_COMPANION_DEACTIVATED, EVENT_COMPANION_RAPPORT_UPDATE}) do
         EVENT_MANAGER:RegisterForEvent(addonName, event, RefreshQuestOffers)
     end
@@ -2319,21 +2319,32 @@ local function OnLoad(_, name)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_TRACKING_UPDATE, function(_, trackType)
         if trackType == TRACK_TYPE_QUEST then dataAt = 0 end
     end)
-    local function InvalidateQuestObjectives(event, questIndex)
-        for index, quest in ipairs(questData or {}) do
-            if quest.index == questIndex then
+    local function InvalidateQuestObjectives(event, questIndex, questId)
+        for index = #(questData or {}), 1, -1 do
+            local quest = questData[index]
+            if (questIndex and quest.index == questIndex) or (questId and quest.id == questId) then
                 table.remove(questData, index)
-                break
             end
         end
         dataAt = 0
-        if questWorldGuides.InvalidateHoverQuest then questWorldGuides.InvalidateHoverQuest(questIndex) end
-        if questWorldGuides.InvalidateTooltipQuest and questWorldGuides.InvalidateTooltipQuest(questIndex) then
-            trace.Event("world-pin-details-invalidated", "journal-index", questIndex, "event", event)
+        if questWorldGuides.InvalidateHoverQuest then questWorldGuides.InvalidateHoverQuest(questIndex, questId) end
+        if questWorldGuides.InvalidateTooltipQuest and questWorldGuides.InvalidateTooltipQuest(questIndex, questId) then
+            trace.Event("world-pin-details-invalidated", "journal-index", questIndex or 0, "quest-id", questId or 0, "event", event)
         end
     end
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADVANCED, InvalidateQuestObjectives)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_CONDITION_OVERRIDE_TEXT_CHANGED, InvalidateQuestObjectives)
+    for _, event in ipairs({EVENT_QUEST_ADVANCED, EVENT_QUEST_CONDITION_OVERRIDE_TEXT_CHANGED}) do
+        EVENT_MANAGER:RegisterForEvent(addonName, event, function(eventCode, questIndex)
+            InvalidateQuestObjectives(eventCode, questIndex)
+        end)
+    end
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_ADDED, function(event, questIndex)
+        if renderingReady and playerActive and not jumpPending and IsPlayerActivated()
+            and not SCENE_MANAGER.isLoadingScreenShown and IsValidQuestIndex(questIndex) then
+            local questId = GetJournalQuestId(questIndex)
+            if questId and questId > 0 then InvalidateQuestObjectives(event, nil, questId) end
+        end
+        RefreshQuestOffers()
+    end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, function(event, _, questIndex)
         InvalidateQuestObjectives(event, questIndex)
         RefreshQuestOffers()
