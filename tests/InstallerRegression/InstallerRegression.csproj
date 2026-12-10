@@ -13,6 +13,7 @@
     <Compile Include="../../installer/EsoCrashOutbox.cs" Link="EsoCrashOutbox.cs" />
     <Compile Include="../../installer/EsoCrashSummaryQueue.cs" Link="EsoCrashSummaryQueue.cs" />
     <Compile Include="../../installer/EsoCrashEvidenceQueue.cs" Link="EsoCrashEvidenceQueue.cs" />
+    <Compile Include="../../installer/EsoFolders.cs" Link="EsoFolders.cs" />
     <Compile Include="../../installer/EsoInstalledAddonSnapshot.cs" Link="EsoInstalledAddonSnapshot.cs" />
     <Compile Include="../../installer/EsoApplicationHang.cs" Link="EsoApplicationHang.cs" />
     <Compile Include="../../installer/EsoWindowsCrashReport.cs" Link="EsoWindowsCrashReport.cs" />

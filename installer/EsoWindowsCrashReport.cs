@@ -1,10 +1,11 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace GeurtsESOBeastUI;
 
 internal sealed record EsoApplicationError(EsoProcessIdentity Process, DateTimeOffset OccurredAt, string? ExceptionCode,
     string? ApplicationVersion = null, string? FaultModule = null, string? ModuleVersion = null, string? FaultOffset = null,
-    IReadOnlyList<EsoProcessSample>? RecentSamples = null)
+    IReadOnlyList<EsoProcessSample>? RecentSamples = null, [property: JsonIgnore] string? GamePath = null)
 {
     internal static readonly TimeSpan ExitMatchWindow = TimeSpan.FromMinutes(2);
 
@@ -24,7 +25,7 @@ internal sealed record EsoApplicationError(EsoProcessIdentity Process, DateTimeO
             module = null;
         return new EsoApplicationError(process, occurredAt, NormalizeHex(Field("ExceptionCode"), 8),
             NormalizeVersion(Field("AppVersion")), module, NormalizeVersion(Field("ModuleVersion")),
-            NormalizeHex(Field("FaultingOffset"), 16));
+            NormalizeHex(Field("FaultingOffset"), 16), GamePath: Field("AppPath"));
     }
 
     private static string? NormalizeVersion(string? value) =>

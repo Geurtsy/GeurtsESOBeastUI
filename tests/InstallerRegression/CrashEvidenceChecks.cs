@@ -13,6 +13,7 @@ internal static class CrashEvidenceChecks
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
+        CheckCrashLogProfiles(Path.Combine(root, "crash-log-profiles"));
         CheckLoadingTimeline(Path.Combine(root, "loading-timeline"));
         CheckInstalledAddonSnapshot(Path.Combine(root, "installed-addon-snapshot"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
@@ -260,6 +261,56 @@ internal static class CrashEvidenceChecks
         Console.WriteLine("Passed: separated previous ESO logs while retaining files reused by the current session");
     }
 
+    private static void CheckCrashLogProfiles(string root)
+    {
+        var documents = Path.Combine(root, "Documents");
+        var eso = Path.Combine(documents, "Elder Scrolls Online");
+        var liveGame = Path.Combine(root, "games", "The Elder Scrolls Online", "game", "client", "eso64.exe");
+        var ptsGame = Path.Combine(root, "games", "The Elder Scrolls Online PTS", "game", "client", "eso64.exe");
+        var startedAt = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var occurredAt = startedAt.AddMinutes(2);
+        var logsWritten = occurredAt.AddSeconds(-1).UtcDateTime;
+        string CreateProfile(string name)
+        {
+            var profile = Path.Combine(eso, name);
+            var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+            var logs = Directory.CreateDirectory(Path.Combine(profile, "Logs")).FullName;
+            File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+            var log = Path.Combine(logs, "interface.log");
+            File.WriteAllText(log, name + " client fixture");
+            File.SetLastWriteTimeUtc(log, logsWritten);
+            return addOns;
+        }
+
+        var live = CreateProfile("live");
+        Require(EsoFolders.ResolveCrashAddOns(live, liveGame, [documents]) == live &&
+            EsoFolders.ResolveCrashAddOns(live, ptsGame, [documents]) is null &&
+            EsoFolders.ResolveCrashAddOns(live, null, [documents]) is null,
+            "Missing PTS or unidentified clients fell back to the Live profile.");
+        var archive = Path.Combine(root, "archive");
+        var exit = new EsoProcessExit(42, startedAt, occurredAt, 1, ptsGame);
+        CrashEvidenceArchive.Capture(EsoFolders.ResolveCrashAddOns(live, ptsGame, [documents]), occurredAt, archive, exit);
+        var bundle = Directory.GetDirectories(archive).Single();
+        var file = Path.Combine(bundle, "interface.log");
+        Require(File.Exists(Path.Combine(bundle, "process-exit.json")) && !File.Exists(file),
+            "A PTS crash without a profile lost its process exit or captured a Live interface log.");
+
+        var pts = CreateProfile("pts");
+        Require(EsoFolders.ResolveCrashAddOns(live, ptsGame, []) == pts &&
+            EsoFolders.ResolveCrashAddOns(pts, liveGame, [documents]) == live &&
+            EsoFolders.DetectAddOns([documents]) == live, "Profile discovery did not keep crash and installation paths separate.");
+        var liveRestart = (Id: 83, Started: startedAt.AddMinutes(1).LocalDateTime.Ticks);
+        var evidence = new EsoCrashEvidence(occurredAt, occurredAt.AddMinutes(1), exit, null, null, null, null);
+        var subsequentClients = new Dictionary<(int Id, long Started), string> { [liveRestart] = liveGame };
+        var cutoff = evidence.GetLogCutoff(subsequentClients.Where(client => EsoFolders.CouldShareCrashProfile(ptsGame, client.Value))
+            .Select(client => client.Key));
+        Require(cutoff is null && EsoFolders.CouldShareCrashProfile(ptsGame, ptsGame) &&
+            EsoFolders.CouldShareCrashProfile(ptsGame, null), "A Live restart cut off PTS logs or an unidentified restart was ignored.");
+        CrashEvidenceArchive.Capture(EsoFolders.ResolveCrashAddOns(live, ptsGame, [documents]), occurredAt, archive, exit, logCutoff: cutoff);
+        Require(File.ReadAllText(file) == "pts client fixture", "A PTS crash captured the wrong profile's interface log.");
+        Console.WriteLine("Passed: separated Live and PTS profiles while preserving process evidence without a matching profile");
+    }
+
     private static void CheckLoadingTimeline(string root)
     {
         var profile = Path.Combine(root, "live");
@@ -329,7 +380,8 @@ internal static class CrashEvidenceChecks
         var error = EsoApplicationError.Read(fields, occurredAt)
             ?? throw new InvalidOperationException("The Windows fault event was not decoded.");
         var exit = new EsoProcessExit(6303, startedAt, occurredAt.AddSeconds(30), 1);
-        Require(error.Matches(exit), "A delayed ESO exit failed to match the Windows application fault.");
+        Require(error.Matches(exit) && error.GamePath == fields["AppPath"],
+            "A delayed ESO exit failed to match the Windows application fault or its executable path was lost.");
         Require(!error.Matches(exit with { ProcessId = 6304 })
             && !error.Matches(exit with { StartedAt = startedAt.AddTicks(1) })
             && !error.Matches(exit with { OccurredAt = occurredAt.AddMinutes(2) }),

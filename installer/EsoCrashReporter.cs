@@ -102,7 +102,8 @@ internal static class EsoCrashReporter
                     evidence.Schedule(occurredAt, observedAt, reporterObservation: observation);
                     if (observation.HasRecentClient)
                     {
-                        var summary = CreateSummary(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                        var summary = CreateSummary(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null,
+                            settings, current.Game);
                         summaries.AddReporter(summary, observation, observedAt);
                     }
                     else
@@ -131,7 +132,7 @@ internal static class EsoCrashReporter
                     UpdaterSettings.Log("Windows recorded an ESO application hang. Checking for local diagnostic evidence.");
                 }
                 foreach (var item in evidence.GetPending(now))
-                    TryCaptureEvidence(settings, item, item.GetLogCutoff(recentGames.Keys), processExits);
+                    TryCaptureEvidence(settings, item, recentGames, processExits);
                 summaries.Flush(now, outbox.TryQueue);
 
                 if (upload.IsCompleted && now >= nextUpload)
@@ -154,15 +155,22 @@ internal static class EsoCrashReporter
         }
     }
 
-    private static void TryCaptureEvidence(UpdaterSettings settings, EsoCrashEvidence item, DateTimeOffset? logCutoff,
-        EsoProcessExitMonitor processExits)
+    private static void TryCaptureEvidence(UpdaterSettings settings, EsoCrashEvidence item,
+        IReadOnlyDictionary<(int Id, long Started), EsoRecentClient> recentGames, EsoProcessExitMonitor processExits)
     {
         try
         {
             var exit = item.Exit ?? processExits.FindCorroboratedZeroExit(item.WindowsError, item.Reporter);
-            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), item.OccurredAt, EvidenceRoot, exit,
+            var gamePath = exit?.GamePath ?? item.Reporter?.GamePath ?? item.WindowsError?.GamePath;
+            if (gamePath is null && item.Process is { } process)
+                gamePath = processExits.GetGamePath((process.ProcessId, process.StartedAt.LocalDateTime.Ticks));
+            var addOns = EsoFolders.ResolveCrashAddOns(settings.ResolveAddOnsPath(), gamePath);
+            var logCutoff = item.GetLogCutoff(recentGames.Where(game => EsoFolders.CouldShareCrashProfile(gamePath, game.Value.GamePath))
+                .Select(game => game.Key));
+            if (CrashEvidenceArchive.Capture(addOns, item.OccurredAt, EvidenceRoot, exit,
                 item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError)) > 0)
-                UpdaterSettings.Log("Preserved local ESO crash evidence.");
+                UpdaterSettings.Log(addOns is null ? "Preserved local ESO crash evidence. The game's log profile was unavailable."
+                    : "Preserved local ESO crash evidence.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -255,7 +263,7 @@ internal static class EsoCrashReporter
         string? Field(string name) => data.GetValueOrDefault(name);
         var occurredAt = new DateTimeOffset(record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow);
         return CreateSummary(occurredAt, false, Field("AppVersion"), Field("AppTimeStamp"),
-            Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings) with
+            Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings, Field("AppPath")) with
         {
             WindowsReportId = Guid.TryParse(Field("IntegratorReportId"), out var id) ? id : null,
             WindowsError = EsoApplicationError.Read(data, occurredAt)
@@ -263,9 +271,9 @@ internal static class EsoCrashReporter
     }
 
     private static CrashSummary CreateSummary(DateTimeOffset time, bool reporterOnly, string? clientVersion, string? build,
-        string? module, string? moduleVersion, string? exception, string? offset, UpdaterSettings settings)
+        string? module, string? moduleVersion, string? exception, string? offset, UpdaterSettings settings, string? gamePath)
     {
-        var addOns = settings.ResolveAddOnsPath();
+        var addOns = EsoFolders.ResolveCrashAddOns(settings.ResolveAddOnsPath(), gamePath);
         return new CrashSummary(time, reporterOnly, clientVersion, build, module, moduleVersion, exception, offset,
             ReadAddonVersion(addOns, "GeurtsWoodlandHUD"), ReadAddonVersion(addOns, "GeurtsESOBeastMinimap")).Redacted();
     }
