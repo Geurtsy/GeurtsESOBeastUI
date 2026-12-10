@@ -365,19 +365,51 @@ internal static class CrashEvidenceArchive
             if (ReclassifySessionLog(target, latestLog, startedAt)) written++;
             if (CopyAddonLog(profile, addon, earliestSavedHistory, latestLog, target, startedAt)) written++;
         }
-        if (WriteInstalledAddons(addOnsPath, bundle)) written++;
+        if (WriteInstalledAddons(addOnsPath, bundle, startedAt, latestLog)) written++;
 
         return written;
     }
 
-    private static bool WriteInstalledAddons(string addOnsPath, string bundle)
+    private sealed record InstalledAddonsObservation(DateTimeOffset ObservedAt, EsoInstalledAddonSnapshot[] Installed,
+        DateTime? ClientStartedAtUtc = null, DateTime? EvidenceCutoffUtc = null)
     {
-        var target = Path.Combine(bundle, InstalledAddonsRecord);
-        if (File.Exists(target)) return false;
-        var installed = AddonLogs.Select(addon => EsoInstalledAddonSnapshot.Read(addOnsPath, addon))
-            .OfType<EsoInstalledAddonSnapshot>().ToArray();
-        return installed.Length > 0 && WriteRecord(target, stream => JsonSerializer.Serialize(stream,
-            new { ObservedAt = DateTimeOffset.UtcNow, Installed = installed }));
+        public string[]? AddonsWithWritesAfterClientStart => WritesAfter(ClientStartedAtUtc);
+        public string[]? AddonsWithWritesAfterEvidenceCutoff => WritesAfter(EvidenceCutoffUtc);
+
+        private string[]? WritesAfter(DateTime? cutoff) => cutoff is { } time
+            ? Installed.Where(addon => addon.LatestWriteUtc > time).Select(addon => addon.Addon).ToArray()
+            : null;
+    }
+
+    private static bool WriteInstalledAddons(string addOnsPath, string bundle, DateTime? startedAt, DateTime cutoff)
+    {
+        var target = new FileInfo(Path.Combine(bundle, InstalledAddonsRecord));
+        InstalledAddonsObservation observation;
+        if (target.Exists)
+        {
+            // A delayed process match can add timing context to the original disk snapshot.
+            if (target.Length > 16 * 1024 || (target.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            try
+            {
+                using var input = File.OpenRead(target.FullName);
+                var existing = JsonSerializer.Deserialize<InstalledAddonsObservation>(input);
+                if (existing?.Installed is not { Length: > 0 } || existing.Installed.Any(addon => addon is null))
+                    return false;
+                if (startedAt is null) startedAt = existing.ClientStartedAtUtc;
+                if (existing.ClientStartedAtUtc == startedAt && existing.EvidenceCutoffUtc == cutoff)
+                    return false;
+                observation = existing with { ClientStartedAtUtc = startedAt, EvidenceCutoffUtc = cutoff };
+            }
+            catch (JsonException) { return false; }
+        }
+        else
+        {
+            var installed = AddonLogs.Select(addon => EsoInstalledAddonSnapshot.Read(addOnsPath, addon))
+                .OfType<EsoInstalledAddonSnapshot>().ToArray();
+            if (installed.Length == 0) return false;
+            observation = new InstalledAddonsObservation(DateTimeOffset.UtcNow, installed, startedAt, cutoff);
+        }
+        return WriteRecord(target.FullName, stream => JsonSerializer.Serialize(stream, observation), overwrite: target.Exists);
     }
 
     private static string AddonLogName(string addon) => addon + ".verbose.log";

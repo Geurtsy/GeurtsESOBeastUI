@@ -38,6 +38,8 @@ crash reporting enabled, the Windows watcher keeps up to 12 recent evidence fold
 **%LOCALAPPDATA%/GeurtsESOBeastUI/CrashEvidence**. These hold available ESO reporter files and the last written game
 logs, including the diagnostic sections of ESOBeast's last saved histories and LibDebugLogger when installed.
 Files last saved before a known client start use the `previous-session-` prefix.
+The installed add-on snapshot flags code written after client start or the evidence cutoff.
+Its hashes describe the files observed on disk.
 Crash evidence uses the matching Live or PTS profile when the watcher can identify the client.
 When a native interface log matches the client session, `loading-timeline.json` records the latest loading-screen,
 asset-loading, screen dismissal, and server-disconnect timestamps across the full log and refreshed tails.

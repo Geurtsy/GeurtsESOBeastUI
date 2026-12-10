@@ -234,6 +234,26 @@ internal static class CrashEvidenceChecks
         Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0,
             "The crash retry replaced the original installed package snapshot.");
 
+        var startedAt = occurredAt.AddMinutes(-10);
+        File.WriteAllText(lua, "return 3");
+        var replacement = EsoInstalledAddonSnapshot.Read(addOns, addon)
+            ?? throw new InvalidOperationException("The updated test package could not be fingerprinted.");
+        Require(replacement.CodeSha256 != after.CodeSha256, "The updated fixture did not change code.");
+        var exit = new EsoProcessExit(42, startedAt, occurredAt, 1);
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, exit) == 2,
+            "A later process match did not annotate the original snapshot.");
+        using var matched = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "installed-addons.json")));
+        Require(matched.RootElement.GetProperty("ObservedAt").GetDateTimeOffset()
+                == document.RootElement.GetProperty("ObservedAt").GetDateTimeOffset()
+            && matched.RootElement.GetProperty("ClientStartedAtUtc").GetDateTime() == startedAt.UtcDateTime
+            && matched.RootElement.GetProperty("EvidenceCutoffUtc").GetDateTime() == occurredAt.UtcDateTime
+            && matched.RootElement.GetProperty("Installed")[0].GetProperty("CodeSha256").GetString() == after.CodeSha256
+            && matched.RootElement.GetProperty("AddonsWithWritesAfterClientStart")[0].GetString() == addon
+            && matched.RootElement.GetProperty("AddonsWithWritesAfterEvidenceCutoff")[0].GetString() == addon,
+            "The late match replaced the first fingerprint or obscured writes made after the session.");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, exit) == 0,
+            "Repeated process evidence rewrote an already matched installation snapshot.");
+
         File.WriteAllText(Path.Combine(addOns, "Outside.lua"), "return 3");
         File.WriteAllText(manifest, "## Version: 1.0.274\n../Outside.lua\n");
         Require(EsoInstalledAddonSnapshot.Read(addOns, addon) is null, "The fingerprint read outside the installed add-on.");
