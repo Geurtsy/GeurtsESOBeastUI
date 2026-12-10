@@ -1002,14 +1002,18 @@ local function ApplyTileAppearance(tile)
     tile:SetDesaturation(1 - settings.mapTileColour / 100)
 end
 
-local function SetMap(mapId, tileKey)
+local function SetMap(mapId, tileKey, floor)
     local cols, rows = GetMapNumTiles()
     if cols < 1 or rows < 1 then
         trace.Sample("map-tiles-unavailable", mapId)
         return
     end
+    if map then
+        if updateWorldPinLabel then updateWorldPinLabel() end
+        if questWorldGuides.UpdateTooltip then questWorldGuides.UpdateTooltip() end
+    end
     pan.Reset()
-    trace.Event("map-change", mapId, "tiles", cols * rows)
+    trace.Event("map-change", mapId, "floor", floor or 0, "tiles", cols * rows)
     local zoom = GetMapType() == MAPTYPE_SUBZONE and 1.7 or 3.8
     if GetMapContentType() == MAP_CONTENT_DUNGEON then zoom = 1.35 end
     local zoneIndex = GetCurrentMapZoneIndex()
@@ -1018,7 +1022,7 @@ local function SetMap(mapId, tileKey)
     SetHeaderText(mapTitle, mapZone)
     local baseTileSize = size * zoom / math.min(cols, rows)
     map = {
-        id = mapId, tileKey = tileKey, cols = cols, rows = rows, zone = zoneIndex, zoom = zoom,
+        id = mapId, tileKey = tileKey, floor = floor, cols = cols, rows = rows, zone = zoneIndex, zoom = zoom,
         baseTileSize = baseTileSize, tileSize = baseTileSize * SliderMultiplier(settings.zoomStep, maxZoomMultiplier),
     }
     for index = 1, cols * rows do
@@ -1073,12 +1077,17 @@ local function ConvertPoint(x, y, sourceId, targetId)
     return (sx + x * sw - tx) / tw, (sy + y * sh - ty) / th
 end
 
+function questWorldGuides.IsWaypointOnFloor(mapId, tileKey, floor)
+    return waypoint and waypoint.mapId == mapId and waypoint.tileKey == tileKey and waypoint.floor == floor
+end
+
 local function RememberWaypoint(x, y, mapId)
     if not IsFinitePoint(x, y) or x < 0 or x > 1 or y < 0 or y > 1 or (x == 0 and y == 0) then return false end
     mapId = mapId or GetCurrentMapId()
     if not mapId or mapId <= 0 then return false end
-    if not waypoint or waypoint.x ~= x or waypoint.y ~= y or waypoint.mapId ~= mapId then
-        waypoint = {x = x, y = y, mapId = mapId}
+    local tileKey, floor = GetMapTileTexture(1), GetMapFloorInfo()
+    if not questWorldGuides.IsWaypointOnFloor(mapId, tileKey, floor) or waypoint.x ~= x or waypoint.y ~= y then
+        waypoint = {x = x, y = y, mapId = mapId, tileKey = tileKey, floor = floor}
     end
     return true
 end
@@ -1113,8 +1122,9 @@ function questWorldGuides.SetDestination(destination)
 end
 
 local function ReadWaypoint()
-    if IsMeasuringMap() or (waypoint and waypoint.mapId ~= GetCurrentMapId()) then return end
-    -- Preserve the map on which the waypoint was placed when it projects onto other maps.
+    if IsMeasuringMap() then return end
+    -- Native coordinates can be projected onto a different map or floor.
+    if waypoint and not questWorldGuides.IsWaypointOnFloor(GetCurrentMapId(), GetMapTileTexture(1), GetMapFloorInfo()) then return end
     RememberWaypoint(GetMapPlayerWaypoint())
 end
 
@@ -1638,7 +1648,8 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
         pins[1].destination = minimap.questMarkers.DestinationZoneName(zoneIndex, nil, GetUnitZoneIndex("player") or map.zone)
     end
     local wx, wy, waypointAtEdge
-    if waypoint and settings.pinFilters.waypoint then
+    local waypointHere = questWorldGuides.IsWaypointOnFloor(map.id, map.tileKey, map.floor)
+    if waypoint and settings.pinFilters.waypoint and (waypointHere or waypoint.mapId ~= map.id) then
         local x, y = ConvertPoint(waypoint.x, waypoint.y, waypoint.mapId, map.id)
         if x then
             wx, wy = Project(x, y, px, py)
@@ -1709,7 +1720,7 @@ local function RenderNavigation(px, py, playerX, playerY, browsing, measureDista
     local objective, meters, approximate = "", nil, false
     if showWaypoint and (settings.preferWaypointReadout or not (starter or target)) then
         objective = "PLAYER WAYPOINT"
-        if settings.showObjectiveDistance and settings.showWaypointDistance and measureDistance and waypoint.mapId == map.id then
+        if settings.showObjectiveDistance and settings.showWaypointDistance and measureDistance and waypointHere then
             meters = measureDistance(waypoint)
             approximate = true
         end
@@ -1790,8 +1801,8 @@ local function UpdateMinimap(worldReady)
         viewport:SetHidden(true)
         return
     end
-    local tileKey = GetMapTileTexture(1)
-    if (not map or map.id ~= mapId or map.tileKey ~= tileKey) and not SetMap(mapId, tileKey) then
+    local tileKey, floor = GetMapTileTexture(1), GetMapFloorInfo()
+    if (not map or map.id ~= mapId or map.tileKey ~= tileKey or map.floor ~= floor) and not SetMap(mapId, tileKey, floor) then
         viewport:SetHidden(true)
         return
     end
@@ -1946,7 +1957,8 @@ local function Update()
     local maxDistance = not settings.worldPinUnlimited and settings.worldPinDistance or nil
     local candidates = questWorldGuides.CollectCandidates(project, maxDistance)
     -- The minimap can estimate a bearing across maps. The 3D guide uses the current map's coordinates.
-    local localWaypoint = updateWaypointWorldGuide and settings.worldWaypointGuide and waypoint and waypoint.mapId == map.id and waypoint
+    local localWaypoint = updateWaypointWorldGuide and settings.worldWaypointGuide
+        and questWorldGuides.IsWaypointOnFloor(map.id, map.tileKey, map.floor) and waypoint
     local waypointPoint = localWaypoint and project(localWaypoint, maxDistance)
     if #candidates == 0 and not waypointPoint then
         ReleaseWorldGuides()
@@ -2198,7 +2210,7 @@ local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
         waypoint = nil
         trace.Event("waypoint-removed")
     elseif eventType == PING_EVENT_ADDED and RememberWaypoint(x, y) then
-        trace.Event("waypoint-added", waypoint.mapId)
+        trace.Event("waypoint-added", waypoint.mapId, "floor", waypoint.floor or 0)
     end
 end
 
