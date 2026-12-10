@@ -72,12 +72,13 @@ function worldGuide.CreateProjector(playerX, playerY)
         return distance, targetX, targetY, targetZ
     end
 
-    local function Project(target, maxDistance, nativeRange)
+    local function Project(target, maxDistance, nativeRange, includeNativePoint)
         local distance, targetX, targetY, targetZ = Measure(target)
         if not distance or (maxDistance and distance > maxDistance) then return end
-        if nativeRange then
+        local nearNativeMarker = nativeRange and distance <= nativeRange
+        if nearNativeMarker and not includeNativePoint then return end
+        if nativeRange and not nearNativeMarker then
             -- Nearby native markers can identify the actual object inside a search area.
-            if distance <= nativeRange then return end
             local radius = target.searchArea and target.position and target.position.areaRadius
             if IsFinite(radius) and radius > 0 then
                 -- ESO expresses the search radius as a fraction of the map height.
@@ -89,8 +90,10 @@ function worldGuide.CreateProjector(playerX, playerY)
 
         local x, y, z = WorldPositionToGuiRender3DPosition(targetX, targetY, targetZ)
         if IsFinite(x) and IsFinite(y) and IsFinite(z) then
-            return {x = x, y = y, z = z, distance = distance,
+            local point = {x = x, y = y, z = z, distance = distance,
                 worldX = targetX, worldY = targetY - guideHeight, worldZ = targetZ}
+            if nearNativeMarker then return nil, point end
+            return point
         end
     end
 
@@ -137,7 +140,7 @@ function worldGuide.CreateCameraReader(parent, name)
 end
 
 function worldGuide.CreateHoverPicker(camera, map)
-    if not map or not camera or not camera.x or not camera.forward or not camera.right or not camera.up
+    if not camera or not camera.x or not camera.forward or not camera.right or not camera.up
         or not GetWorldDimensionsOfViewFrustumAtDepth then return end
 
     local frustumWidth, frustumHeight = GetWorldDimensionsOfViewFrustumAtDepth(1)
@@ -419,7 +422,6 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination, isCu
             return
         end
         local quest, destination = pin.quest, pin.destination
-        if not destination then return end
         local index = FindPinQuestIndex(quest)
         if quest and quest.index and not index then return end
         if quest and not index and not quest.name then return end
@@ -473,6 +475,7 @@ function worldGuide.CreatePinTooltip(parent, name, tracker, setDestination, isCu
                 tooltip:AddLine(quest.name, "ZoFontWinH3")
                 tooltip:AddLine(quest.repeatable and "Available repeatable quest" or "Available quest", "ZoFontGameSmall")
                 if quest.id then AddJournalText(tooltip, GetString("SI_QUESTTYPE", GetQuestType(quest.id))) end
+                AddJournalText(tooltip, minimap.questOffers.GetLocationText(quest))
                 tooltip:AddLine("Accept the quest to see its journal details.", "ZoFontGameSmall")
             else
                 tooltip:AddLine(pin.title or "Map pin", "ZoFontWinH3")
@@ -540,6 +543,45 @@ local function CreateWorldLabel(parent, name, fontSize, anchor, originY)
     label:SetAnchor(anchor, GuiRoot, CENTER)
     label:SetTransformNormalizedOriginPoint(0.5, originY)
     return label
+end
+
+function worldGuide.CreateNativeQuestWarning(parent, name)
+    local label, visible
+    local lastX, lastY, lastZ, lastSize, lastHeading
+    return function(point, camera, text)
+        if not point then
+            if visible then
+                label:SetHidden(true)
+                label:SetSpace(SPACE_INTERFACE)
+                visible = false
+            end
+            return
+        end
+        if not label then
+            label = CreateWorldLabel(parent, name, 18, BOTTOM, 1)
+            label:SetDimensionConstraints(0, 0, 360, 0)
+        end
+
+        -- The game owns the floating icon. Anchor the caption at the local navigator breadcrumb.
+        local x, y, z, distance = GetRenderPosition(point, camera)
+        local size = math.max(0.35, distance * 0.032)
+        if not visible then label:SetSpace(SPACE_WORLD) end
+        if not visible or x ~= lastX or y ~= lastY or z ~= lastZ or size ~= lastSize then
+            label:SetTransformOffset(x, y + size * 0.8, z)
+            lastX, lastY, lastZ = x, y, z
+        end
+        if not visible or size ~= lastSize then
+            label:SetTransformScale(size * 0.032)
+            lastSize = size
+        end
+        if not visible or camera.heading ~= lastHeading then
+            label:SetTransformRotation(0, camera.heading, 0)
+            lastHeading = camera.heading
+        end
+        if label:GetText() ~= text then label:SetText(text) end
+        if not visible then label:SetHidden(false) end
+        visible = true
+    end
 end
 
 function worldGuide.Create(parent, guideName, icon, color, settings)

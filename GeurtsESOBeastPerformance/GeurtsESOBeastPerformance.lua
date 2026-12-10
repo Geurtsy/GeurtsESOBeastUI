@@ -132,6 +132,7 @@ local function OnAddOnLoaded(_, addonName)
         return
     end
     EVENT_MANAGER:UnregisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED)
+    if type(GeurtsESOBeastPerformanceVerboseLog) ~= "table" then GeurtsESOBeastPerformanceVerboseLog = {} end
     log.Attach("Performance", GeurtsESOBeastPerformanceVerboseLog, ADDON_NAME)
     SLASH_COMMANDS["/esobeastlog"] = log.ShowRecent
 

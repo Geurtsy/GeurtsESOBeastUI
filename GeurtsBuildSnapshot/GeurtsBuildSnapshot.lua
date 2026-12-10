@@ -767,6 +767,7 @@ local function OnLoaded(_, addonName)
         return
     end
     EVENT_MANAGER:UnregisterForEvent(ADDON_NAME, EVENT_ADD_ON_LOADED)
+    if type(GeurtsBuildSnapshotVerboseLog) ~= "table" then GeurtsBuildSnapshotVerboseLog = {} end
     log.Attach("BuildSnapshot", GeurtsBuildSnapshotVerboseLog, ADDON_NAME)
     SLASH_COMMANDS["/esobeastlog"] = log.ShowRecent
     trace.Event("initialize", GetAPIVersion())

@@ -16,6 +16,35 @@ local function IsMapCoordinate(value)
     return type(value) == "number" and value >= 0 and value <= 1
 end
 
+local function FormatName(name)
+    if type(name) == "string" and name ~= "" then return zo_strformat(SI_UNIT_NAME, name) end
+end
+
+function questOffers.GetLocationText(offer)
+    if offer.locationText then return offer.locationText end
+
+    local zoneId = GetQuestZoneId(offer.id)
+    local zone = zoneId > 0 and FormatName(GetZoneNameById(zoneId)) or nil
+    local place = FormatName(GetMapNameById(offer.mapId))
+    local giver = offer.giver
+    if type(giver) == "number" then
+        local library = LibQuestData
+        giver = giver > 0 and library.get_quest_giver and library:get_quest_giver(giver) or nil
+    end
+    giver = FormatName(giver)
+
+    local start
+    if giver then
+        start = "Starts at " .. giver
+        if place and place ~= giver then start = start .. " · " .. place end
+    elseif place then
+        start = "Starts in " .. place
+    end
+    if place == zone then zone = nil end
+    offer.locationText = zone and start and (zone .. "\n" .. start) or zone or start or "Location unavailable"
+    return offer.locationText
+end
+
 local function ReadRepeatType(library, questId)
     local repeatType = GetQuestRepeatableType and GetQuestRepeatableType(questId)
     if (type(repeatType) ~= "number" or repeatType < 0) and library.get_quest_repeat then
@@ -134,7 +163,7 @@ function questOffers.Read(mapId, localCoordinatesOnly)
                     end
                     available[#available + 1] = {
                         id = id, name = details.name, x = x, y = y, category = "questAvailable", exact = true,
-                        repeatable = details.repeatable, key = sourceKey,
+                        repeatable = details.repeatable, key = sourceKey, mapId = mapId, giver = row[index.quest_giver],
                     }
                 end
             end
@@ -212,7 +241,7 @@ function questOffers.GetSelectedWorldMapControl()
     local pinType, offer = selection.pin:GetPinTypeAndTag()
     if pinType == worldMapPinType and offer and offer.key == selection.offer.key then
         local control = selection.pin:GetControl()
-        if not control:IsHidden() then return control end
+        if not control:IsHidden() then return control, questOffers.GetLocationText(offer) end
     end
 end
 
@@ -239,7 +268,11 @@ function questOffers.InitializeWorldMap(enabled)
         tooltip = tooltipMode,
         categoryId = ZO_MapPin.PIN_ORDERS.QUESTS,
         entryName = GetWorldMapPinName,
-        creator = function(pin) InformationTooltip:AddLine(GetWorldMapPinName(pin)) end,
+        creator = function(pin)
+            local _, offer = pin:GetPinTypeAndTag()
+            InformationTooltip:AddLine(offer.name)
+            InformationTooltip:AddLine(questOffers.GetLocationText(offer), "ZoFontGameSmall")
+        end,
     })
     worldMapPinType = _G[worldMapPinName]
     local function RouteActionName(pin)

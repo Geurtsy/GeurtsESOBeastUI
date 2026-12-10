@@ -3,7 +3,7 @@ local minimap = {}
 beast.minimap = minimap
 minimap.walkingRoutes = {}
 local routes = minimap.walkingRoutes
-local trace = beast.log.For("Minimap", "Routes")
+local trace = GeurtsESOBeast.log.For("Minimap", "Routes")
 routes.color = {0.25, 1, 0.42, 1}
 
 -- Raw world positions use centimeters. Keep traces local to a map and floor.

@@ -8,8 +8,11 @@ local STORAGE_UPDATE = NAME .. "StorageReadouts"
 local DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, LIMIT_STEP = 500, 10, 500, 10
 log.defaultLimit = DEFAULT_LIMIT
 local WIDTH, INSET, HISTORY_HEADER, ROW_HEIGHT, DEFAULT_ROWS = 380, 12, 34, 22, 7
+local AMOUNT_WIDTH, AMOUNT_INSET = 66, 6
+local STORAGE_ROW_HEIGHT = 16
+local SCROLL_WIDTH, SCROLL_TRACK_WIDTH, SCROLL_GAP = 12, 2, 9
 local MANAGER_HEADER, SHORTCUT_HEIGHT, SHORTCUT_GAP = 40, 31, 10
-local READOUT_HEIGHT, READOUT_LABEL_HEIGHT, READOUT_FONT_SIZE = 31, 24, 14
+local READOUT_HEIGHT, READOUT_FONT_SIZE = 22, 14
 local MIN_DOCK_WIDTH = 275
 local DIVIDER_INSET, DIVIDER_PADDING, DIVIDER_HEIGHT = 16, 5, 1
 local DIVIDER_SPACE = 2 * DIVIDER_PADDING + DIVIDER_HEIGHT
@@ -31,6 +34,15 @@ local RECORD_SETTINGS = {
     ["Companion XP"] = "recordLootCompanionXP",
     ["Antiquity lead"] = "recordLootLeads",
     Collectible = "recordLootCollectibles",
+}
+
+local ITEM_STORAGE = {
+    {field = "backpackCountAtPickup", label = "Backpack", shortLabel = "Bag",
+        scope = INVENTORY_COUNT_BAG_OPTION_BACKPACK, receivingBag = BAG_BACKPACK},
+    {field = "bankCountAtPickup", label = "Bank", shortLabel = "Bank",
+        scope = INVENTORY_COUNT_BAG_OPTION_BANK},
+    {field = "craftBagCountAtPickup", label = "Craft Bag", shortLabel = "Craft",
+        scope = INVENTORY_COUNT_BAG_OPTION_CRAFT_BAG, receivingBag = BAG_VIRTUAL},
 }
 
 local HISTORY_FILTERS = {
@@ -175,6 +187,12 @@ local function ShowEntryTooltip(control, entry, settings)
     end
     AddTooltipLine(tooltip, entry.kind .. "  ·  +" .. ZO_CommaDelimitNumber(entry.amount))
     AddTooltipLine(tooltip, entry.detail)
+    for _, storage in ipairs(ITEM_STORAGE) do
+        local count = entry[storage.field]
+        if count then
+            AddTooltipLine(tooltip, storage.label .. " before pickup  ·  " .. ZO_CommaDelimitNumber(count))
+        end
+    end
     if settings.showLootTooltipContext then
         AddTooltipLine(tooltip, entry.character)
         AddTooltipLine(tooltip, entry.zone)
@@ -210,11 +228,18 @@ local function NextCombatSession(entries)
     return latest + 1
 end
 
+local function EntryHeight(entry)
+    if entry and (entry.backpackCountAtPickup or entry.bankCountAtPickup or entry.craftBagCountAtPickup) then
+        return ROW_HEIGHT + STORAGE_ROW_HEIGHT
+    end
+    return ROW_HEIGHT
+end
+
 function log:MaximumOffset()
     local height = 0
     -- Find the first reward that fits on the final page, including the gaps between rewards.
     for index = #self.viewEntries, 1, -1 do
-        height = height + ROW_HEIGHT + CombatDividerSpace(self.viewEntries, index + 1)
+        height = height + EntryHeight(self.viewEntries[index]) + CombatDividerSpace(self.viewEntries, index + 1)
         if height > self.listHeight + 1e-6 then return index end
     end
     return 0
@@ -291,6 +316,39 @@ function log:UpdateEffects(now)
     end
 end
 
+local function FormatStorageCounts(entry, compact)
+    local counts = {}
+    for _, storage in ipairs(ITEM_STORAGE) do
+        local count = entry[storage.field]
+        if count then
+            local number = compact and ZO_AbbreviateAndLocalizeNumber(count, 0, true) or ZO_CommaDelimitNumber(count)
+            counts[#counts + 1] = storage.shortLabel .. " " .. number
+        end
+    end
+    return table.concat(counts, "  ")
+end
+
+local function RowWidth(panelWidth)
+    return panelWidth - 2 * INSET - SCROLL_WIDTH - SCROLL_GAP
+end
+
+local function LayoutRowText(row, width, showIcons)
+    local nameInset = showIcons and 28 or 5
+    row.name:ClearAnchors()
+    row.name:SetAnchor(TOPLEFT, row.control, TOPLEFT, nameInset, 0)
+    row.name:SetWidth(width - AMOUNT_WIDTH - AMOUNT_INSET - nameInset)
+    row.storage:ClearAnchors()
+    row.storage:SetAnchor(TOPLEFT, row.control, TOPLEFT, nameInset, ROW_HEIGHT - 1)
+    local storageWidth = width - AMOUNT_INSET - nameInset
+    row.storage:SetWidth(storageWidth)
+    if EntryHeight(row.entry) > ROW_HEIGHT then
+        local text = FormatStorageCounts(row.entry)
+        if row.storage:GetStringWidth(text) > storageWidth then text = FormatStorageCounts(row.entry, true) end
+        row.storage:SetText(text)
+    end
+    row.showIcons = showIcons
+end
+
 function log:Render()
     if not self.visible then return end
     local colors = self.style.colors
@@ -307,15 +365,18 @@ function log:Render()
     self.empty:SetText(#self.entries == 0 and "No loot recorded yet" or "No matching rewards")
     self.empty:SetHidden(#self.viewEntries > 0)
     self.filterLabel:SetText(self.activeFilter.label .. (self.activeCharacterOnly and " *" or ""))
-    local rowBottom = 0
+    local rowBottom, rowWidth = 0, RowWidth(self.width)
     for index, row in ipairs(self.rows) do
         local viewIndex = self.offset + index
         local dividerSpace = index > 1 and CombatDividerSpace(self.viewEntries, viewIndex) or 0
         local rowTop = rowBottom + dividerSpace
-        rowBottom = rowTop + ROW_HEIGHT
-        local entry = rowBottom <= self.listHeight + 1e-6 and self.viewEntries[viewIndex] or nil
+        local reward = self.viewEntries[viewIndex]
+        local rowHeight = EntryHeight(reward)
+        rowBottom = rowTop + rowHeight
+        local entry = rowBottom <= self.listHeight + 1e-6 and reward or nil
         row.separator:SetHidden(not entry or dividerSpace == 0)
-        if row.entry ~= entry then
+        local entryChanged = row.entry ~= entry
+        if entryChanged then
             local hovered = ItemTooltip:GetOwner() == row.control or InformationTooltip:GetOwner() == row.control
             HideTooltip(row.control)
             row.entry = entry
@@ -323,6 +384,10 @@ function log:Render()
             if entry then
                 row.name:SetText(entry.name)
                 row.amount:SetText("+" .. ZO_CommaDelimitNumber(entry.amount))
+                row.control:SetHeight(rowHeight)
+                row.background:SetHeight(rowHeight - 1)
+                row.highlight:SetHeight(rowHeight - 1)
+                row.storage:SetHidden(rowHeight == ROW_HEIGHT)
                 if entry.icon and entry.icon ~= "" then row.icon:SetTexture(entry.icon) end
                 local color = entry.kind == "Player XP" and colors.xp
                     or entry.kind == "Companion XP" and colors.green or colors.gold
@@ -338,13 +403,7 @@ function log:Render()
             end
             local showIcons = self.settings.showLootIcons
             row.icon:SetHidden(not showIcons or not entry.icon or entry.icon == "")
-            if row.showIcons ~= showIcons then
-                local inset = showIcons and 28 or 5
-                row.name:ClearAnchors()
-                row.name:SetAnchor(TOPLEFT, row.control, TOPLEFT, inset, 0)
-                row.name:SetWidth(row.control:GetWidth() - 72 - inset)
-                row.showIcons = showIcons
-            end
+            if entryChanged or row.showIcons ~= showIcons then LayoutRowText(row, rowWidth, showIcons) end
         end
     end
     self.clear:SetEnabled(#self.entries > 0)
@@ -392,7 +451,7 @@ function log:Clear()
     self:Render()
 end
 
-function log:Record(kind, name, amount, icon, detail, link)
+function log:Record(kind, name, amount, icon, detail, link, receivingBag)
     if not self.settings.recordLoot or not self.settings[RECORD_SETTINGS[kind]] then return end
     if not name or name == "" or not amount or amount <= 0 then return end
     local entry = {
@@ -400,6 +459,14 @@ function log:Record(kind, name, amount, icon, detail, link)
         character = GetUnitName("player"), characterId = GetCurrentCharacterId(), zone = GetUnitZone("player"),
         timestamp = GetTimeStamp(), time = GetTimeString(), combatSession = self.combatSession,
     }
+    if kind == "Item" and link and link ~= "" and IsWorldReady(self) then
+        for _, storage in ipairs(ITEM_STORAGE) do
+            local count = GetItemLinkInventoryCount(link, storage.scope)
+            -- The slot event fires after the destination has received the pickup.
+            if receivingBag and receivingBag == storage.receivingBag then count = count - amount end
+            if count > 0 then entry[storage.field] = count end
+        end
+    end
     table.insert(self.entries, 1, entry)
     self:Trim()
     self:RebuildView()
@@ -446,7 +513,7 @@ function log:RegisterEvents()
         local detail = bag == BAG_VIRTUAL and "Craft Bag" or "Backpack"
         if IsItemStolen(bag, slot) then detail = detail .. "  ·  Stolen" end
         self:Record("Item", zo_strformat(SI_TOOLTIP_ITEM_NAME, GetItemLinkName(link)), change,
-            GetItemLinkInfo(link), detail, link)
+            GetItemLinkInfo(link), detail, link, bag)
     end
     hud.RegisterInventoryEvent(NAME, BAG_BACKPACK, RecordItem, true)
     hud.RegisterInventoryEvent(NAME, BAG_VIRTUAL, RecordItem, true)
@@ -521,7 +588,7 @@ end
 function log:CreateRow(index)
     local style = self.style
     local colors = style.colors
-    local width = self.width - 2 * INSET - 17
+    local width = RowWidth(self.width)
     local y = self.listTop + (index - 1) * ROW_HEIGHT
     local control = style.Control(self.face, CT_CONTROL, width, ROW_HEIGHT, INSET, y)
     local background = style.Backdrop(control, width, ROW_HEIGHT - 1, 0, 0, colors.counterBackground, colors.counterBackground)
@@ -539,14 +606,22 @@ function log:CreateRow(index)
     separator:SetHidden(true)
     local icon = style.Control(control, CT_TEXTURE, 17, 17, 4, 3)
     icon:SetDrawLayer(DL_CONTROLS)
-    local name = style.Label(control, width - 100, ROW_HEIGHT, 28, 0, 12, colors.text, nil, false, true)
-    local amount = style.Label(control, 66, ROW_HEIGHT, width - 72, 0, 12, colors.gold, TEXT_ALIGN_RIGHT, true, true)
+    local name = style.Label(control, width - 28 - AMOUNT_WIDTH - AMOUNT_INSET, ROW_HEIGHT, 28, 0, 12,
+        colors.text, nil, false, true)
+    local amount = style.Label(control, AMOUNT_WIDTH, ROW_HEIGHT, 0, 0, 12,
+        colors.gold, TEXT_ALIGN_RIGHT, true, true)
+    amount:ClearAnchors()
+    amount:SetAnchor(TOPRIGHT, control, TOPRIGHT, -AMOUNT_INSET, 0)
+    local storage = style.Label(control, width - 28 - AMOUNT_INSET, STORAGE_ROW_HEIGHT, 28, ROW_HEIGHT - 1, 10,
+        colors.muted, nil, false, true)
     name:SetDrawLayer(DL_TEXT)
     amount:SetDrawLayer(DL_TEXT)
+    storage:SetDrawLayer(DL_TEXT)
+    storage:SetHidden(true)
     control:SetHidden(true)
     control:SetMouseEnabled(true)
     control:SetHandler("OnMouseWheel", self.onWheel)
-    local row = {control = control, icon = icon, name = name, amount = amount,
+    local row = {control = control, icon = icon, name = name, amount = amount, storage = storage,
         highlight = highlight, background = background, separator = separator, y = y}
     BindTooltip(control, function(owner)
         if row.entry and self.settings.showLootTooltips then ShowEntryTooltip(owner, row.entry, self.settings) end
@@ -624,20 +699,20 @@ function log:LayoutWidth(width)
     anchor(self.filterButton, TOPLEFT, panel, width - INSET - 61 - 6 - filterWidth, self.historyTop + 8)
     anchor(self.clear, TOPLEFT, panel, width - INSET - 61, self.historyTop + 8)
     anchor(self.empty, TOPLEFT, panel, INSET, self.listTop)
-    anchor(self.scrollTrack, TOPLEFT, panel, width - INSET - 6, self.listTop + 2)
-    anchor(self.scroll, TOPLEFT, panel, width - INSET - 11, self.listTop + 2)
+    local scrollX = width - INSET - SCROLL_WIDTH
+    anchor(self.scrollTrack, TOPLEFT, panel, scrollX + (SCROLL_WIDTH - SCROLL_TRACK_WIDTH) / 2, self.listTop + 2)
+    anchor(self.scroll, TOPLEFT, panel, scrollX, self.listTop + 2)
     if width == self.width then return end
     self.width = width
     panel:SetWidth(width)
     self.empty:SetWidth(contentWidth)
-    local rowWidth = width - 2 * INSET - 17
+    local rowWidth = RowWidth(width)
     for _, row in ipairs(self.rows) do
         row.control:SetWidth(rowWidth)
         row.background:SetWidth(rowWidth)
         row.highlight:SetWidth(rowWidth)
         row.separator:SetWidth(rowWidth - 2 * DIVIDER_INSET)
-        row.name:SetWidth(rowWidth - 72 - (self.settings.showLootIcons and 28 or 5))
-        anchor(row.amount, TOPLEFT, row.control, rowWidth - 72, 0)
+        LayoutRowText(row, rowWidth, self.settings.showLootIcons)
     end
 end
 
@@ -787,13 +862,13 @@ function log:Initialize(parent, settings, style, expand, isHudActive)
     self.historyTitle:SetText("Loot Log")
     self.historyTitle:SetDrawLayer(DL_TEXT)
     local function CreateReadoutTitle(text)
-        local label = style.Label(panel, 90, READOUT_LABEL_HEIGHT, 0, 0, READOUT_FONT_SIZE, colors.green, nil, true, true)
+        local label = style.Label(panel, 90, READOUT_HEIGHT, 0, 0, READOUT_FONT_SIZE, colors.green, nil, true, true)
         label:SetText(text)
         label:SetDrawLayer(DL_TEXT)
         return label
     end
     local function CreateReadoutValue()
-        local label = style.Label(panel, 100, READOUT_LABEL_HEIGHT, 0, 0, READOUT_FONT_SIZE, colors.text, TEXT_ALIGN_RIGHT, true, true)
+        local label = style.Label(panel, 100, READOUT_HEIGHT, 0, 0, READOUT_FONT_SIZE, colors.text, TEXT_ALIGN_RIGHT, true, true)
         label:SetDrawLayer(DL_TEXT)
         return label
     end
@@ -868,9 +943,9 @@ function log:Initialize(parent, settings, style, expand, isHudActive)
     self.empty:SetDrawLayer(DL_TEXT)
     self.empty:SetText("No loot recorded yet")
 
-    self.scrollTrack = style.Backdrop(panel, 2, LIST_HEIGHT - 4, WIDTH - INSET - 6, HISTORY_HEADER + 2,
+    self.scrollTrack = style.Backdrop(panel, SCROLL_TRACK_WIDTH, LIST_HEIGHT - 4, 0, 0,
         colors.border, colors.border)
-    self.scroll = CreateSlider(style, panel, 12, LIST_HEIGHT - 4, WIDTH - INSET - 11, HISTORY_HEADER + 2, ORIENTATION_VERTICAL)
+    self.scroll = CreateSlider(style, panel, SCROLL_WIDTH, LIST_HEIGHT - 4, 0, 0, ORIENTATION_VERTICAL)
     self.scroll:SetValueStep(1)
     self.scroll:SetHandler("OnValueChanged", function(_, value)
         if not self.syncingScroll then self:ScrollTo(value) end
