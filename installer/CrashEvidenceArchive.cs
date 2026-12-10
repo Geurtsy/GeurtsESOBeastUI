@@ -46,7 +46,8 @@ internal static class CrashEvidenceArchive
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
         EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null, Guid? nativeReportId = null,
-        string? closedSessionRoot = null, string? windowsDumpRoot = null)
+        string? closedSessionRoot = null, string? windowsDumpRoot = null,
+        IReadOnlyList<EsoLoadingEvent>? loadingCheckpoint = null)
     {
         var savedSession = closedSessionRoot is null ? null : FindClosedSession(closedSessionRoot, exit, windowsError);
         exit ??= savedSession?.Exit;
@@ -86,15 +87,15 @@ internal static class CrashEvidenceArchive
         if (savedSession is { } session)
             written += RestoreClosedSessionLogs(session.Folder, bundle, session.Exit.StartedAt.UtcDateTime, latestLog);
         if (written > 0 && WriteNativeCrashContext(bundle, startedAt, observedCrash)) written++;
-        if ((written > 0 || savedSession is not null) && startedAt is { } started
-            && WriteLoadingTimeline(bundle, started, latestLog, savedSession?.Folder))
+        if ((written > 0 || savedSession is not null || loadingCheckpoint is { Count: > 0 }) && startedAt is { } started
+            && WriteLoadingTimeline(bundle, started, latestLog, savedSession?.Folder, loadingCheckpoint))
             written++;
         if (written > 0) PruneBundles(archiveRoot);
         return written;
     }
 
     internal static int CaptureClosedSession(string? addOnsPath, DateTimeOffset bundleTime, string archiveRoot,
-        EsoProcessExit exit, DateTimeOffset? logCutoff)
+        EsoProcessExit exit, DateTimeOffset? logCutoff, IReadOnlyList<EsoLoadingEvent>? loadingCheckpoint = null)
     {
         var bundle = BundlePath(archiveRoot, bundleTime);
         if (!Directory.Exists(bundle) && Bundles(archiveRoot).Count(directory =>
@@ -103,11 +104,10 @@ internal static class CrashEvidenceArchive
         var ended = exit.OccurredAt.UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < ended ? cutoff.UtcDateTime : ended;
         written += CaptureSessionFiles(addOnsPath, ended, latestLog, bundle, null, exit.StartedAt.UtcDateTime, null, captureCrashFiles: false);
-        if (written > 0)
-        {
-            if (WriteLoadingTimeline(bundle, exit.StartedAt, latestLog)) written++;
-            PruneBundles(archiveRoot, ClosedSessionLimit);
-        }
+        if ((written > 0 || loadingCheckpoint is { Count: > 0 })
+            && WriteLoadingTimeline(bundle, exit.StartedAt, latestLog, loadingCheckpoint: loadingCheckpoint))
+            written++;
+        if (written > 0) PruneBundles(archiveRoot, ClosedSessionLimit);
         return written;
     }
 
@@ -230,13 +230,22 @@ internal static class CrashEvidenceArchive
     }
 
     private static bool WriteLoadingTimeline(string bundle, DateTimeOffset startedAt, DateTime latestLog,
-        string? closedSessionFolder = null)
+        string? closedSessionFolder = null, IReadOnlyList<EsoLoadingEvent>? loadingCheckpoint = null)
     {
         var target = new FileInfo(Path.Combine(bundle, LoadingTimelineRecord));
         var endedAt = new DateTimeOffset(latestLog);
         var previous = EsoLoadingTimeline.ReadSaved(target, startedAt, endedAt);
         var events = new List<EsoLoadingEvent>(previous);
         var writtenAt = previous.Length > 0 ? target.LastWriteTimeUtc : startedAt.UtcDateTime;
+        if (loadingCheckpoint is not null)
+        {
+            foreach (var item in loadingCheckpoint)
+            {
+                if (item.Timestamp < startedAt || item.Timestamp > endedAt) continue;
+                events.Add(item);
+                if (item.Timestamp.UtcDateTime > writtenAt) writtenAt = item.Timestamp.UtcDateTime;
+            }
+        }
         if (closedSessionFolder is not null)
         {
             // Earlier markers can survive in the closed session timeline after its log tail rolls over.
@@ -260,9 +269,7 @@ internal static class CrashEvidenceArchive
 
         if (events.Count > 0)
         {
-            var ordered = events.Distinct().OrderBy(item => item.Timestamp);
-            var recent = EsoLoadingTimeline.CollapseWaitingSnapshots(ordered)
-                .OrderBy(item => item.Timestamp).TakeLast(EsoLoadingTimeline.EventLimit).ToArray();
+            var recent = EsoLoadingTimeline.Merge(events);
             if (previous.SequenceEqual(recent)) return false;
             return WriteRecord(target.FullName, stream => JsonSerializer.Serialize(stream, recent), writtenAt, overwrite: true);
         }

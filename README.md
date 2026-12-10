@@ -44,6 +44,7 @@ Crash evidence uses the matching Live or PTS profile when the watcher can identi
 When a native interface log matches the client session, `loading-timeline.json` records the latest loading-screen,
 asset-loading, screen dismissal, and server-disconnect timestamps across the full log and refreshed tails.
 It also keeps the last recognized list of pending game systems for each load.
+While a single ESO client is active, the watcher caches these milestones in memory so a fast restart can preserve them in its crash bundle.
 When ESO writes a native `.extra` report, `native-crash.json` records available client phase, build, renderer, and timing.
 The watcher flags a clock correction when the reported uptime and observed Windows session corroborate it.
 If a captured report predates the matched client, its raw files receive the `previous-session-` prefix.

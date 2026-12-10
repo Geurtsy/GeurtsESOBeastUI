@@ -43,6 +43,7 @@ internal static class EsoCrashReporter
         var summaries = new EsoCrashSummaryQueue(UpdaterSettings.Log);
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var recentGames = new Dictionary<(int Id, long Started), EsoRecentClient>();
+        (int Id, long Started)? previouslyOnlyClient = null;
         var recoveredReports = new Dictionary<Guid, EsoProcessIdentity>();
         var evidence = new EsoCrashEvidenceQueue();
         var closedSessions = new EsoCrashEvidenceQueue();
@@ -74,6 +75,7 @@ internal static class EsoCrashReporter
                         hangs.Clear();
                         summaries.Clear();
                         recentGames.Clear();
+                        previouslyOnlyClient = null;
                         recoveredReports.Clear();
                         evidence.Clear();
                         closedSessions.Clear();
@@ -93,7 +95,22 @@ internal static class EsoCrashReporter
                 windows.Poll(now);
                 var running = EsoWatcher.FindGameProcesses(session);
                 var exits = processExits.Observe(running).ToArray();
-                foreach (var game in running) recentGames[game] = new EsoRecentClient(now, processExits.GetGamePath(game));
+                (int Id, long Started)? onlyClient = running.Count == 1 ? running.Single() : null;
+                foreach (var game in running)
+                {
+                    var gamePath = processExits.GetGamePath(game);
+                    recentGames.TryGetValue(game, out var previous);
+                    var checkpoint = previous.LoadingCheckpoint;
+                    if (onlyClient == game)
+                    {
+                        checkpoint ??= new EsoLiveLoadingCheckpoint(now);
+                        if (previouslyOnlyClient != game) checkpoint.Resume(now);
+                        if (gamePath is not null)
+                            checkpoint.Sample(EsoFolders.ResolveCrashAddOns(settings.ResolveAddOnsPath(), gamePath), now);
+                    }
+                    recentGames[game] = new EsoRecentClient(now, gamePath, checkpoint);
+                }
+                previouslyOnlyClient = onlyClient;
                 foreach (var game in recentGames.Where(entry => now - entry.Value.LastSeen > EsoProcessExitMonitor.ProcessHistoryRetention)
                     .Select(entry => entry.Key).ToArray())
                     recentGames.Remove(game);
@@ -208,21 +225,26 @@ internal static class EsoCrashReporter
         {
             var exit = item.Exit ?? processExits.FindCorroboratedZeroExit(item.WindowsError, item.Reporter);
             var gamePath = exit?.GamePath ?? item.Reporter?.GamePath ?? item.WindowsError?.GamePath;
-            if (gamePath is null && item.Process is { } process)
-                gamePath = processExits.GetGamePath((process.ProcessId, process.StartedAt.LocalDateTime.Ticks));
+            IReadOnlyList<EsoLoadingEvent>? checkpoint = null;
+            if (item.Process is { } process)
+            {
+                var key = (process.ProcessId, process.StartedAt.LocalDateTime.Ticks);
+                gamePath ??= processExits.GetGamePath(key);
+                if (recentGames.TryGetValue(key, out var recent)) checkpoint = recent.LoadingCheckpoint?.Events;
+            }
             var addOns = EsoFolders.ResolveCrashAddOns(settings.ResolveAddOnsPath(), gamePath);
             var logCutoff = item.GetLogCutoff(recentGames.Where(game => EsoFolders.CouldShareCrashProfile(gamePath, game.Value.GamePath))
                 .Select(game => game.Key));
             if (closedSession)
             {
                 if (exit is { } sessionExit &&
-                    CrashEvidenceArchive.CaptureClosedSession(addOns, item.OccurredAt, ClosedSessionRoot, sessionExit, logCutoff) > 0)
+                    CrashEvidenceArchive.CaptureClosedSession(addOns, item.OccurredAt, ClosedSessionRoot, sessionExit, logCutoff, checkpoint) > 0)
                     UpdaterSettings.Log("Preserved local ESO session diagnostics after an exit with code 0.");
                 return;
             }
             if (CrashEvidenceArchive.Capture(addOns, item.OccurredAt, EvidenceRoot, exit,
                 item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError),
-                item.NativeReportId, closedSessionRoot: ClosedSessionRoot) > 0)
+                item.NativeReportId, closedSessionRoot: ClosedSessionRoot, loadingCheckpoint: checkpoint) > 0)
                 UpdaterSettings.Log(addOns is null ? "Preserved local ESO crash evidence. The game's log profile was unavailable."
                     : "Preserved local ESO crash evidence.");
         }

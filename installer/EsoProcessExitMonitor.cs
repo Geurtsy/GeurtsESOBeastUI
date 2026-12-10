@@ -34,7 +34,8 @@ internal readonly record struct EsoProcessExit(int ProcessId, DateTimeOffset Sta
 internal readonly record struct EsoProcessSample(DateTimeOffset SampledAt, long WorkingSetBytes,
     long PrivateBytes, int HandleCount, double TotalCpuMilliseconds);
 
-internal readonly record struct EsoRecentClient(DateTimeOffset LastSeen, string? GamePath);
+internal readonly record struct EsoRecentClient(DateTimeOffset LastSeen, string? GamePath,
+    EsoLiveLoadingCheckpoint? LoadingCheckpoint = null);
 
 internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt, string GamePath,
     (int Id, long Started)? Client, bool HasRecentClient = false)

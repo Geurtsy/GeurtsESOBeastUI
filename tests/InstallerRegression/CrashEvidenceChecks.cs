@@ -19,6 +19,7 @@ internal static class CrashEvidenceChecks
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
         CheckCrashLogProfiles(Path.Combine(root, "crash-log-profiles"));
         CheckLoadingTimeline(Path.Combine(root, "loading-timeline"));
+        CheckLiveLoadingCheckpoint(Path.Combine(root, "live-loading-checkpoint"));
         CheckInstalledAddonSnapshot(Path.Combine(root, "installed-addon-snapshot"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
@@ -488,6 +489,67 @@ internal static class CrashEvidenceChecks
         ]) == true, "A delayed fault lost original loading markers after the interface log was overwritten.");
 
         Console.WriteLine("Passed: preserved loading and disconnect markers inside the matched ESO session only");
+    }
+
+    private static void CheckLiveLoadingCheckpoint(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var logs = Directory.CreateDirectory(Path.Combine(profile, "Logs")).FullName;
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var source = Path.Combine(logs, "interface.log");
+        var observed = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeMilliseconds());
+        var start = observed.AddMinutes(-4);
+        var show = observed.AddSeconds(1);
+        var loaded = observed.AddSeconds(2);
+        var ended = observed.AddSeconds(3);
+        var replacement = ended.AddSeconds(1);
+        string Line(DateTimeOffset time, string message) =>
+            time.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture) + " Load Screen - " + message;
+        var checkpoint = new EsoLiveLoadingCheckpoint(observed);
+        File.WriteAllLines(source,
+        [
+            Line(observed.AddSeconds(-1), "OnDisconnectedFromServer"),
+            new string('x', 70 * 1024),
+            Line(show, "Show"),
+            Line(loaded, "TEXTURES Complete"),
+        ]);
+        File.SetLastWriteTimeUtc(source, loaded.UtcDateTime);
+        using (File.Open(source, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            checkpoint.Sample(addOns, ended);
+        Require(checkpoint.Events.SequenceEqual(
+        [
+            new EsoLoadingEvent(show, "LoadingScreenShown"),
+            new EsoLoadingEvent(loaded, "TexturesLoadComplete"),
+        ]), "The live checkpoint did not preserve only the matched native loading events.");
+
+        File.WriteAllText(source, Line(replacement, "Show"));
+        File.SetLastWriteTimeUtc(source, replacement.UtcDateTime);
+        var archive = Path.Combine(root, "archive");
+        var exit = new EsoProcessExit(42, start, ended, 1);
+        CrashEvidenceArchive.Capture(addOns, ended, archive, exit, loadingCheckpoint: checkpoint.Events);
+        var bundle = Directory.GetDirectories(archive).Single();
+        var timeline = Path.Combine(bundle, "loading-timeline.json");
+        Require(File.Exists(timeline) && !File.Exists(Path.Combine(bundle, "interface.log"))
+            && JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(timeline))?.SequenceEqual(checkpoint.Events) == true,
+            "An immediate restart discarded the earlier client loading checkpoint or attributed the new log to it.");
+        var resumed = replacement.AddSeconds(1);
+        var hidden = resumed.AddSeconds(1);
+        checkpoint.Resume(resumed);
+        File.WriteAllLines(source,
+        [
+            Line(replacement, "PLAYER Complete"),
+            Line(hidden, "Hide"),
+        ]);
+        File.SetLastWriteTimeUtc(source, hidden.UtcDateTime);
+        checkpoint.Sample(addOns, hidden);
+        Require(checkpoint.Events.SequenceEqual(
+        [
+            new EsoLoadingEvent(show, "LoadingScreenShown"),
+            new EsoLoadingEvent(loaded, "TexturesLoadComplete"),
+            new EsoLoadingEvent(hidden, "LoadingScreenHidden"),
+        ]), "A resumed checkpoint lost its earlier observations or included a shared-log event from the overlap.");
+        Console.WriteLine("Passed: kept loading events observed while ESO was running after a fast restart");
     }
 
     private static void CheckApplicationErrorRecord(string archive)

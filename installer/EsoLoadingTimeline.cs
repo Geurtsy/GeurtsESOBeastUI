@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -53,9 +54,16 @@ internal static class EsoLoadingTimeline
     }
 
     internal static IReadOnlyCollection<EsoLoadingEvent> Read(string path, DateTimeOffset startedAt, DateTimeOffset endedAt) =>
-        CollapseWaitingSnapshots(ReadMarkers(path, startedAt, endedAt)).TakeLast(EventLimit).ToArray();
+        ReadLines(File.ReadLines(path), startedAt, endedAt);
 
-    internal static IEnumerable<EsoLoadingEvent> CollapseWaitingSnapshots(IEnumerable<EsoLoadingEvent> events)
+    internal static EsoLoadingEvent[] ReadLines(IEnumerable<string> lines, DateTimeOffset startedAt, DateTimeOffset endedAt) =>
+        CollapseWaitingSnapshots(ReadMarkers(lines, startedAt, endedAt)).TakeLast(EventLimit).ToArray();
+
+    internal static EsoLoadingEvent[] Merge(IEnumerable<EsoLoadingEvent> events) =>
+        CollapseWaitingSnapshots(events.Distinct().OrderBy(item => item.Timestamp))
+            .OrderBy(item => item.Timestamp).TakeLast(EventLimit).ToArray();
+
+    private static IEnumerable<EsoLoadingEvent> CollapseWaitingSnapshots(IEnumerable<EsoLoadingEvent> events)
     {
         EsoLoadingEvent? latestWait = null;
         foreach (var item in events)
@@ -77,10 +85,11 @@ internal static class EsoLoadingTimeline
         if (latestWait is not null) yield return latestWait;
     }
 
-    private static IEnumerable<EsoLoadingEvent> ReadMarkers(string path, DateTimeOffset startedAt, DateTimeOffset endedAt)
+    private static IEnumerable<EsoLoadingEvent> ReadMarkers(IEnumerable<string> lines, DateTimeOffset startedAt, DateTimeOffset endedAt)
     {
-        foreach (var line in File.ReadLines(path))
+        foreach (var untrimmed in lines)
         {
+            var line = untrimmed.TrimEnd('\r');
             var separator = line.IndexOf(' ');
             if (separator <= 0 || !line.AsSpan(separator + 1).StartsWith(Prefix, StringComparison.Ordinal))
                 continue;
@@ -107,4 +116,55 @@ internal static class EsoLoadingTimeline
     private static bool IsKnownWaitList(string? waitingOn) =>
         waitingOn is { Length: > 0 and <= 256 }
         && waitingOn.Split(", ").All(LoadingDependencies.Contains);
+}
+
+internal sealed class EsoLiveLoadingCheckpoint(DateTimeOffset startedObserving)
+{
+    private const int TailLimit = 64 * 1024;
+    private DateTimeOffset exclusiveSince = startedObserving;
+    private string? sourcePath;
+    private (long Length, DateTime Write)? readVersion;
+    internal IReadOnlyList<EsoLoadingEvent> Events { get; private set; } = [];
+
+    internal void Resume(DateTimeOffset since)
+    {
+        exclusiveSince = since;
+        readVersion = null;
+    }
+
+    internal void Sample(string? addOns, DateTimeOffset observedAt)
+    {
+        if (addOns is null || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(addOns)) is not { } profile) return;
+        var path = Path.Combine(profile, "Logs", "interface.log");
+        if (sourcePath is not null && !string.Equals(sourcePath, path, StringComparison.OrdinalIgnoreCase))
+        {
+            Events = [];
+            readVersion = null;
+        }
+        sourcePath = path;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            var version = (info.Length, info.LastWriteTimeUtc);
+            if (version == readVersion || version.Length == 0 || version.LastWriteTimeUtc < exclusiveSince.UtcDateTime
+                || version.LastWriteTimeUtc > observedAt.UtcDateTime)
+                return;
+
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var length = (int)Math.Min(version.Length, TailLimit);
+            var offset = version.Length - length;
+            input.Position = offset;
+            var bytes = new byte[length];
+            input.ReadExactly(bytes);
+            var first = offset == 0 ? 0 : Array.IndexOf(bytes, (byte)'\n') + 1;
+            var last = Array.LastIndexOf(bytes, (byte)'\n');
+            if (last < first) return;
+            var text = Encoding.UTF8.GetString(bytes, first, last - first + 1).TrimStart('\uFEFF');
+            var observed = EsoLoadingTimeline.ReadLines(text.Split('\n'), exclusiveSince, observedAt);
+            if (observed.Length > 0) Events = EsoLoadingTimeline.Merge(Events.Concat(observed));
+            readVersion = version;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
 }
