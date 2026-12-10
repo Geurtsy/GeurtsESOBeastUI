@@ -28,6 +28,54 @@ internal static class CrashEvidenceChecks
         CheckWindowsEventSubscriptionRecovery();
     }
 
+    internal static async Task CheckOutboxAsync(string root)
+    {
+        var logs = new List<string>();
+        var outbox = new EsoCrashOutbox(root, logs.Add);
+        var report = new CrashSummary(DateTimeOffset.UtcNow, false, "12.1.7", null, "eso64.exe", null,
+            "0xc0000005", "0x00000010", null, null);
+        var ordered = new[] { report, report with { Offset = "0x00000011" } }.OrderBy(item => item.Signature(), StringComparer.Ordinal).ToArray();
+        var locked = ordered[0];
+        var valid = ordered[1];
+        Require(outbox.TryQueue(locked) && outbox.TryQueue(valid), "The crash outbox did not queue both valid summaries.");
+        var lockedPath = Path.Combine(root, locked.Signature() + ".json");
+        var badEntries = new Dictionary<string, string>
+        {
+            ["0000000000000000"] = "{",
+            ["0000000000000001"] = "{}",
+            ["0000000000000002"] = JsonSerializer.Serialize(valid)
+        };
+        foreach (var (name, content) in badEntries)
+            File.WriteAllText(Path.Combine(root, name + ".json"), content);
+
+        var sent = new List<CrashSummary>();
+        Task<int> SendAsync(CrashSummary item, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            sent.Add(item);
+            return Task.FromResult(1);
+        }
+
+        using (File.Open(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await outbox.SendNextAsync(SendAsync, CancellationToken.None);
+            Require(sent.SequenceEqual([valid]), "Invalid or locked summaries prevented delivery of a valid summary.");
+            Require(File.Exists(lockedPath), "The locked summary did not remain queued for retry.");
+        }
+        foreach (var name in badEntries.Keys)
+            Require(File.Exists(Path.Combine(root, name + ".invalid")), "An invalid summary was not quarantined.");
+        Require(File.Exists(Path.Combine(root, valid.Signature() + ".sent")), "A delivered summary was not marked as sent.");
+        Require(logs.Count(line => line.Contains("Set aside an invalid", StringComparison.Ordinal)) == badEntries.Count &&
+            logs.Any(line => line.Contains("The file will retry", StringComparison.Ordinal)), "Outbox recovery did not log both failure types.");
+
+        await outbox.SendNextAsync((_, _) => throw new HttpRequestException("Simulated delivery error."), CancellationToken.None);
+        Require(File.Exists(lockedPath), "A delivery failure did not leave the crash summary queued.");
+        await outbox.SendNextAsync(SendAsync, CancellationToken.None);
+        Require(sent.SequenceEqual([valid, locked]), "The previously locked summary did not deliver after retry.");
+        Require(outbox.TryQueue(locked) && !File.Exists(lockedPath), "A delivered summary was queued again.");
+        Console.WriteLine("Passed: quarantined invalid summaries, skipped a locked summary, and retried failed crash report delivery");
+    }
+
     private sealed class TestEventSubscription(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();

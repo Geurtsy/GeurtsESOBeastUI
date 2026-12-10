@@ -9,6 +9,8 @@
     <Compile Include="../../installer/AddonInstaller.cs" Link="AddonInstaller.cs" />
     <Compile Include="../../installer/GitHubReleases.cs" Link="GitHubReleases.cs" />
     <Compile Include="../../installer/CrashEvidenceArchive.cs" Link="CrashEvidenceArchive.cs" />
+    <Compile Include="../../installer/CrashSummary.cs" Link="CrashSummary.cs" />
+    <Compile Include="../../installer/EsoCrashOutbox.cs" Link="EsoCrashOutbox.cs" />
     <Compile Include="../../installer/EsoCrashEvidenceQueue.cs" Link="EsoCrashEvidenceQueue.cs" />
     <Compile Include="../../installer/EsoInstalledAddonSnapshot.cs" Link="EsoInstalledAddonSnapshot.cs" />
     <Compile Include="../../installer/EsoApplicationHang.cs" Link="EsoApplicationHang.cs" />

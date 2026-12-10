@@ -1,9 +1,7 @@
-using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
-using System.Xml.Linq;
 
 namespace GeurtsESOBeastUI;
 
@@ -21,28 +19,6 @@ internal sealed record CrashSummary(
         "eso64.exe", "eso.exe", "ntdll.dll", "kernelbase.dll", "kernel32.dll", "d3d11.dll", "dxgi.dll",
         "nvwgf2umx.dll", "nvldumdx.dll", "amdxx64.dll", "atidxx64.dll", "igd10iumd64.dll", "ucrtbase.dll",
     };
-
-    internal static CrashSummary FromEvent(EventRecord record, UpdaterSettings settings)
-    {
-        var data = XDocument.Parse(record.ToXml()).Descendants().Where(element => element.Name.LocalName == "Data")
-            .ToDictionary(element => element.Attribute("Name")?.Value ?? "", element => element.Value, StringComparer.Ordinal);
-        string? Field(string name) => data.GetValueOrDefault(name);
-        var occurredAt = new DateTimeOffset(record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow);
-        return Create(occurredAt, false, Field("AppVersion"), Field("AppTimeStamp"),
-            Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings) with
-        {
-            WindowsReportId = Guid.TryParse(Field("IntegratorReportId"), out var id) ? id : null,
-            WindowsError = EsoApplicationError.Read(data, occurredAt)
-        };
-    }
-
-    internal static CrashSummary Create(DateTimeOffset time, bool reporterOnly, string? clientVersion, string? build,
-        string? module, string? moduleVersion, string? exception, string? offset, UpdaterSettings settings)
-    {
-        var addOns = settings.ResolveAddOnsPath();
-        return new CrashSummary(time, reporterOnly, clientVersion, build, module, moduleVersion, exception, offset,
-            ReadAddonVersion(addOns, "GeurtsWoodlandHUD"), ReadAddonVersion(addOns, "GeurtsESOBeastMinimap")).Redacted();
-    }
 
     internal CrashSummary Redacted()
     {
@@ -82,20 +58,6 @@ internal sealed record CrashSummary(
 
         This is an automated crash summary. It does not establish the cause of the crash.
         """;
-
-    private static string? ReadAddonVersion(string? addOns, string name)
-    {
-        if (addOns is null) return null;
-        try
-        {
-            const string prefix = "## Version:";
-            var manifest = AddonInstaller.GetManifestPath(Path.Combine(addOns, name), name);
-            var value = File.ReadLines(manifest).FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal));
-            return value?[prefix.Length..].Trim();
-        }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
-    }
 
     private static string? PublicVersion(string? value) => Version.TryParse(value, out var version) ? version.ToString() : null;
 

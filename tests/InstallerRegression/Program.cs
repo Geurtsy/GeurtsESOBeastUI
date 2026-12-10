@@ -31,7 +31,11 @@ await CheckBackupRecoveryAsync(useLegacy: false);
 await CheckBackupRecoveryAsync(useLegacy: true);
 await CheckRepairPreservesRecoveryAsync();
 using (var fixture = new Fixture())
-    CrashEvidenceChecks.Run(Path.GetDirectoryName(fixture.AddOns)!);
+{
+    var root = Path.GetDirectoryName(fixture.AddOns)!;
+    CrashEvidenceChecks.Run(root);
+    await CrashEvidenceChecks.CheckOutboxAsync(Path.Combine(root, "crash-outbox"));
+}
 
 async Task CheckFailedUpdateAsync(string name, Fault fault, Type expectedException, bool fresh = false)
 {

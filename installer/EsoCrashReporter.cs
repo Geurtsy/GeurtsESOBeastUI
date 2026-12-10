@@ -3,7 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Security.Principal;
-using System.Text.Json;
+using System.Xml.Linq;
 
 namespace GeurtsESOBeastUI;
 
@@ -46,6 +46,7 @@ internal static class EsoCrashReporter
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var recentGames = new Dictionary<(int Id, long Started), DateTimeOffset>();
         var evidence = new EsoCrashEvidenceQueue();
+        var outbox = new EsoCrashOutbox(Outbox, UpdaterSettings.Log);
         var windows = new EsoWindowsEventSubscription(
             reportFailure => WatchWindowsEvents(account.User, events, hangs, reportFailure), UpdaterSettings.Log);
         CancellationTokenSource? enabled = null;
@@ -105,7 +106,7 @@ internal static class EsoCrashReporter
                     evidence.Schedule(occurredAt, observedAt,
                         reporterObservation: EsoReporterObservation.Create(occurredAt, current.Game, recentGames));
                     if (EsoReporterObservation.IsWithinDetectionWindow(lastGame, observedAt))
-                        reporter = CrashSummary.Create(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
+                        reporter = CreateSummary(occurredAt, true, ReadGameVersion(current.Game), null, null, null, null, null, settings);
                     else
                         UpdaterSettings.Log("ESO's crash reporter appeared without an observed game client. Checking local crash evidence.");
                 }
@@ -134,19 +135,19 @@ internal static class EsoCrashReporter
                 }
                 foreach (var item in evidence.GetPending(now))
                     TryCaptureEvidence(settings, item, item.GetLogCutoff(recentGames.Keys), processExits);
-                while (pendingSummaries.TryPeek(out var summary) && TryQueue(summary))
+                while (pendingSummaries.TryPeek(out var summary) && outbox.TryQueue(summary))
                     pendingSummaries.Dequeue();
 
                 if (reporter is not null && now - reporter.OccurredAt > TimeSpan.FromSeconds(30))
                 {
-                    if ((reporter.OccurredAt - lastWindowsCrash).Duration() <= TimeSpan.FromSeconds(45) || TryQueue(reporter))
+                    if ((reporter.OccurredAt - lastWindowsCrash).Duration() <= TimeSpan.FromSeconds(45) || outbox.TryQueue(reporter))
                         reporter = null;
                 }
 
                 if (upload.IsCompleted && now >= nextUpload)
                 {
                     nextUpload = now.AddMinutes(1);
-                    upload = SendNextAsync(github, enabled.Token);
+                    upload = outbox.SendNextAsync(github.SendAsync, enabled.Token);
                 }
             }
             while (await timer.WaitForNextTickAsync(stopping));
@@ -206,7 +207,7 @@ internal static class EsoCrashReporter
                     }
                     if (owner != user) return;
                     var settings = UpdaterSettings.Load();
-                    if (settings.ReportCrashes) events.Enqueue(CrashSummary.FromEvent(record, settings));
+                    if (settings.ReportCrashes) events.Enqueue(ReadCrashSummary(record, settings));
                 }
                 catch (Exception error)
                 {
@@ -256,68 +257,39 @@ internal static class EsoCrashReporter
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    internal static void Queue(CrashSummary report)
+    private static CrashSummary ReadCrashSummary(EventRecord record, UpdaterSettings settings)
     {
-        report = report.Redacted();
-        Directory.CreateDirectory(Outbox);
-        var path = Path.Combine(Outbox, report.Signature() + ".json");
-        if (File.Exists(path) || File.Exists(Path.ChangeExtension(path, ".sent"))) return;
-        var temporary = path + ".tmp";
-        try
+        var data = XDocument.Parse(record.ToXml()).Descendants().Where(element => element.Name.LocalName == "Data")
+            .ToDictionary(element => element.Attribute("Name")?.Value ?? "", element => element.Value, StringComparer.Ordinal);
+        string? Field(string name) => data.GetValueOrDefault(name);
+        var occurredAt = new DateTimeOffset(record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow);
+        return CreateSummary(occurredAt, false, Field("AppVersion"), Field("AppTimeStamp"),
+            Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings) with
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(report));
-            File.Move(temporary, path, overwrite: false);
-            UpdaterSettings.Log($"Queued ESO crash summary {report.Signature()}.");
-        }
-        finally { File.Delete(temporary); }
+            WindowsReportId = Guid.TryParse(Field("IntegratorReportId"), out var id) ? id : null,
+            WindowsError = EsoApplicationError.Read(data, occurredAt)
+        };
     }
 
-    private static bool TryQueue(CrashSummary report)
+    private static CrashSummary CreateSummary(DateTimeOffset time, bool reporterOnly, string? clientVersion, string? build,
+        string? module, string? moduleVersion, string? exception, string? offset, UpdaterSettings settings)
     {
-        try
-        {
-            Queue(report);
-            return true;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            UpdaterSettings.Log("The crash summary queue is unavailable. Queueing will retry.");
-            return false;
-        }
+        var addOns = settings.ResolveAddOnsPath();
+        return new CrashSummary(time, reporterOnly, clientVersion, build, module, moduleVersion, exception, offset,
+            ReadAddonVersion(addOns, "GeurtsWoodlandHUD"), ReadAddonVersion(addOns, "GeurtsESOBeastMinimap")).Redacted();
     }
 
-    internal static async Task SendNextAsync(GitHubCrashIssues github, CancellationToken cancellationToken)
+    private static string? ReadAddonVersion(string? addOns, string name)
     {
-        if (!Directory.Exists(Outbox)) return;
+        if (addOns is null) return null;
         try
         {
-            var path = Directory.EnumerateFiles(Outbox, "*.json").Order(StringComparer.Ordinal).FirstOrDefault();
-            if (path is null) return;
-            CrashSummary report;
-            try
-            {
-                report = JsonSerializer.Deserialize<CrashSummary>(await File.ReadAllTextAsync(path, cancellationToken))
-                    ?? throw new JsonException("Empty crash summary.");
-            }
-            catch (JsonException)
-            {
-                File.Move(path, Path.ChangeExtension(path, ".invalid"), overwrite: true);
-                UpdaterSettings.Log("Set aside an unreadable crash summary.");
-                return;
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-            var issue = await github.SendAsync(report, cancellationToken);
-            File.Move(path, Path.ChangeExtension(path, ".sent"), overwrite: true);
-            UpdaterSettings.Log($"ESO crash summary available at {GitHubReleases.RepositoryUrl}/issues/{issue}.");
+            const string prefix = "## Version:";
+            var manifest = AddonInstaller.GetManifestPath(Path.Combine(addOns, name), name);
+            var value = File.ReadLines(manifest).FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal));
+            return value?[prefix.Length..].Trim();
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (Exception error) when (error is HttpRequestException or InvalidOperationException)
-        {
-            UpdaterSettings.Log(error.Message);
-        }
-        catch (Exception error)
-        {
-            UpdaterSettings.Log($"Crash report delivery will retry. {error.GetType().Name}");
-        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
     }
 }
