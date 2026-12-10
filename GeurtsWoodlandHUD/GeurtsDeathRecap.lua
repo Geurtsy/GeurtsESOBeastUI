@@ -142,8 +142,8 @@ local function ReadAttacks()
         }
     end
     table.sort(attacks, function(left, right)
-        if left.killingBlow ~= right.killingBlow then return left.killingBlow end
-        return left.ago < right.ago
+        if left.ago ~= right.ago then return left.ago < right.ago end
+        return left.killingBlow and not right.killingBlow
     end)
     return attacks
 end
@@ -455,15 +455,14 @@ function recap:Render()
             local opposite = #displayed - index + 1
             displayed[index], displayed[opposite] = displayed[opposite], displayed[index]
         end
-        -- ESO lists its fallback killing blow first even when another attack happened later.
-        if not recorded then
-            table.sort(displayed, function(left, right) return left.ago > right.ago end)
-        end
     elseif order == "largest" then
         table.sort(displayed, function(left, right)
             if left.amount ~= right.amount then return left.amount > right.amount end
             return (left.ago or self.deathTime - left.time) < (right.ago or self.deathTime - right.time)
         end)
+    end
+    if not recorded and #events > 0 then
+        trace.Sample("recap-native-history", "displayed-attacks", #displayed, "order", order)
     end
     local emptyMessage = filter == "damage" and "No damage in this time range."
         or filter == "recovery" and "No healing or absorption in this time range." or "No events in this time range."
