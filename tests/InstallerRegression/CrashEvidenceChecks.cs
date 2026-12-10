@@ -338,7 +338,13 @@ internal static class CrashEvidenceChecks
 
         var startedAt = new DateTimeOffset(2026, 12, 10, 3, 0, 0, TimeSpan.FromHours(8));
         var shownAt = startedAt.AddMinutes(1);
+        var playerAt = shownAt.AddSeconds(1);
+        var rendererAt = shownAt.AddSeconds(2);
+        var texturesAt = shownAt.AddSeconds(3);
+        var keepsAt = shownAt.AddSeconds(4);
         var loadedAt = shownAt.AddSeconds(5);
+        var hiddenAt = loadedAt.AddSeconds(1);
+        var animationAt = hiddenAt.AddSeconds(1);
         var disconnectedAt = loadedAt.AddMinutes(20);
         var exit = new EsoProcessExit(42, startedAt, disconnectedAt.AddSeconds(5), 0);
         var source = Path.Combine(logs, "interface.log");
@@ -349,9 +355,14 @@ internal static class CrashEvidenceChecks
             Line(startedAt.AddSeconds(-1), "OnDisconnectedFromServer"),
             Line(shownAt, "Show"),
             Line(shownAt, "Waiting On: fixture character name"),
+            Line(playerAt, "PLAYER Complete"),
+            Line(rendererAt, "RENDERER Complete"),
+            Line(texturesAt, "TEXTURES Complete"),
+            Line(keepsAt, "KEEPS Complete"),
             Line(loadedAt, "Systems Loaded And Not Waiting For Teleport"),
+            Line(hiddenAt, "Hide"),
+            Line(animationAt, "Hide - Animation Complete"),
             Line(disconnectedAt, "OnDisconnectedFromServer"),
-            Line(disconnectedAt, "Hide"),
             Line(exit.OccurredAt.AddSeconds(2), "Show"),
         ]);
         File.SetLastWriteTimeUtc(source, disconnectedAt.UtcDateTime);
@@ -363,7 +374,13 @@ internal static class CrashEvidenceChecks
         Require(entries is not null && entries.SequenceEqual(
         [
             new EsoLoadingEvent(shownAt, "LoadingScreenShown"),
+            new EsoLoadingEvent(playerAt, "PlayerLoadComplete"),
+            new EsoLoadingEvent(rendererAt, "RendererLoadComplete"),
+            new EsoLoadingEvent(texturesAt, "TexturesLoadComplete"),
+            new EsoLoadingEvent(keepsAt, "KeepsLoadComplete"),
             new EsoLoadingEvent(loadedAt, "SystemsLoaded"),
+            new EsoLoadingEvent(hiddenAt, "LoadingScreenHidden"),
+            new EsoLoadingEvent(animationAt, "LoadingScreenAnimationComplete"),
             new EsoLoadingEvent(disconnectedAt, "ServerDisconnected"),
         ]), "The timeline lost or misattributed a loading event or disconnect.");
 
@@ -381,7 +398,13 @@ internal static class CrashEvidenceChecks
         Require(entries is not null && entries.SequenceEqual(
         [
             new EsoLoadingEvent(shownAt, "LoadingScreenShown"),
+            new EsoLoadingEvent(playerAt, "PlayerLoadComplete"),
+            new EsoLoadingEvent(rendererAt, "RendererLoadComplete"),
+            new EsoLoadingEvent(texturesAt, "TexturesLoadComplete"),
+            new EsoLoadingEvent(keepsAt, "KeepsLoadComplete"),
             new EsoLoadingEvent(loadedAt, "SystemsLoaded"),
+            new EsoLoadingEvent(hiddenAt, "LoadingScreenHidden"),
+            new EsoLoadingEvent(animationAt, "LoadingScreenAnimationComplete"),
             new EsoLoadingEvent(disconnectedAt, "ServerDisconnected"),
             new EsoLoadingEvent(secondShownAt, "LoadingScreenShown"),
         ]), "A newer interface tail erased earlier loading markers or duplicated an overlapping marker.");
