@@ -567,11 +567,14 @@ end
 local function OpenMap(questIndex)
     trace.Event("open-map", "quest", questIndex ~= nil)
     if not renderingReady then return end
-    pauseUntil = GetFrameTimeMilliseconds() + 900
+    local requestUntil = GetFrameTimeMilliseconds() + 900
+    pauseUntil = requestUntil
     if questIndex and IsValidQuestIndex(questIndex) then
         ZO_WorldMap_ShowQuestOnMap(questIndex)
         zo_callLater(function()
-            if renderingReady and not ZO_WorldMap_IsWorldMapShowing() then ZO_WorldMap_ShowWorldMap() end
+            if renderingReady and pauseUntil == requestUntil and not ZO_WorldMap_IsWorldMapShowing() then
+                ZO_WorldMap_ShowWorldMap()
+            end
         end, 300)
     else
         ZO_WorldMap_ShowWorldMap()
@@ -1915,7 +1918,8 @@ local function ResetWorldGuides()
     walkingRoutes.Reset()
     pan.Reset()
     trace.Event("reset-world-guides")
-    map, questData, poiData, focus, dataAt, syncAt = nil, nil, nil, nil, 0, 0
+    map, questData, poiData, focus = nil, nil, nil, nil
+    dataAt, syncAt, pauseUntil = 0, 0, 0
     worldResumeAt = GetFrameTimeMilliseconds() + worldLoadSettleMs
     ReleaseWorldGuides()
 end
@@ -2404,8 +2408,8 @@ local function OnLoad(_, name)
     for _, event in ipairs({EVENT_LINKED_WORLD_POSITION_CHANGED, EVENT_PLAYER_TELEPORTED_LOCALLY}) do
         EVENT_MANAGER:RegisterForEvent(addonName, event, function(eventCode)
             local name = eventCode == EVENT_PLAYER_TELEPORTED_LOCALLY and "player-teleported-locally" or "linked-world-position-changed"
-            trace.Event(name, "active", playerActive, "jump-pending", jumpPending)
-            if playerActive and not jumpPending then ResetWorldGuides() end
+            trace.Event(name, "active", playerActive, "jump-pending", jumpPending, "rendering", renderingReady == true)
+            if playerActive and not jumpPending then ResumeRendering() end
         end)
     end
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_SCREEN_RESIZED, function()
