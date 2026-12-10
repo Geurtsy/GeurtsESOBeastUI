@@ -83,10 +83,22 @@ local diagnosticAddons = {
     GeurtsESOBeastPerformance = true,
 }
 
-local function FindErrorFrame(message, firstLine)
+local function FindErrorFrames(message, firstLine)
+    local origin, firstFrame, previous
+    local frames = {}
     for addon, file, line in message:sub(1, 8192):gmatch("user:/AddOns/([^/:%c]+)/([^:%c]+):(%d+)") do
-        if diagnosticAddons[addon] then return addon, NormalizeMessage(file, 90) .. ":" .. line end
+        if diagnosticAddons[addon] then
+            local key = addon .. "/" .. file .. ":" .. line
+            if key ~= previous then
+                previous = key
+                origin = origin or addon
+                firstFrame = firstFrame or NormalizeMessage(file, 90) .. ":" .. line
+                frames[#frames + 1] = addon:sub(7) .. "/" .. NormalizeMessage(file, 42) .. ":" .. line
+                if #frames == 4 then break end
+            end
+        end
     end
+    if origin then return origin, firstFrame, #frames > 1 and table.concat(frames, " <- ") or nil end
     local addon = firstLine:match("user:/AddOns/([^/]+)/")
     if diagnosticAddons[addon] then return addon, "unknown" end
 end
@@ -107,7 +119,7 @@ local function StartDiagnostics(addon, packageName)
         for _, entry in ipairs(errors) do
             if entry.repeats > 0 then
                 trace.Event("lua-error-repeated", "addon", entry.addon, "code", entry.code,
-                    "additional-occurrences", entry.repeats, "frame", entry.frame, entry.line)
+                    "additional-occurrences", entry.repeats, "transition", entry.transition, "frame", entry.frame, entry.line)
             end
         end
         if suppressedErrors > 0 then trace.Event("lua-errors-suppressed", "count", suppressedErrors) end
@@ -283,13 +295,16 @@ local function StartDiagnostics(addon, packageName)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LUA_ERROR, function(_, message, errorCode)
         if type(message) ~= "string" then return end
         local firstLine = NormalizeMessage(message:match("^[^\r\n]*"), 180)
-        local origin, frame = FindErrorFrame(message, firstLine)
+        local origin, frame, stack = FindErrorFrames(message, firstLine)
         if not origin then return end
+        local errorTransition = transition and transitionId or 0
+        errorCode = errorCode or "unavailable"
         local now = GetFrameTimeMilliseconds()
         FlushExpiredErrors(now)
         firstErrorAt = firstErrorAt or now
         for _, entry in ipairs(errors) do
-            if entry.addon == origin and entry.code == errorCode and entry.frame == frame and entry.line == firstLine then
+            if entry.addon == origin and entry.code == errorCode and entry.frame == frame and entry.line == firstLine
+                and entry.stack == stack and entry.transition == errorTransition then
                 entry.repeats = entry.repeats + 1
                 return
             end
@@ -298,9 +313,11 @@ local function StartDiagnostics(addon, packageName)
             suppressedErrors = suppressedErrors + 1
             return
         end
-        errors[#errors + 1] = {addon = origin, code = errorCode, frame = frame, line = firstLine, repeats = 0}
+        errors[#errors + 1] = {addon = origin, code = errorCode, frame = frame, line = firstLine,
+            stack = stack, transition = errorTransition, repeats = 0}
         -- Report it without querying world state inside the engine's Lua-error handler.
-        trace.Event("lua-error", "addon", origin, "code", errorCode, "frame", frame, firstLine)
+        trace.Event("lua-error", "addon", origin, "code", errorCode, "transition", errorTransition, "frame", frame, firstLine)
+        if stack then trace.Event("lua-error-stack", "code", errorCode, "transition", errorTransition, stack) end
     end)
 
     -- The scene flag and activation state can change without a prepare-for-jump event.
