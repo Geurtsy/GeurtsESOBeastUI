@@ -6,17 +6,30 @@ if beast.log then return end
 local log = {}
 beast.log = log
 
-local capacity = 500
--- Leave room for timestamps and escaped quotes in the watcher's 512 KiB history limit.
+local capacity, milestoneCapacity = 500, 48
+-- Both rings must fit within the watcher's 512 KiB history limit after ESO escapes messages.
 local maxMessageBytes = 384
+local milestoneEvents = {
+    ["transition-started"] = true,
+    ["transition-finished"] = true,
+    ["prepare-for-jump"] = true,
+    ["jump-failed"] = true,
+    ["player-teleported-locally"] = true,
+    ["server-disconnected"] = true,
+    ["logout-requested"] = true,
+    ["logout-confirmed"] = true,
+    ["logout-canceled"] = true,
+    ["logout-deferred"] = true,
+    ["logout-disallowed"] = true,
+}
 local displayLimit = 12
 local histories = {}
 local writeOrder = setmetatable({}, {__mode = "k"})
 local writeSequence = 0
 local mirror
 
-local function IsRingIndex(index)
-    return type(index) == "number" and index >= 1 and index <= capacity and index % 1 == 0
+local function IsRingIndex(index, ringCapacity)
+    return type(index) == "number" and index >= 1 and index <= ringCapacity and index % 1 == 0
 end
 
 local function NormalizeMessage(message, limit)
@@ -37,10 +50,12 @@ end
 function log.For(addon, feature)
     local logger, lastSample = {}, {}
     local prefix = addon .. "/" .. feature
+    local isDiagnostics = feature == "Diagnostics"
 
     function logger.Event(event, ...)
         local history = histories[addon]
         if not history then return end
+        if isDiagnostics and milestoneEvents[event] then history = history.milestones end
         local parts = {prefix, event}
         for index = 1, select("#", ...) do
             local value = select(index, ...)
@@ -59,7 +74,7 @@ function log.For(addon, feature)
         }
         writeOrder[entry] = writeSequence
         history.entries[history.next] = entry
-        history.next = history.next % capacity + 1
+        history.next = history.next % history.capacity + 1
         -- LibDebugLogger reserves the Verbose level for its own explicit whitelist.
         if mirror then mirror:Debug("[verbose] %s", message) end
     end
@@ -408,12 +423,13 @@ local function TraceLoadedPackage(addon, packageName)
         "addon-version", version or "unavailable")
 end
 
-function log.Attach(addon, history, packageName)
-    if history.capacity ~= capacity or type(history.entries) ~= "table" or not IsRingIndex(history.next) then
-        history.capacity, history.next, history.entries = capacity, 1, {}
+local function PrepareHistory(history, ringCapacity)
+    if history.capacity ~= ringCapacity or type(history.entries) ~= "table"
+        or not IsRingIndex(history.next, ringCapacity) then
+        history.capacity, history.next, history.entries = ringCapacity, 1, {}
     end
     for index, entry in pairs(history.entries) do
-        if not IsRingIndex(index) or type(entry) ~= "table" or type(entry.message) ~= "string" then
+        if not IsRingIndex(index, ringCapacity) or type(entry) ~= "table" or type(entry.message) ~= "string" then
             history.entries[index] = nil
         else
             entry.message = NormalizeMessage(entry.message)
@@ -422,6 +438,12 @@ function log.Attach(addon, history, packageName)
             end
         end
     end
+end
+
+function log.Attach(addon, history, packageName)
+    PrepareHistory(history, capacity)
+    if type(history.milestones) ~= "table" then history.milestones = {} end
+    PrepareHistory(history.milestones, milestoneCapacity)
     histories[addon] = history
 
     if not mirror and LibDebugLogger and LibDebugLogger.Create then
@@ -438,8 +460,8 @@ end
 
 local function Advance(cursor)
     local history = cursor.history
-    for offset = cursor.offset + 1, capacity do
-        local index = (history.next - offset - 1) % capacity + 1
+    for offset = cursor.offset + 1, history.capacity do
+        local index = (history.next - offset - 1) % history.capacity + 1
         local entry = history.entries[index]
         if type(entry) == "table" and type(entry.time) == "number" and type(entry.elapsed) == "number"
             and type(entry.message) == "string" then
@@ -466,9 +488,11 @@ function log.ShowRecent(argument)
     local limit = math.max(1, math.min(50, math.floor(tonumber(argument) or displayLimit)))
     local cursors, recent = {}, {}
     for addon, history in pairs(histories) do
-        local cursor = {addon = addon, history = history, offset = 0}
-        Advance(cursor)
-        cursors[#cursors + 1] = cursor
+        for _, ring in ipairs({history, history.milestones}) do
+            local cursor = {addon = addon, history = ring, offset = 0}
+            Advance(cursor)
+            cursors[#cursors + 1] = cursor
+        end
     end
     -- Each ring is already ordered by insertion. Merge only the entries chat will show.
     for index = 1, limit do

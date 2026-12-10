@@ -24,7 +24,8 @@ The watcher uses existing GitHub Git credentials or a user environment variable 
 
 ### Verbose logs
 
-The HUD, Minimap, and Build Snapshot each keep their latest 500 diagnostic entries. Type **/esobeastlog** to see the
+Each add-on keeps its latest 500 diagnostic entries. The shared diagnostics also retain the latest 48 travel and logout milestones.
+Type **/esobeastlog** to see the
 last 12 entries in chat or **/esobeastlog 50** to see up to 50. With LibDebugLogger enabled, entries also appear under
 **ESOBeast** in DebugLogViewer.
 
