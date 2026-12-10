@@ -7,6 +7,7 @@ namespace GeurtsESOBeastUI;
 internal static class CrashEvidenceArchive
 {
     internal static readonly TimeSpan RetryWindow = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan NativeTimestampTolerance = TimeSpan.FromSeconds(2);
     private const string BundleFormat = "yyyyMMdd-HHmmss.fff";
     private const string ExitRecord = "process-exit.json";
     private const string HangRecord = "application-hang.json";
@@ -60,6 +61,8 @@ internal static class CrashEvidenceArchive
         var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
         var startedAt = exit?.StartedAt ?? windowsError?.Process.StartedAt ?? hang?.StartedAt ?? reporter?.ClientStartedAt;
+        if (startedAt is { } knownStart)
+            written += ReclassifyEarlierReporterFiles(bundle, knownStart);
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime, startedAt?.UtcDateTime);
         if (written > 0)
         {
@@ -76,12 +79,30 @@ internal static class CrashEvidenceArchive
             .OrderBy(file => file.Name, StringComparer.Ordinal)
             .Select(file => new { Source = file.Name, Context = EsoNativeCrashContext.Read(file) })
             .Where(item => item.Context is not null).ToArray();
-        if (contexts.Length == 0) return false;
         var target = Path.Combine(bundle, NativeCrashRecord);
+        if (contexts.Length == 0)
+        {
+            if (!File.Exists(target)) return false;
+            File.Delete(target);
+            return true;
+        }
         var json = JsonSerializer.SerializeToUtf8Bytes(contexts);
         if (File.Exists(target) && new FileInfo(target).Length == json.Length && File.ReadAllBytes(target).AsSpan().SequenceEqual(json))
             return false;
         return WriteRecord(target, stream => stream.Write(json), overwrite: true);
+    }
+
+    private static int ReclassifyEarlierReporterFiles(string bundle, DateTimeOffset startedAt)
+    {
+        if (!Directory.Exists(bundle)) return 0;
+        var files = new DirectoryInfo(bundle).EnumerateFiles().ToArray();
+        var earlier = files.Where(IsPreviousReporterFile).Select(PreviousReporterId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var metadata in files.Where(IsReporterMetadata))
+        {
+            if (IsEarlierNativeReport(metadata, startedAt)) earlier.Add(ReporterId(metadata.Name));
+        }
+        return files.Count(file => IsReporterFile(file) && earlier.Contains(ReporterId(file.Name))
+            && MoveSnapshot(file.FullName, PrefixedLogPath(file.FullName, PreviousSessionPrefix)));
     }
 
     private static bool WriteLoadingTimeline(string bundle, DateTimeOffset startedAt, DateTime latestLog)
@@ -151,14 +172,23 @@ internal static class CrashEvidenceArchive
             var reporterFiles = new DirectoryInfo(errors).EnumerateFiles().Where(IsReporterFile).ToArray();
             var crashIds = reporterFiles.Where(file => IsFromCrash(file, utc)
                     || (reporterAt is { } time && IsFromCrash(file, time)))
-                .Select(file => Path.GetFileNameWithoutExtension(file.Name))
+                .Select(file => ReporterId(file.Name))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (Directory.Exists(bundle))
             {
-                foreach (var archived in new DirectoryInfo(bundle).EnumerateFiles().Where(IsReporterFile))
-                    crashIds.Add(Path.GetFileNameWithoutExtension(archived.Name));
+                var archived = new DirectoryInfo(bundle).EnumerateFiles().ToArray();
+                crashIds.UnionWith(archived.Where(IsReporterFile).Select(file => ReporterId(file.Name)));
+                crashIds.ExceptWith(archived.Where(IsPreviousReporterFile).Select(PreviousReporterId));
             }
-            var recent = reporterFiles.Where(file => crashIds.Contains(Path.GetFileNameWithoutExtension(file.Name)))
+            if (startedAt is { } sessionStart)
+            {
+                foreach (var file in reporterFiles.Where(IsReporterMetadata))
+                {
+                    var id = ReporterId(file.Name);
+                    if (crashIds.Contains(id) && IsEarlierNativeReport(file, new DateTimeOffset(sessionStart))) crashIds.Remove(id);
+                }
+            }
+            var recent = reporterFiles.Where(file => crashIds.Contains(ReporterId(file.Name)))
                 .OrderByDescending(file => file.LastWriteTimeUtc)
                 .Take(4);
             foreach (var file in recent)
@@ -288,10 +318,35 @@ internal static class CrashEvidenceArchive
         }
     }
 
-    private static bool IsReporterFile(FileInfo file) =>
-        (file.Extension.Equals(".dmp", StringComparison.OrdinalIgnoreCase)
-            || file.Extension.Equals(".extra", StringComparison.OrdinalIgnoreCase))
-        && Guid.TryParseExact(Path.GetFileNameWithoutExtension(file.Name), "D", out _);
+    private static string ReporterId(string fileName) => Path.GetFileNameWithoutExtension(fileName);
+
+    private static bool IsReporterName(string name) =>
+        (name.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".extra", StringComparison.OrdinalIgnoreCase))
+        && Guid.TryParseExact(ReporterId(name), "D", out _);
+
+    private static bool IsReporterFile(FileInfo file) => IsReporterName(file.Name);
+
+    private static bool IsReporterMetadata(FileInfo file) =>
+        file.Extension.Equals(".extra", StringComparison.OrdinalIgnoreCase) && IsReporterFile(file);
+
+    private static bool IsPreviousReporterFile(FileInfo file) => file.Name.StartsWith(PreviousSessionPrefix, StringComparison.OrdinalIgnoreCase)
+        && IsReporterName(file.Name[PreviousSessionPrefix.Length..]);
+
+    private static string PreviousReporterId(FileInfo file) => ReporterId(file.Name[PreviousSessionPrefix.Length..]);
+
+    private static bool IsEarlierNativeReport(FileInfo file, DateTimeOffset startedAt)
+    {
+        try
+        {
+            var report = EsoNativeCrashContext.Read(file);
+            return report is { SessionStartedAt: { } session, ClientTimestamp: { } timestamp }
+                && session <= timestamp && startedAt - timestamp > NativeTimestampTolerance;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     private static bool InTimeRange(FileInfo file, DateTime start, DateTime end) =>
         file.LastWriteTimeUtc >= start && file.LastWriteTimeUtc <= end;
@@ -323,7 +378,11 @@ internal static class CrashEvidenceArchive
         var target = writtenAt > latestLog
             ? PrefixedLogPath(path, AfterSessionPrefix)
             : SessionLogPath(path, writtenAt, startedAt);
-        if (target == path) return false;
+        return target != path && MoveSnapshot(path, target);
+    }
+
+    private static bool MoveSnapshot(string path, string target)
+    {
         try
         {
             File.Move(path, target, overwrite: true);
@@ -414,7 +473,7 @@ internal static class CrashEvidenceArchive
                         || file.Name.Equals(LoadingTimelineRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(NativeCrashRecord, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => IsSessionLogName(file.Name, AddonLogName(addon)))
-                        || IsReporterFile(file) || SessionFiles.Any(source =>
+                        || IsReporterFile(file) || IsPreviousReporterFile(file) || SessionFiles.Any(source =>
                         IsSessionLogName(file.Name, Path.GetFileName(source.Path))
                         || (source.RetainTail && IsSessionLogName(file.Name, Path.GetFileName(TailPath(source.Path))))))
                         file.Delete();

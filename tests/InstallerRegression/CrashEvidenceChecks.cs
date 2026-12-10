@@ -12,6 +12,7 @@ internal static class CrashEvidenceChecks
         CheckLongSessionSavedHistory(Path.Combine(root, "long-session-saved-history"));
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckNativeStartupCrash(Path.Combine(root, "native-startup-crash"));
+        CheckEarlierNativeReportAttribution(Path.Combine(root, "earlier-native-report"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
         CheckCrashLogProfiles(Path.Combine(root, "crash-log-profiles"));
@@ -1031,6 +1032,67 @@ internal static class CrashEvidenceChecks
             CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0,
             "The native context included private raw fields or was rewritten on an unchanged retry.");
         Console.WriteLine("Passed: captured native ESO crash context before the game created UserSettings.txt");
+    }
+
+    private static void CheckEarlierNativeReportAttribution(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var errors = Directory.CreateDirectory(Path.Combine(profile, "Errors")).FullName;
+        var addOns = Path.Combine(profile, "AddOns");
+        var occurredAt = new DateTimeOffset(2026, 12, 10, 19, 0, 0, TimeSpan.FromHours(8));
+        var startedAt = occurredAt.AddMinutes(-1);
+        var exit = new EsoProcessExit(42, startedAt, occurredAt, 1);
+        var previousId = Guid.NewGuid().ToString("D");
+        var currentId = Guid.NewGuid().ToString("D");
+        var provisionalArchive = Path.Combine(root, "provisional");
+        var attributedArchive = Path.Combine(root, "attributed");
+
+        void WriteReport(string id, DateTimeOffset session, DateTimeOffset timestamp)
+        {
+            var metadata = Path.Combine(errors, id + ".extra");
+            var dump = Path.Combine(errors, id + ".dmp");
+            File.WriteAllText(metadata, FormattableString.Invariant($"""
+                [extra]
+                ProductName = eso
+                client.mode = teleload
+                client.session_start_timestamp = {session:O}
+                client.timestamp = {timestamp:O}
+                """));
+            File.WriteAllText(dump, "dump fixture");
+            File.SetLastWriteTimeUtc(metadata, occurredAt.UtcDateTime);
+            File.SetLastWriteTimeUtc(dump, occurredAt.UtcDateTime);
+        }
+
+        WriteReport(previousId, startedAt.AddHours(-1), startedAt.AddMinutes(-1));
+        CrashEvidenceArchive.Capture(addOns, occurredAt, provisionalArchive);
+        var provisional = Directory.GetDirectories(provisionalArchive).Single();
+        var summaryFile = Path.Combine(provisional, "native-crash.json");
+        Require(File.Exists(summaryFile) && File.Exists(Path.Combine(provisional, previousId + ".dmp")),
+            "Unassigned native evidence was discarded before the session identity was known.");
+
+        CrashEvidenceArchive.Capture(addOns, occurredAt, provisionalArchive, exit);
+        Require(File.Exists(Path.Combine(provisional, "previous-session-" + previousId + ".extra")) &&
+            File.Exists(Path.Combine(provisional, "previous-session-" + previousId + ".dmp")) &&
+            !File.Exists(Path.Combine(provisional, previousId + ".extra")) &&
+            !File.Exists(Path.Combine(provisional, previousId + ".dmp")) && !File.Exists(summaryFile),
+            "An older native report and its dump stayed attributed to the matched ESO process.");
+
+        WriteReport(currentId, startedAt, occurredAt);
+        CrashEvidenceArchive.Capture(addOns, occurredAt, attributedArchive, exit);
+        var attributed = Directory.GetDirectories(attributedArchive).Single();
+        Require(File.Exists(Path.Combine(attributed, currentId + ".extra")) &&
+            File.Exists(Path.Combine(attributed, currentId + ".dmp")) &&
+            !File.Exists(Path.Combine(attributed, previousId + ".extra")) &&
+            !File.Exists(Path.Combine(attributed, previousId + ".dmp")) &&
+            !File.ReadAllText(Path.Combine(attributed, "native-crash.json")).Contains(previousId, StringComparison.Ordinal),
+            "A fresh file write made an older native report look current, or a matching report was lost.");
+
+        File.Delete(Path.Combine(errors, previousId + ".extra"));
+        CrashEvidenceArchive.Capture(addOns, occurredAt, provisionalArchive, exit);
+        Require(!File.Exists(Path.Combine(provisional, previousId + ".dmp")) &&
+            File.Exists(Path.Combine(provisional, currentId + ".dmp")),
+            "A reclassified dump was copied back into the matched session after its source metadata was removed.");
+        Console.WriteLine("Passed: distinguished an earlier native report by its embedded crash timestamp");
     }
 
     private static void CheckHangAndExitRecords(string root)
