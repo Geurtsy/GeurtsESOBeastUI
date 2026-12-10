@@ -29,7 +29,7 @@ internal readonly record struct EsoProcessIdentity(int ProcessId, DateTimeOffset
 
 internal readonly record struct EsoProcessExit(int ProcessId, DateTimeOffset StartedAt, DateTimeOffset OccurredAt,
     int ExitCode, [property: JsonIgnore] string? GamePath = null,
-    IReadOnlyList<EsoProcessSample>? RecentSamples = null);
+    IReadOnlyList<EsoProcessSample>? RecentSamples = null, bool UsedObservedExitTime = false);
 
 internal readonly record struct EsoProcessSample(DateTimeOffset SampledAt, long WorkingSetBytes,
     long PrivateBytes, int HandleCount, double TotalCpuMilliseconds);
@@ -64,7 +64,8 @@ internal readonly record struct EsoReporterObservation(DateTimeOffset OccurredAt
 
     internal bool Matches(EsoProcessExit exit) =>
         Client == (exit.ProcessId, exit.StartedAt.LocalDateTime.Ticks)
-        && (exit.OccurredAt - OccurredAt).Duration() <= MatchWindow
+        // ESO can keep the client open while its reporter is on screen.
+        && exit.OccurredAt >= OccurredAt - MatchWindow && exit.OccurredAt <= OccurredAt + DetectionWindow
         && string.Equals(GamePath, exit.GamePath, StringComparison.OrdinalIgnoreCase);
 }
 
@@ -144,10 +145,11 @@ internal sealed class EsoProcessExitMonitor : IDisposable
                     continue;
                 }
                 var exitCode = process.ExitCode;
-                var exitAt = new DateTimeOffset(process.ExitTime);
+                var startedAt = new DateTimeOffset(new DateTime(key.Started, DateTimeKind.Local));
+                var (exitAt, usedObservedTime) = ResolveExitTime(startedAt, ReadExitTime(process), DateTimeOffset.UtcNow);
                 var recentSamples = client.SamplesBefore(exitAt);
-                var stopped = new EsoProcessExit(key.Id, new DateTimeOffset(process.StartTime),
-                    exitAt, exitCode, client.GamePath, recentSamples);
+                var stopped = new EsoProcessExit(key.Id, startedAt, exitAt, exitCode, client.GamePath, recentSamples,
+                    UsedObservedExitTime: usedObservedTime);
                 exited[key] = stopped;
                 observed = stopped;
             }
@@ -158,6 +160,18 @@ internal sealed class EsoProcessExitMonitor : IDisposable
             if (observed is { } exit) yield return exit;
         }
     }
+
+    private static DateTimeOffset? ReadExitTime(Process process)
+    {
+        try { return new DateTimeOffset(process.ExitTime); }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception) { return null; }
+    }
+
+    internal static (DateTimeOffset Timestamp, bool UsedObservation) ResolveExitTime(
+        DateTimeOffset startedAt, DateTimeOffset? reportedAt, DateTimeOffset observedAt) =>
+        reportedAt is { } timestamp && timestamp >= startedAt && timestamp <= observedAt
+            ? (timestamp, false)
+            : (observedAt, true);
 
     internal string? GetGamePath((int Id, long Started) process)
     {

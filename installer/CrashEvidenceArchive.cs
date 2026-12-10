@@ -473,7 +473,8 @@ internal static class CrashEvidenceArchive
             exit.OccurredAt,
             exit.ExitCode,
             ExitCodeHex = $"0x{unchecked((uint)exit.ExitCode):X8}",
-            exit.RecentSamples
+            exit.RecentSamples,
+            exit.UsedObservedExitTime
         }));
 
     private static bool WriteRecord(string target, Action<Stream> write, DateTime? writtenAt = null, bool overwrite = false)

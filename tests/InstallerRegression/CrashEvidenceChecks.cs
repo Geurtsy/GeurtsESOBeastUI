@@ -892,7 +892,8 @@ internal static class CrashEvidenceChecks
         Require(!reporter.Matches(exit with { ProcessId = 83 })
             && !reporter.Matches(exit with { StartedAt = startedAt.AddSeconds(1) })
             && !reporter.Matches(exit with { GamePath = @"D:\OtherGame\game\client\eso64.exe" })
-            && !reporter.Matches(exit with { OccurredAt = reporterAt.AddSeconds(16) }),
+            && !reporter.Matches(exit with { OccurredAt = reporterAt.AddSeconds(61) })
+            && !reporter.Matches(exit with { OccurredAt = reporterAt.AddSeconds(-16) }),
             "Unrelated client metadata matched the ESO reporter.");
         recentGames[(25, startedAt.AddMinutes(1).LocalDateTime.Ticks)] = new(reporterAt, clientPath);
         var ambiguous = EsoReporterObservation.Create(reporterAt, observedAt, clientPath, recentGames);
@@ -926,14 +927,32 @@ internal static class CrashEvidenceChecks
         File.WriteAllText(earlierDump, "native crash dump");
         File.SetCreationTimeUtc(earlierDump, reporterAt.UtcDateTime.AddSeconds(-12));
         File.SetLastWriteTimeUtc(earlierDump, reporterAt.UtcDateTime.AddSeconds(-12));
-        Require(CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit, reporter: reporter) == 3,
-            "The matched crash bundle did not preserve both the early dump and the client exit.");
+        var exitObservedAt = reporterAt.AddSeconds(20);
+        var epoch = new DateTimeOffset(DateTime.FromFileTimeUtc(0));
+        var estimated = EsoProcessExitMonitor.ResolveExitTime(startedAt, epoch, exitObservedAt);
+        Require(estimated == (exitObservedAt, true)
+            && EsoProcessExitMonitor.ResolveExitTime(startedAt, null, exitObservedAt) == estimated
+            && EsoProcessExitMonitor.ResolveExitTime(startedAt, exitObservedAt.AddMinutes(1), exitObservedAt) == estimated
+            && EsoProcessExitMonitor.ResolveExitTime(startedAt, exit.OccurredAt, exitObservedAt) == (exit.OccurredAt, false),
+            "An invalid exit timestamp was retained or a valid Windows exit timestamp was discarded.");
+        var delayedExit = exit with { OccurredAt = estimated.Timestamp, UsedObservedExitTime = estimated.UsedObservation };
+        var delayedEvidence = new EsoCrashEvidenceQueue();
+        delayedEvidence.Schedule(reporterAt, observedAt, reporterObservation: reporter);
+        delayedEvidence.Schedule(delayedExit.OccurredAt, exitObservedAt, exit: delayedExit);
+        var matched = delayedEvidence.GetPending(exitObservedAt).Single();
+        Require(matched.OccurredAt == reporterAt && matched.Exit == delayedExit && matched.Reporter == reporter
+            && CrashEvidenceArchive.Capture(addOns, matched.OccurredAt, archive, matched.Exit, reporter: matched.Reporter) == 3,
+            "The matched crash bundle did not preserve both the early dump and the later client exit.");
         var bundle = Directory.GetDirectories(archive).Single();
         Require(File.Exists(Path.Combine(bundle, Path.GetFileName(earlierDump)))
             && File.Exists(Path.Combine(bundle, "process-exit.json"))
             && File.Exists(Path.Combine(bundle, "reporter-observation.json")),
             "The early dump and later client exit were not archived together.");
-        Console.WriteLine("Passed: correlated the delayed ESO exit using the reporter's observed game process");
+        using var exitRecord = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "process-exit.json")));
+        Require(exitRecord.RootElement.GetProperty("OccurredAt").GetDateTimeOffset() == exitObservedAt
+            && exitRecord.RootElement.GetProperty("UsedObservedExitTime").GetBoolean(),
+            "The archived ESO exit did not disclose its fallback observation time.");
+        Console.WriteLine("Passed: correlated a delayed ESO exit when Windows returned the FILETIME epoch");
     }
 
     private static void CheckEvidenceProcessIsolation()
