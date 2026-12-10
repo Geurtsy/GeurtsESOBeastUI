@@ -46,6 +46,10 @@ jobs:
             id: 5173
             folder: GeurtsBuildSnapshot
             asset: GeurtsBuildSnapshot
+          - addon: Performance
+            id: 5178
+            folder: GeurtsESOBeastPerformance
+            asset: GeurtsESOBeastPerformance
     concurrency:
       group: esoui-listing-${{ matrix.id }}
       cancel-in-progress: false

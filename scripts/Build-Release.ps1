@@ -87,7 +87,10 @@ $settingsCopies = @('GeurtsWoodlandHUD', 'GeurtsBuildSnapshot') | ForEach-Object
     (Get-FileHash -LiteralPath (Join-Path $root "$_/GeurtsSettingsMenu.lua")).Hash
 }
 if (@($settingsCopies | Select-Object -Unique).Count -ne 1) { throw 'The shared ESO Beast settings menu copies differ.' }
-& (Join-Path $PSScriptRoot 'Test-ESOUIArchives.ps1') -ArchivePath @($archive, $minimapArchive, $snapshotArchive, $performanceArchive) -Notice $addonNotice
+$addonArchives = @($archive, $minimapArchive, $snapshotArchive, $performanceArchive)
+& (Join-Path $PSScriptRoot 'Test-ESOUIArchives.ps1') -ArchivePath $addonArchives -Notice $addonNotice
+python (Join-Path $PSScriptRoot 'Test-LuaArchives.py') @addonArchives
+if ($LASTEXITCODE -ne 0) { throw "Lua 5.1 archive checks failed with exit code $LASTEXITCODE." }
 
 $packages = @(
     @{ Path = $archive; Version = $version; Folder = 'GeurtsWoodlandHUD' },
