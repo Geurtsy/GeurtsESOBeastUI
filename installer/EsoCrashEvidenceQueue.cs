@@ -1,7 +1,7 @@
 namespace GeurtsESOBeastUI;
 
 internal sealed record EsoCrashEvidence(DateTimeOffset OccurredAt, DateTimeOffset RetryUntil, EsoProcessExit? Exit,
-    EsoApplicationHang? Hang, DateTimeOffset? LogCutoff, Guid? WindowsReportId, EsoReporterObservation? Reporter,
+    EsoApplicationHang? Hang, Guid? WindowsReportId, EsoReporterObservation? Reporter,
     EsoApplicationError? WindowsError)
 {
     internal DateTimeOffset MatchUntil => (Exit is null) != (WindowsError is null)
@@ -14,6 +14,17 @@ internal sealed record EsoCrashEvidence(DateTimeOffset OccurredAt, DateTimeOffse
         : Hang is { } hang ? new EsoProcessIdentity(hang.ProcessId, hang.StartedAt)
         : Reporter is { Client: { } client, ClientStartedAt: { } started } ? new EsoProcessIdentity(client.Id, started)
         : null;
+
+    internal DateTimeOffset? GetLogCutoff(IEnumerable<(int Id, long Started)> observedClients)
+    {
+        if (Process is not { } process) return null;
+        var started = process.StartedAt.LocalDateTime.Ticks;
+        // The next client can overwrite the shared logs before a delayed crash or hang is reported.
+        var successor = observedClients.Where(client => client.Started > started).Select(client => (long?)client.Started).Min();
+        return successor is { } ticks
+            ? new DateTimeOffset(new DateTime(ticks, DateTimeKind.Local)).AddTicks(-1)
+            : null;
+    }
 }
 
 internal sealed class EsoCrashEvidenceQueue
@@ -22,11 +33,11 @@ internal sealed class EsoCrashEvidenceQueue
     private readonly Dictionary<DateTimeOffset, EsoCrashEvidence> pending = [];
 
     internal void Schedule(DateTimeOffset occurredAt, DateTimeOffset observedAt, EsoProcessExit? exit = null,
-        EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
+        EsoApplicationHang? hang = null, Guid? windowsReportId = null,
         EsoReporterObservation? reporterObservation = null, EsoApplicationError? windowsError = null)
     {
         var incoming = new EsoCrashEvidence(occurredAt, observedAt + CrashEvidenceArchive.RetryWindow, exit, hang,
-            logCutoff, windowsReportId, reporterObservation, windowsError);
+            windowsReportId, reporterObservation, windowsError);
         var matching = pending.Values.Where(existing => existing.MatchUntil > observedAt
                 && (existing.RetryUntil > observedAt || MatchesWindowsError(existing, incoming))
                 && CanCombine(existing, incoming))
@@ -48,7 +59,7 @@ internal sealed class EsoCrashEvidenceQueue
             time.ToUnixTimeMilliseconds() == bundleTime.ToUnixTimeMilliseconds()))
             bundleTime = bundleTime.AddMilliseconds(1);
         pending[bundleTime] = new EsoCrashEvidence(bundleTime, incoming.RetryUntil, exit ?? existing?.Exit,
-            hang ?? existing?.Hang, logCutoff ?? existing?.LogCutoff, windowsReportId ?? existing?.WindowsReportId,
+            hang ?? existing?.Hang, windowsReportId ?? existing?.WindowsReportId,
             reporterObservation ?? existing?.Reporter, windowsError ?? existing?.WindowsError);
     }
 

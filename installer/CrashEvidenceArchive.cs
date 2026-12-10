@@ -15,6 +15,8 @@ internal static class CrashEvidenceArchive
     private const string ReporterObservationRecord = "reporter-observation.json";
     private const string LauncherExitRecord = "launcher-exit.json";
     private const string InstalledAddonsRecord = "installed-addons.json";
+    private const string PreviousSessionPrefix = "previous-session-";
+    private const string AfterSessionPrefix = "after-session-";
     private const int BundleLimit = 12;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
@@ -132,11 +134,8 @@ internal static class CrashEvidenceArchive
             var file = new FileInfo(Path.Combine(profile, relative));
             var target = Path.Combine(bundle, file.Name);
             // Native logs can have creation dates from a previous run even when ESO overwrites them.
-            if (startedAt is { } sessionStart)
-            {
-                if (MarkPreviousLog(target, sessionStart)) written++;
-                if (retainTail && MarkPreviousLog(TailPath(target), sessionStart)) written++;
-            }
+            if (ReclassifySessionLog(target, latestLog, startedAt)) written++;
+            if (retainTail && ReclassifySessionLog(TailPath(target), latestLog, startedAt)) written++;
             var earliest = retainTail ? startedAt ?? recentSavedHistory : earliestSavedHistory;
             if (file.Exists && InTimeRange(file, earliest, latestLog)
                 && CopySnapshot(file, SessionLogPath(target, file.LastWriteTimeUtc, startedAt), LogLimit, retainTail))
@@ -145,7 +144,7 @@ internal static class CrashEvidenceArchive
         foreach (var addon in AddonLogs)
         {
             var target = Path.Combine(bundle, AddonLogName(addon));
-            if (startedAt is { } sessionStart && MarkPreviousLog(target, sessionStart)) written++;
+            if (ReclassifySessionLog(target, latestLog, startedAt)) written++;
             if (CopyAddonLog(profile, addon, earliestSavedHistory, latestLog, target, startedAt)) written++;
         }
         if (WriteInstalledAddons(addOnsPath, bundle)) written++;
@@ -267,21 +266,27 @@ internal static class CrashEvidenceArchive
 
     private static string TailPath(string path) => Path.ChangeExtension(path, ".tail.log");
 
-    private static string PreviousSessionName(string name) => "previous-session-" + name;
+    private static string PrefixedLogPath(string path, string prefix) =>
+        Path.Combine(Path.GetDirectoryName(path)!, prefix + Path.GetFileName(path));
 
     private static string SessionLogPath(string path, DateTime writtenAt, DateTime? startedAt) =>
         startedAt is { } sessionStart && writtenAt < sessionStart
-            ? Path.Combine(Path.GetDirectoryName(path)!, PreviousSessionName(Path.GetFileName(path)))
+            ? PrefixedLogPath(path, PreviousSessionPrefix)
             : path;
 
-    private static bool MarkPreviousLog(string path, DateTime sessionStart)
+    private static bool ReclassifySessionLog(string path, DateTime latestLog, DateTime? startedAt)
     {
         var file = new FileInfo(path);
-        if (!file.Exists || file.LastWriteTimeUtc >= sessionStart) return false;
-        var previous = Path.Combine(file.DirectoryName!, PreviousSessionName(file.Name));
+        if (!file.Exists) return false;
+        // Later process evidence can put an earlier snapshot outside the matched session.
+        var writtenAt = file.LastWriteTimeUtc;
+        var target = writtenAt > latestLog
+            ? PrefixedLogPath(path, AfterSessionPrefix)
+            : SessionLogPath(path, writtenAt, startedAt);
+        if (target == path) return false;
         try
         {
-            File.Move(path, previous);
+            File.Move(path, target, overwrite: true);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -380,5 +385,6 @@ internal static class CrashEvidenceArchive
 
     private static bool IsSessionLogName(string name, string current) =>
         name.Equals(current, StringComparison.OrdinalIgnoreCase)
-        || name.Equals(PreviousSessionName(current), StringComparison.OrdinalIgnoreCase);
+        || name.Equals(PreviousSessionPrefix + current, StringComparison.OrdinalIgnoreCase)
+        || name.Equals(AfterSessionPrefix + current, StringComparison.OrdinalIgnoreCase);
 }

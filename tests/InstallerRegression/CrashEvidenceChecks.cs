@@ -207,6 +207,42 @@ internal static class CrashEvidenceChecks
             && File.ReadAllText(full) == "last teleport detail",
             "Logs from the restarted client replaced the archived session.");
         Console.WriteLine("Passed: refreshed full logs, bounded tails and add-on history through the matched client exit");
+
+        var lateArchive = Path.Combine(root, "late-evidence");
+        var lateReporterAt = exit.OccurredAt.AddSeconds(8);
+        Require(CrashEvidenceArchive.Capture(addOns, lateReporterAt, lateArchive) == 3,
+            "The fixture did not capture the files before the older process exit was known.");
+        var lateBundle = Directory.GetDirectories(lateArchive).Single();
+        Require(CrashEvidenceArchive.Capture(addOns, lateReporterAt, lateArchive, exit) == 4,
+            "Snapshots written after the matched ESO client exited stayed in its current session evidence.");
+        foreach (var name in new[] { "interface.log", "client.tail.log", "GeurtsWoodlandHUD.verbose.log" })
+        {
+            Require(!File.Exists(Path.Combine(lateBundle, name))
+                && File.ReadAllText(Path.Combine(lateBundle, "after-session-" + name))
+                    .Contains("new client session", StringComparison.Ordinal),
+                "A post-exit snapshot was discarded or kept without the after-session label.");
+        }
+        WriteSources("recovered pre-exit evidence", exit.OccurredAt.AddSeconds(-1));
+        Require(CrashEvidenceArchive.Capture(addOns, lateReporterAt, lateArchive, exit) == 3
+            && File.ReadAllText(Path.Combine(lateBundle, "interface.log")) == "recovered pre-exit evidence",
+            "A post-exit snapshot prevented recovery of the earlier matching evidence.");
+        Console.WriteLine("Passed: relabelled snapshots after an ESO exit was matched retroactively");
+
+        var restartedAt = exit.OccurredAt.AddSeconds(1);
+        WriteSources("replacement client log", restartedAt);
+        var fault = new EsoApplicationError(new EsoProcessIdentity(exit.ProcessId, exit.StartedAt), lateReporterAt, "0xc0000005");
+        var queue = new EsoCrashEvidenceQueue();
+        queue.Schedule(lateReporterAt, lateReporterAt, windowsError: fault);
+        var pending = queue.GetPending(lateReporterAt).Single();
+        Require(pending.GetLogCutoff([(42, exit.StartedAt.LocalDateTime.Ticks)]) is null,
+            "The crashed client's own start was treated as a later launch.");
+        var cutoff = pending.GetLogCutoff(
+            [(84, restartedAt.AddSeconds(2).LocalDateTime.Ticks), (42, restartedAt.LocalDateTime.Ticks)]);
+        var restartedArchive = Path.Combine(root, "known-restart");
+        Require(cutoff == restartedAt.AddTicks(-1)
+            && CrashEvidenceArchive.Capture(addOns, lateReporterAt, restartedArchive, logCutoff: cutoff, windowsError: fault) == 1,
+            "A delayed Windows fault attached the first log from a restarted client before its exit was matched.");
+        Console.WriteLine("Passed: limited delayed fault evidence to just before the first newer ESO launch");
     }
 
     private static void CheckReporterOnly(string archive)
@@ -268,6 +304,9 @@ internal static class CrashEvidenceChecks
             var reporter = new EsoReporterObservation(occurredAt, string.Empty, null);
             Require(CrashEvidenceArchive.Capture(null, occurredAt, archive, reporter: reporter) == 1,
                 "A distinct reporter-only crash was not archived.");
+            if (index == 0)
+                File.WriteAllText(Path.Combine(Directory.GetDirectories(archive).Single(), "after-session-client.tail.log"),
+                    "replacement client log");
         }
 
         var bundles = Directory.GetDirectories(archive).Order(StringComparer.Ordinal).ToArray();
