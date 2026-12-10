@@ -174,6 +174,17 @@ function panel:Initialize(parent, skillPanel, style, settings)
     self.normalView = self:CreatePromptView()
     self.playerView = self:CreatePromptView()
     self:HookPlayerInteraction()
+    SecurePostHook(_G, "ZO_Dialogs_ShowDialog", function(name, data, _, isGamepad)
+        if not self.watchingTravel or isGamepad or not data then return end
+        for _, travelName in ipairs(TRAVEL_DIALOGS) do
+            if name == travelName then
+                -- ESO also calls ShowDialog to queue requests. Only attach to the one it actually showed.
+                local shown = ZO_Dialogs_FindDialog(name)
+                if shown and shown.data == data then self:UpdateTravel("native-show") end
+                return
+            end
+        end
+    end)
 end
 
 function panel:CreatePromptBackdrop(parent, grow)
@@ -695,7 +706,7 @@ function panel:RestoreTravel(reason)
     for index, row in ipairs(saved.view.buttons) do row.native:SetMouseEnabled(saved.buttonMouse[index]) end
 end
 
-function panel:UpdateTravel()
+function panel:UpdateTravel(source)
     local reason = TravelUnavailableReason(self)
     if reason then
         trace.Sample("travel-confirmation-update-skipped", "reason", reason)
@@ -747,7 +758,7 @@ function panel:UpdateTravel()
         }
         self.travel = active
         trace.Event("travel-confirmation-opened", "dialog", active.name, "instance", active.instanceId, "node", active.data.nodeIndex,
-            "destination", destination)
+            "source", source or "poll", "destination", destination)
         dialog:SetMouseEnabled(false)
         primary:SetMouseEnabled(false)
         cancel:SetMouseEnabled(false)
@@ -795,7 +806,7 @@ function panel:ConfigureTravel(enabled, reason)
     self.watchingTravel = enabled
     if enabled then
         EVENT_MANAGER:RegisterForUpdate(TRAVEL_UPDATE, 125, function() self:UpdateTravel() end)
-        self:UpdateTravel()
+        self:UpdateTravel("enabled")
     else
         EVENT_MANAGER:UnregisterForUpdate(TRAVEL_UPDATE)
         self:RestoreTravel(reason or "disabled")
