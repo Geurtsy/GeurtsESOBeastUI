@@ -241,11 +241,22 @@ local function StartDiagnostics(addon, packageName)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LOGOUT_DISALLOWED, function(_, quitRequested)
         Capture("logout-disallowed", "quit-requested", quitRequested)
     end)
+    local logoutDialogs = {
+        LOG_OUT = "confirm", GAMEPAD_LOG_OUT = "confirm", QUIT = "confirm",
+        LOGOUT_DEFERRED = "deferred", QUIT_DEFERRED = "deferred", QUIT_PREVENTED = "blocked",
+    }
+    local function TraceLogoutDialog(event, name, data, gamepad, ...)
+        local quitRequested = name:sub(1, 4) == "QUIT"
+            or (name == "GAMEPAD_LOG_OUT" and type(data) == "table" and data.quit == true)
+        trace.Event(event, "dialog", name, "kind", logoutDialogs[name],
+            "quit-requested", quitRequested, "gamepad", gamepad == true, ...)
+    end
+
     if SecurePostHook and ZO_Dialogs_ShowDialog then
-        SecurePostHook(_G, "ZO_Dialogs_ShowDialog", function(name, _, _, gamepad)
-            if name == "LOG_OUT" or name == "GAMEPAD_LOG_OUT" or name == "QUIT" then
-                trace.Event("logout-dialog-requested", "dialog", name, "gamepad", gamepad == true)
-            end
+        SecurePostHook(_G, "ZO_Dialogs_ShowDialog", function(name, data, _, gamepad)
+            if not logoutDialogs[name] then return end
+            local shown = ZO_Dialogs_FindDialog(name)
+            TraceLogoutDialog("logout-dialog-requested", name, data, gamepad, "displayed", shown ~= nil and shown.data == data)
         end)
     end
     if ZO_PreHook and IsProtectedFunction then
@@ -268,6 +279,16 @@ local function StartDiagnostics(addon, packageName)
         end)
         ObserveLogoutAction("CancelLogout", function()
             trace.Event("logout-canceled")
+        end)
+        ObserveLogoutAction("ZO_Dialogs_ReleaseDialog", function(nameOrDialog, releasedFromButton, filter)
+            -- Do not evaluate another caller's filter ahead of the native dialog manager.
+            if filter or (type(nameOrDialog) == "string" and not logoutDialogs[nameOrDialog]) then return end
+            local dialog = ZO_Dialogs_FindDialog(nameOrDialog)
+            if not dialog or dialog.hiding or not logoutDialogs[dialog.name] then return end
+            local expired = logoutDialogs[dialog.name] == "deferred" and type(dialog.data) == "table"
+                and dialog.data.timerEffectivelyExpired == true
+            TraceLogoutDialog("logout-dialog-release", dialog.name, dialog.data, dialog.isGamepad,
+                "button", releasedFromButton == true, "timer-expired", expired)
         end)
     end
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_UPDATE_GUI_LOADING_PROGRESS, function(_, guiName, loaded, total)
