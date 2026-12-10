@@ -6299,6 +6299,7 @@ function playerLayout.ResumeAfterTransition()
         playerLayout:RefreshFreeLookBinding(true)
         playerLayout.inCombat = IsUnitInCombat(PLAYER)
         playerLayout.trace.Event("transition-resumed")
+        hud.deathRecap:OnDeath()
         UpdateRunning()
     end)
 end
@@ -6573,7 +6574,9 @@ local function CreateUI()
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale, colors = COLORS,
     }
     playerLayout.interaction:Initialize(playerWindow, skillPanel, panelStyle, settings)
-    hud.deathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition)
+    hud.deathRecap:Initialize(panelStyle, ReadShield, ReadEquipmentCondition, function()
+        return activeCharacter
+    end)
     hud.boons.Initialize(panelStyle)
     hud.questTravel.Initialize(panelStyle, function()
         return settings.enabled and settings.showWayshrineQuestPicker
