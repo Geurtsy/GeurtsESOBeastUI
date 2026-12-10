@@ -24,6 +24,7 @@ internal static class CrashEvidenceChecks
         CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
         CheckLateFaultProcessSamples(Path.Combine(root, "late-fault-samples"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
+        CheckWindowsLocalDump(Path.Combine(root, "windows-local-dump"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterOnly(Path.Combine(root, "reporter-only"));
         CheckReporterFreshness();
@@ -1318,6 +1319,80 @@ internal static class CrashEvidenceChecks
         Require(hangOnly.RootElement.GetProperty("RecentSamples")[0].GetProperty("PrivateBytes").GetInt64() == sample.PrivateBytes,
             "The OS hang report lost the pre-hang process counters.");
         Console.WriteLine("Passed: retained Windows hang and exit records without a game profile");
+    }
+
+    private static void CheckWindowsLocalDump(string root)
+    {
+        var archive = Path.Combine(root, "evidence");
+        var dumps = Directory.CreateDirectory(Path.Combine(root, "CrashDumps")).FullName;
+        var occurred = new DateTimeOffset(2026, 12, 9, 13, 10, 12, TimeSpan.Zero).AddMilliseconds(110);
+        var process = new EsoProcessIdentity(42, occurred.AddMinutes(-5));
+        var fault = new EsoApplicationError(process, occurred, "0xC0000005");
+        var source = Path.Combine(dumps, "eso64.exe.42.dmp");
+
+        void WriteDump(int pid, DateTimeOffset started, uint code, DateTimeOffset captured, uint flags = 3)
+        {
+            using var writer = new BinaryWriter(File.Create(source));
+            writer.Write(0x504D444Du);
+            writer.Write(0xA793u);
+            writer.Write(2u);
+            writer.Write(32u);
+            writer.Write(0u);
+            writer.Write((uint)captured.ToUnixTimeSeconds());
+            writer.Write(0ul);
+            writer.Write(15u);
+            writer.Write(24u);
+            writer.Write(56u);
+            writer.Write(6u);
+            writer.Write(168u);
+            writer.Write(80u);
+            writer.Write(24u);
+            writer.Write(flags);
+            writer.Write((uint)pid);
+            writer.Write((uint)started.ToUnixTimeSeconds());
+            writer.Write(0ul);
+            writer.Write(1ul); // Thread and alignment.
+            writer.Write(code);
+            writer.Write(new byte[156]);
+        }
+
+        int Capture() => CrashEvidenceArchive.Capture(null, occurred, archive, windowsError: fault, windowsDumpRoot: dumps);
+        Require(Capture() == 1, "The Windows fault was lost while its minidump was pending.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var archived = Path.Combine(bundle, "windows-local.dmp");
+        var capturedAt = occurred.AddSeconds(6);
+        WriteDump(42, process.StartedAt.AddSeconds(-1), 0xC0000005u, capturedAt);
+        Require(Capture() == 0 && !File.Exists(archived), "An earlier process with the same PID supplied a crash dump.");
+        WriteDump(43, process.StartedAt, 0xC0000005u, capturedAt);
+        Require(Capture() == 0 && !File.Exists(archived), "The watcher trusted a filename with the wrong embedded PID.");
+        WriteDump(42, process.StartedAt, 0xC000001Du, capturedAt);
+        Require(Capture() == 0 && !File.Exists(archived), "A dump from a different fault was archived.");
+        WriteDump(42, process.StartedAt, 0xC0000005u, occurred.AddMinutes(-3));
+        Require(Capture() == 0 && !File.Exists(archived), "An out-of-window dump was archived.");
+        WriteDump(42, process.StartedAt, 0xC0000005u, capturedAt, flags: 1);
+        Require(Capture() == 0 && !File.Exists(archived), "A dump without a recorded process start was archived.");
+        WriteDump(42, process.StartedAt, 0xC0000005u, capturedAt);
+        using (var truncated = File.OpenWrite(source)) truncated.SetLength(90);
+        Require(Capture() == 0 && !File.Exists(archived), "A partially written dump was archived.");
+        WriteDump(42, process.StartedAt, 0xC0000005u, capturedAt);
+        var expected = File.ReadAllBytes(source);
+        if (OperatingSystem.IsWindows())
+        {
+            using var stillWriting = File.Open(source, FileMode.Open, FileAccess.Write, FileShare.Read);
+            Require(Capture() == 0 && !File.Exists(archived), "An open Windows dump writer was not allowed to finish.");
+        }
+        Require(Capture() == 1 && File.ReadAllBytes(archived).AsSpan().SequenceEqual(expected),
+            "The matched Windows local dump was not retained with the correct crash.");
+        File.Delete(source);
+        Require(Capture() == 0 && File.ReadAllBytes(archived).AsSpan().SequenceEqual(expected),
+            "A retry lost the preserved dump after Windows removed the source.");
+        for (var index = 1; index <= 12; index++)
+        {
+            var time = occurred.AddMinutes(index);
+            CrashEvidenceArchive.Capture(null, time, archive, hang: new EsoApplicationHang(100 + index, process.StartedAt, time));
+        }
+        Require(!Directory.Exists(bundle), "A Windows local dump prevented the crash archive retention limit.");
+        Console.WriteLine("Passed: preserved matched Windows local dumps and rejected stale or incomplete dumps");
     }
 
     private static void CheckWindowsReport(string root)

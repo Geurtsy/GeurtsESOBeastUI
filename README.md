@@ -48,6 +48,7 @@ It can also recover a native report left on disk when its timestamps match a sin
 The last three observed exits with code `0` have a separate local archive under
 **%LOCALAPPDATA%/GeurtsESOBeastUI/SessionEvidence** so their logs can survive a restart.
 If a later Windows fault matches an archived client, the watcher recovers its saved session logs for the crash evidence.
+A Windows minidump from the local CrashDumps folder is kept with the crash evidence when its process and fault match.
 These files stay local.
 The watcher logs its own activity to
 **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**.

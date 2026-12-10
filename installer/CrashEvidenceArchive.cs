@@ -13,6 +13,7 @@ internal static class CrashEvidenceArchive
     private const string HangRecord = "application-hang.json";
     private const string ApplicationErrorRecord = "application-error.json";
     private const string WindowsReport = "windows-report.json";
+    private const string WindowsLocalDump = "windows-local.dmp";
     private const string ReporterObservationRecord = "reporter-observation.json";
     private const string LauncherExitRecord = "launcher-exit.json";
     private const string InstalledAddonsRecord = "installed-addons.json";
@@ -28,6 +29,8 @@ internal static class CrashEvidenceArchive
     private const int VerboseHistoryLimit = 512 * 1024;
     private static readonly string[] AddonLogs =
         ["GeurtsWoodlandHUD", "GeurtsESOBeastMinimap", "GeurtsBuildSnapshot", "GeurtsESOBeastPerformance"];
+    private static readonly string WindowsLocalDumpRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrashDumps");
     private static readonly string[] WindowsReportFolders = ["ReportArchive", "ReportQueue"];
     private static readonly string[] WindowsReportRoots = WindowsReportFolders.SelectMany(folder =>
         new[] { Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.LocalApplicationData }
@@ -43,7 +46,7 @@ internal static class CrashEvidenceArchive
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
         EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null, Guid? nativeReportId = null,
-        string? closedSessionRoot = null)
+        string? closedSessionRoot = null, string? windowsDumpRoot = null)
     {
         var savedSession = closedSessionRoot is null ? null : FindClosedSession(closedSessionRoot, exit, windowsError);
         exit ??= savedSession?.Exit;
@@ -52,9 +55,16 @@ internal static class CrashEvidenceArchive
         if (exit is { } gameExit && CopyLauncherExit(bundle, gameExit)) written++;
         if (hang is not null && WriteRecord(Path.Combine(bundle, HangRecord), stream => JsonSerializer.Serialize(stream, hang)))
             written++;
-        if (windowsError is not null && WriteRecord(Path.Combine(bundle, ApplicationErrorRecord),
-            stream => JsonSerializer.Serialize(stream, windowsError)))
-            written++;
+        if (windowsError is not null)
+        {
+            if (WriteRecord(Path.Combine(bundle, ApplicationErrorRecord), stream => JsonSerializer.Serialize(stream, windowsError)))
+                written++;
+            var target = Path.Combine(bundle, WindowsLocalDump);
+            if (!File.Exists(target)
+                && EsoWindowsLocalDump.Find(windowsDumpRoot ?? WindowsLocalDumpRoot, windowsError, DumpLimit) is { } dump
+                && CopySnapshot(dump, target, DumpLimit))
+                written++;
+        }
         if (windowsReportId is { } reportId && CopyWindowsReport(bundle, reportId, windowsError?.OccurredAt ?? occurredAt))
             written++;
         if (reporter is { } observation && WriteRecord(Path.Combine(bundle, ReporterObservationRecord),
@@ -592,6 +602,7 @@ internal static class CrashEvidenceArchive
                         || file.Name.Equals(HangRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(ApplicationErrorRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(WindowsReport, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(WindowsLocalDump, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(ReporterObservationRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(LauncherExitRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(InstalledAddonsRecord, StringComparison.OrdinalIgnoreCase)
