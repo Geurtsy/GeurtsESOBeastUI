@@ -21,6 +21,7 @@ internal static class CrashEvidenceArchive
     private const string PreviousSessionPrefix = "previous-session-";
     private const string AfterSessionPrefix = "after-session-";
     private const int BundleLimit = 12;
+    private const int ClosedSessionLimit = 3;
     private const int DumpLimit = 64 * 1024 * 1024;
     private const int LogLimit = 8 * 1024 * 1024;
     private const int SavedVariablesLimit = 64 * 1024 * 1024;
@@ -40,7 +41,7 @@ internal static class CrashEvidenceArchive
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
         EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null, Guid? nativeReportId = null)
     {
-        var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
+        var bundle = BundlePath(archiveRoot, occurredAt);
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
         if (exit is { } gameExit && CopyLauncherExit(bundle, gameExit)) written++;
         if (hang is not null && WriteRecord(Path.Combine(bundle, HangRecord), stream => JsonSerializer.Serialize(stream, hang)))
@@ -64,7 +65,7 @@ internal static class CrashEvidenceArchive
         if (startedAt is { } knownStart)
             written += ReclassifyEarlierReporterFiles(bundle, knownStart);
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime,
-            startedAt?.UtcDateTime, nativeReportId);
+            startedAt?.UtcDateTime, nativeReportId, captureCrashFiles: true);
         if (written > 0)
         {
             if (WriteNativeCrashContext(bundle)) written++;
@@ -73,6 +74,27 @@ internal static class CrashEvidenceArchive
         }
         return written;
     }
+
+    internal static int CaptureClosedSession(string? addOnsPath, DateTimeOffset bundleTime, string archiveRoot,
+        EsoProcessExit exit, DateTimeOffset? logCutoff)
+    {
+        var bundle = BundlePath(archiveRoot, bundleTime);
+        if (!Directory.Exists(bundle) && Bundles(archiveRoot).Count(directory =>
+            string.CompareOrdinal(directory.Name, Path.GetFileName(bundle)) > 0) >= ClosedSessionLimit) return 0;
+        var written = WriteProcessExit(bundle, exit) ? 1 : 0;
+        var ended = exit.OccurredAt.UtcDateTime;
+        var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < ended ? cutoff.UtcDateTime : ended;
+        written += CaptureSessionFiles(addOnsPath, ended, latestLog, bundle, null, exit.StartedAt.UtcDateTime, null, captureCrashFiles: false);
+        if (written > 0)
+        {
+            if (WriteLoadingTimeline(bundle, exit.StartedAt, latestLog)) written++;
+            PruneBundles(archiveRoot, ClosedSessionLimit);
+        }
+        return written;
+    }
+
+    private static string BundlePath(string archiveRoot, DateTimeOffset occurredAt) =>
+        Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
 
     internal static (Guid Id, EsoProcessExit Exit)[] FindNativeReportExits(string? addOnsPath, EsoProcessExit[] exits,
         DateTimeOffset[] runningStarts)
@@ -190,16 +212,17 @@ internal static class CrashEvidenceArchive
     }
 
     private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle,
-        DateTime? reporterAt, DateTime? startedAt, Guid? nativeReportId)
+        DateTime? reporterAt, DateTime? startedAt, Guid? nativeReportId, bool captureCrashFiles)
     {
         if (addOnsPath is null || GetProfile(addOnsPath) is not { } profile) return 0;
 
         var written = 0;
         var recentSavedHistory = utc.AddHours(-4);
         // Keep early checkpoints from long, identified sessions as well as recent prior-session diagnostics.
-        var earliestSavedHistory = startedAt is { } started && started < recentSavedHistory ? started : recentSavedHistory;
+        var earliestSavedHistory = startedAt is { } started && (!captureCrashFiles || started < recentSavedHistory)
+            ? started : recentSavedHistory;
         var errors = Path.Combine(profile, "Errors");
-        if (Directory.Exists(errors))
+        if (captureCrashFiles && Directory.Exists(errors))
         {
             var reporterFiles = new DirectoryInfo(errors).EnumerateFiles().Where(IsReporterFile).ToArray();
             var crashIds = reporterFiles.Where(file => IsFromCrash(file, utc)
@@ -236,6 +259,7 @@ internal static class CrashEvidenceArchive
         if (!File.Exists(Path.Combine(profile, "UserSettings.txt"))) return written;
         foreach (var (relative, retainTail) in SessionFiles)
         {
+            if (!captureCrashFiles && !retainTail) continue;
             var file = new FileInfo(Path.Combine(profile, relative));
             var target = Path.Combine(bundle, file.Name);
             // Native logs can have creation dates from a previous run even when ESO overwrites them.
@@ -484,13 +508,14 @@ internal static class CrashEvidenceArchive
         }
     }
 
-    private static void PruneBundles(string archiveRoot)
-    {
-        var expired = new DirectoryInfo(archiveRoot).EnumerateDirectories()
+    private static IEnumerable<DirectoryInfo> Bundles(string archiveRoot) =>
+        Directory.Exists(archiveRoot) ? new DirectoryInfo(archiveRoot).EnumerateDirectories()
             .Where(directory => (directory.Attributes & FileAttributes.ReparsePoint) == 0
-                && DateTime.TryParseExact(directory.Name, BundleFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
-            .OrderByDescending(directory => directory.Name, StringComparer.Ordinal)
-            .Skip(BundleLimit);
+                && DateTime.TryParseExact(directory.Name, BundleFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) : [];
+
+    private static void PruneBundles(string archiveRoot, int limit = BundleLimit)
+    {
+        var expired = Bundles(archiveRoot).OrderByDescending(directory => directory.Name, StringComparer.Ordinal).Skip(limit);
         foreach (var directory in expired)
         {
             try

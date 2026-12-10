@@ -45,6 +45,8 @@ If a captured report predates the matched client, its raw files receive the `pre
 The watcher saves local crash reporter observations and process exit records even when ESO produces no logs or dump.
 It can detect a fresh native reporter even if the game exits before the first process sample.
 It can also recover a native report left on disk when its timestamps match a single recently observed ESO exit.
+The last three observed exits with code `0` have a separate local archive under
+**%LOCALAPPDATA%/GeurtsESOBeastUI/SessionEvidence** so their logs can survive a restart.
 These files stay local.
 The watcher logs its own activity to
 **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**.

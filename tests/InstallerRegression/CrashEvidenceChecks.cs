@@ -15,6 +15,7 @@ internal static class CrashEvidenceChecks
         CheckEarlierNativeReportAttribution(Path.Combine(root, "earlier-native-report"));
         CheckNativeReportAfterZeroExit(Path.Combine(root, "native-report-after-zero-exit"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
+        CheckClosedSessionEvidence(Path.Combine(root, "closed-session-evidence"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
         CheckCrashLogProfiles(Path.Combine(root, "crash-log-profiles"));
         CheckLoadingTimeline(Path.Combine(root, "loading-timeline"));
@@ -438,7 +439,9 @@ internal static class CrashEvidenceChecks
             child.StandardInput.Flush();
             Require(child.WaitForExit(5000) && child.ExitCode == 0, "The process fixture did not exit cleanly.");
             var exitedAt = new DateTimeOffset(child.ExitTime);
-            Require(!monitor.Observe(new HashSet<(int, long)>()).Any(), "A clean exit was classified as a failure.");
+            var observedExit = monitor.Observe(new HashSet<(int, long)>()).Single();
+            Require(observedExit.ExitCode == 0 && observedExit.ProcessId == child.Id && observedExit.OccurredAt == exitedAt,
+                "The process observer lost or reclassified the client's zero exit.");
             Require(string.Equals(monitor.GetGamePath(key), gamePath, StringComparison.OrdinalIgnoreCase),
                 "The recently exited process lost its executable path.");
             var faultAt = exitedAt.AddMinutes(3);
@@ -503,6 +506,53 @@ internal static class CrashEvidenceChecks
             !File.Exists(Path.Combine(bundle, "interface.log")),
             "A corroborated zero exit was lost or the crash bundle retained a log written after the observed exit.");
         Console.WriteLine("Passed: retained the matched zero exit and its log cutoff with independent crash evidence");
+    }
+
+    private static void CheckClosedSessionEvidence(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var logs = Directory.CreateDirectory(Path.Combine(profile, "Logs")).FullName;
+        var saves = Directory.CreateDirectory(Path.Combine(profile, "SavedVariables")).FullName;
+        var errors = Directory.CreateDirectory(Path.Combine(profile, "Errors")).FullName;
+        var archive = Path.Combine(root, "SessionEvidence");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var ended = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var exit = new EsoProcessExit(42, ended.AddHours(-1), ended, 0);
+        var source = Path.Combine(logs, "interface.log");
+        var history = Path.Combine(saves, "GeurtsESOBeastMinimap.lua");
+        var privateLog = Path.Combine(saves, "LibDebugLogger.lua");
+        var dump = Path.Combine(errors, Guid.NewGuid().ToString("D") + ".dmp");
+        void Write(string file, string content, DateTimeOffset timestamp)
+        {
+            File.WriteAllText(file, content);
+            File.SetLastWriteTimeUtc(file, timestamp.UtcDateTime);
+        }
+        Write(source, "last log entry from the closed session", ended.AddSeconds(-1));
+        Write(history, "GeurtsESOBeastMinimapVerboseLog =\n{\n    [\"message\"] = \"fixture transition\",\n}\n", ended.AddSeconds(-2));
+        Write(privateLog, "optional library fixture", ended.AddSeconds(-2));
+        Write(dump, "raw dump fixture", ended.AddSeconds(-2));
+
+        Require(CrashEvidenceArchive.CaptureClosedSession(addOns, ended, archive, exit, null) == 3,
+            "The zero-exit archive lost its exit status, native log, or ESOBeast history.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        Require(!File.Exists(Path.Combine(bundle, Path.GetFileName(dump))) && !File.Exists(Path.Combine(bundle, Path.GetFileName(privateLog))),
+            "A zero-exit archive copied crash or unrelated logging data.");
+
+        Write(source, "new client session", ended.AddSeconds(2));
+        Require(CrashEvidenceArchive.CaptureClosedSession(addOns, ended, archive, exit, ended.AddSeconds(1)) == 0 &&
+            File.ReadAllText(Path.Combine(bundle, "interface.log")) == "last log entry from the closed session",
+            "A restart replaced the previous session's archived interface log.");
+
+        for (var count = 1; count <= 3; count++)
+        {
+            var later = ended.AddMinutes(count);
+            CrashEvidenceArchive.CaptureClosedSession(null, later, archive, exit with { OccurredAt = later }, null);
+        }
+        Require(Directory.GetDirectories(archive).Length == 3 && !Directory.Exists(bundle) &&
+            CrashEvidenceArchive.CaptureClosedSession(addOns, ended, archive, exit, null) == 0,
+            "The closed-session retention limit failed or a retry recreated a pruned session.");
+        Console.WriteLine("Passed: retained zero-exit ESO session logs across a restart with a three-session limit");
     }
 
     private static void CheckFinalSessionLogs(string root)

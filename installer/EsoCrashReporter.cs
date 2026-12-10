@@ -14,6 +14,7 @@ internal static class EsoCrashReporter
         "EventData[Data[@Name='AppName']='eso64.exe' or Data[@Name='AppName']='eso.exe']]";
     private static readonly string Outbox = Path.Combine(UpdaterSettings.DataDirectory, "CrashReports");
     private static readonly string EvidenceRoot = Path.Combine(UpdaterSettings.DataDirectory, "CrashEvidence");
+    private static readonly string ClosedSessionRoot = Path.Combine(UpdaterSettings.DataDirectory, "SessionEvidence");
 
     internal static async Task RunAsync(int session, CancellationToken stopping)
     {
@@ -47,6 +48,7 @@ internal static class EsoCrashReporter
         var recentGames = new Dictionary<(int Id, long Started), EsoRecentClient>();
         var recoveredReports = new Dictionary<Guid, EsoProcessIdentity>();
         var evidence = new EsoCrashEvidenceQueue();
+        var closedSessions = new EsoCrashEvidenceQueue();
         var outbox = new EsoCrashOutbox(Outbox, UpdaterSettings.Log);
         var windows = new EsoWindowsEventSubscription(
             reportFailure => WatchWindowsEvents(account.User, events, hangs, reportFailure), UpdaterSettings.Log);
@@ -74,6 +76,7 @@ internal static class EsoCrashReporter
                         recentGames.Clear();
                         recoveredReports.Clear();
                         evidence.Clear();
+                        closedSessions.Clear();
                         processExits.Clear();
                     }
                     continue;
@@ -121,6 +124,11 @@ internal static class EsoCrashReporter
                 }
                 foreach (var exit in exits)
                 {
+                    if (exit.ExitCode == 0)
+                    {
+                        closedSessions.Schedule(exit.OccurredAt, now, exit);
+                        continue;
+                    }
                     UpdaterSettings.Log($"ESO client exited with code {exit.ExitCode} at {exit.OccurredAt:O}. Checking for local crash evidence.");
                     evidence.Schedule(exit.OccurredAt, now, exit);
                 }
@@ -136,6 +144,8 @@ internal static class EsoCrashReporter
                 RecoverNativeReportFiles(settings, now, running, recentGames, processExits, evidence, recoveredReports);
                 foreach (var item in evidence.GetPending(now))
                     TryCaptureEvidence(settings, item, recentGames, processExits);
+                foreach (var item in closedSessions.GetPending(now))
+                    TryCaptureEvidence(settings, item, recentGames, processExits, closedSession: true);
                 summaries.Flush(now, outbox.TryQueue);
 
                 if (upload.IsCompleted && now >= nextUpload)
@@ -191,7 +201,8 @@ internal static class EsoCrashReporter
     }
 
     private static void TryCaptureEvidence(UpdaterSettings settings, EsoCrashEvidence item,
-        IReadOnlyDictionary<(int Id, long Started), EsoRecentClient> recentGames, EsoProcessExitMonitor processExits)
+        IReadOnlyDictionary<(int Id, long Started), EsoRecentClient> recentGames, EsoProcessExitMonitor processExits,
+        bool closedSession = false)
     {
         try
         {
@@ -202,6 +213,13 @@ internal static class EsoCrashReporter
             var addOns = EsoFolders.ResolveCrashAddOns(settings.ResolveAddOnsPath(), gamePath);
             var logCutoff = item.GetLogCutoff(recentGames.Where(game => EsoFolders.CouldShareCrashProfile(gamePath, game.Value.GamePath))
                 .Select(game => game.Key));
+            if (closedSession)
+            {
+                if (exit is { } sessionExit &&
+                    CrashEvidenceArchive.CaptureClosedSession(addOns, item.OccurredAt, ClosedSessionRoot, sessionExit, logCutoff) > 0)
+                    UpdaterSettings.Log("Preserved local ESO session diagnostics after an exit with code 0.");
+                return;
+            }
             if (CrashEvidenceArchive.Capture(addOns, item.OccurredAt, EvidenceRoot, exit,
                 item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError), item.NativeReportId) > 0)
                 UpdaterSettings.Log(addOns is null ? "Preserved local ESO crash evidence. The game's log profile was unavailable."
@@ -209,7 +227,7 @@ internal static class EsoCrashReporter
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            UpdaterSettings.Log($"Could not preserve local ESO crash evidence. {error.GetType().Name}");
+            UpdaterSettings.Log($"Could not preserve local ESO diagnostics. {error.GetType().Name}");
         }
     }
 

@@ -135,7 +135,7 @@ internal sealed class EsoProcessExitMonitor : IDisposable
         foreach (var (key, client) in tracked.ToArray())
         {
             var process = client.Process;
-            EsoProcessExit? failure = null;
+            EsoProcessExit? observed = null;
             try
             {
                 if (!process.HasExited)
@@ -149,13 +149,13 @@ internal sealed class EsoProcessExitMonitor : IDisposable
                 var stopped = new EsoProcessExit(key.Id, new DateTimeOffset(process.StartTime),
                     exitAt, exitCode, client.GamePath, recentSamples);
                 exited[key] = stopped;
-                if (exitCode != 0) failure = stopped;
+                observed = stopped;
             }
             catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
 
             tracked.Remove(key);
             process.Dispose();
-            if (failure is { } exit) yield return exit;
+            if (observed is { } exit) yield return exit;
         }
     }
 
