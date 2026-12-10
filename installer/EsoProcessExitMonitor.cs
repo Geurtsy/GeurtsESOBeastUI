@@ -98,13 +98,13 @@ internal sealed class EsoProcessExitMonitor : IDisposable
     }
 
     private readonly Dictionary<(int Id, long Started), Client> tracked = [];
-    private readonly Dictionary<(int Id, long Started), (DateTimeOffset ExitedAt, EsoProcessSample[] Samples)> exited = [];
+    private readonly Dictionary<(int Id, long Started), EsoProcessExit> exited = [];
 
     internal IEnumerable<EsoProcessExit> Observe(
         IReadOnlySet<(int Id, long Started)> running)
     {
         var now = DateTimeOffset.UtcNow;
-        foreach (var key in exited.Where(entry => now - entry.Value.ExitedAt > ProcessHistoryRetention)
+        foreach (var key in exited.Where(entry => now - entry.Value.OccurredAt > ProcessHistoryRetention)
             .Select(entry => entry.Key).ToArray())
             exited.Remove(key);
         foreach (var key in running)
@@ -139,10 +139,10 @@ internal sealed class EsoProcessExitMonitor : IDisposable
                 var exitCode = process.ExitCode;
                 var exitAt = new DateTimeOffset(process.ExitTime);
                 var recentSamples = client.SamplesBefore(exitAt);
-                if (recentSamples.Length != 0) exited[key] = (exitAt, recentSamples);
-                if (exitCode != 0)
-                    failure = new EsoProcessExit(key.Id, new DateTimeOffset(process.StartTime),
-                        exitAt, exitCode, client.GamePath, recentSamples);
+                var stopped = new EsoProcessExit(key.Id, new DateTimeOffset(process.StartTime),
+                    exitAt, exitCode, client.GamePath, recentSamples);
+                exited[key] = stopped;
+                if (exitCode != 0) failure = stopped;
             }
             catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
 
@@ -152,14 +152,25 @@ internal sealed class EsoProcessExitMonitor : IDisposable
         }
     }
 
+    internal EsoProcessExit? FindCorroboratedZeroExit(EsoApplicationError? fault, EsoReporterObservation? reporter)
+    {
+        if (fault is not null && exited.TryGetValue((fault.Process.ProcessId, fault.Process.StartedAt.LocalDateTime.Ticks), out var faultExit)
+            && faultExit.ExitCode == 0 && fault.Matches(faultExit))
+            return faultExit;
+        if (reporter is { Client: { } client } observation && exited.TryGetValue(client, out var reporterExit)
+            && reporterExit.ExitCode == 0 && observation.Matches(reporterExit))
+            return reporterExit;
+        return null;
+    }
+
     internal EsoProcessSample[] SamplesBefore(EsoProcessIdentity identity, DateTimeOffset eventAt)
     {
         var key = (identity.ProcessId, identity.StartedAt.LocalDateTime.Ticks);
         if (tracked.TryGetValue(key, out var client)) return client.SamplesBefore(eventAt);
         if (!exited.TryGetValue(key, out var stopped)) return [];
         // Windows can publish a fault after the process has already exited.
-        var sampleCutoff = eventAt < stopped.ExitedAt ? eventAt : stopped.ExitedAt;
-        return WithinSampleWindow(stopped.Samples, sampleCutoff);
+        var sampleCutoff = eventAt < stopped.OccurredAt ? eventAt : stopped.OccurredAt;
+        return WithinSampleWindow(stopped.RecentSamples ?? [], sampleCutoff);
     }
 
     internal EsoApplicationError? WithFaultSamples(EsoApplicationError? fault) =>

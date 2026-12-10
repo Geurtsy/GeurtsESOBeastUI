@@ -169,7 +169,8 @@ internal static class EsoCrashReporter
     {
         try
         {
-            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), item.OccurredAt, EvidenceRoot, item.Exit,
+            var exit = item.Exit ?? processExits.FindCorroboratedZeroExit(item.WindowsError, item.Reporter);
+            if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), item.OccurredAt, EvidenceRoot, exit,
                 item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError)) > 0)
                 UpdaterSettings.Log("Preserved local ESO crash evidence.");
         }

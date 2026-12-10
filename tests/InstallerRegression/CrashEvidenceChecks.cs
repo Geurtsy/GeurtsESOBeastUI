@@ -322,6 +322,7 @@ internal static class CrashEvidenceChecks
         {
             var startedAt = new DateTimeOffset(child.StartTime);
             var identity = new EsoProcessIdentity(child.Id, startedAt);
+            var gamePath = child.MainModule?.FileName ?? throw new InvalidOperationException("The fixture client executable path is unavailable.");
             Require(!monitor.Observe(new HashSet<(int, long)> { (child.Id, startedAt.LocalDateTime.Ticks) }).Any()
                 && monitor.SamplesBefore(identity, DateTimeOffset.UtcNow).Length > 0,
                 "The live process fixture was not sampled.");
@@ -337,6 +338,8 @@ internal static class CrashEvidenceChecks
             Require(monitor.SamplesBefore(identity with { StartedAt = startedAt.AddSeconds(1) }, faultAt).Length == 0,
                 "A delayed fault adopted samples from a different process lifetime.");
             var fault = monitor.WithFaultSamples(new EsoApplicationError(identity, faultAt, "0xc0000005"));
+            Require(monitor.FindCorroboratedZeroExit(fault, null) is null,
+                "A fault outside the process exit match window adopted the client's exit.");
             Require(CrashEvidenceArchive.Capture(null, faultAt, root, windowsError: fault) == 1,
                 "A delayed Windows fault without an abnormal exit was not archived.");
             var bundle = Directory.GetDirectories(root).Single();
@@ -347,11 +350,49 @@ internal static class CrashEvidenceChecks
                 && !File.Exists(Path.Combine(bundle, "process-exit.json")),
                 "The fault archive dropped its process samples or invented an abnormal exit.");
             Console.WriteLine("Passed: retained pre-exit process samples for a delayed Windows fault");
+            CheckCorroboratedZeroExit(Path.Combine(root, "zero-exit"), monitor, identity, exitedAt, gamePath);
         }
         finally
         {
             if (!child.HasExited) child.Kill();
         }
+    }
+
+    private static void CheckCorroboratedZeroExit(string root, EsoProcessExitMonitor monitor, EsoProcessIdentity identity,
+        DateTimeOffset exitedAt, string gamePath)
+    {
+        var reporterAt = exitedAt.AddSeconds(5);
+        var reporter = new EsoReporterObservation(reporterAt, gamePath, (identity.ProcessId, identity.StartedAt.LocalDateTime.Ticks));
+        var fault = new EsoApplicationError(identity, reporterAt, "0xc0000005");
+        Require(monitor.FindCorroboratedZeroExit(null, null) is null &&
+            monitor.FindCorroboratedZeroExit(fault with { Process = identity with { StartedAt = identity.StartedAt.AddSeconds(1) } }, null) is null &&
+            monitor.FindCorroboratedZeroExit(null, reporter with { GamePath = gamePath + ".other" }) is null &&
+            monitor.FindCorroboratedZeroExit(null, reporter with { OccurredAt = reporterAt.AddMinutes(1) }) is null,
+            "An uncorroborated exit was matched to crash evidence.");
+
+        var exit = monitor.FindCorroboratedZeroExit(null, reporter)
+            ?? throw new InvalidOperationException("A matched native reporter lost the client's zero exit code.");
+        Require(exit.ExitCode == 0 && exit.OccurredAt == exitedAt && monitor.FindCorroboratedZeroExit(fault, null) == exit,
+            "The reporter and fault did not match the same observed process exit.");
+
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var logs = Directory.CreateDirectory(Path.Combine(profile, "Logs")).FullName;
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var afterExit = Path.Combine(logs, "interface.log");
+        File.WriteAllText(afterExit, "log written after the matched client exited");
+        File.SetLastWriteTimeUtc(afterExit, exitedAt.AddSeconds(1).UtcDateTime);
+        var archive = Path.Combine(root, "archive");
+        CrashEvidenceArchive.Capture(addOns, reporterAt, archive, reporter: reporter);
+        CrashEvidenceArchive.Capture(addOns, reporterAt, archive, exit, reporter: reporter);
+        var bundle = Directory.GetDirectories(archive).Single();
+        using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "process-exit.json")));
+        Require(evidence.RootElement.GetProperty("ExitCode").GetInt32() == 0 &&
+            evidence.RootElement.GetProperty("OccurredAt").GetDateTimeOffset() == exitedAt &&
+            File.Exists(Path.Combine(bundle, "after-session-interface.log")) &&
+            !File.Exists(Path.Combine(bundle, "interface.log")),
+            "A corroborated zero exit was lost or the crash bundle retained a log written after the observed exit.");
+        Console.WriteLine("Passed: retained the matched zero exit and its log cutoff with independent crash evidence");
     }
 
     private static void CheckFinalSessionLogs(string root)
