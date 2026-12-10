@@ -101,6 +101,9 @@ internal static class CrashEvidenceArchive
         if (profile is null || !File.Exists(Path.Combine(profile, "UserSettings.txt"))) return 0;
 
         var written = 0;
+        var recentSavedHistory = utc.AddHours(-4);
+        // Keep early checkpoints from long, identified sessions as well as recent prior-session diagnostics.
+        var earliestSavedHistory = startedAt is { } started && started < recentSavedHistory ? started : recentSavedHistory;
         var errors = Path.Combine(profile, "Errors");
         if (Directory.Exists(errors))
         {
@@ -134,7 +137,7 @@ internal static class CrashEvidenceArchive
                 if (MarkPreviousLog(target, sessionStart)) written++;
                 if (retainTail && MarkPreviousLog(TailPath(target), sessionStart)) written++;
             }
-            var earliest = retainTail ? startedAt ?? utc.AddHours(-4) : utc.AddHours(-4);
+            var earliest = retainTail ? startedAt ?? recentSavedHistory : earliestSavedHistory;
             if (file.Exists && InTimeRange(file, earliest, latestLog)
                 && CopySnapshot(file, SessionLogPath(target, file.LastWriteTimeUtc, startedAt), LogLimit, retainTail))
                 written++;
@@ -143,7 +146,7 @@ internal static class CrashEvidenceArchive
         {
             var target = Path.Combine(bundle, AddonLogName(addon));
             if (startedAt is { } sessionStart && MarkPreviousLog(target, sessionStart)) written++;
-            if (CopyAddonLog(profile, addon, utc.AddHours(-4), latestLog, target, startedAt)) written++;
+            if (CopyAddonLog(profile, addon, earliestSavedHistory, latestLog, target, startedAt)) written++;
         }
         if (WriteInstalledAddons(addOnsPath, bundle)) written++;
 

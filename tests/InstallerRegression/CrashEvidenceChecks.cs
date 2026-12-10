@@ -8,6 +8,7 @@ internal static class CrashEvidenceChecks
     {
         CheckSavedHistory(Path.Combine(root, "saved-history"));
         CheckSavedHistorySession(Path.Combine(root, "saved-history-session"));
+        CheckLongSessionSavedHistory(Path.Combine(root, "long-session-saved-history"));
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
@@ -494,6 +495,41 @@ internal static class CrashEvidenceChecks
             && File.ReadAllText(previousAddon).Contains("previous session", StringComparison.Ordinal),
             "A fresh save after the matched client started replaced or inherited the prior-session label.");
         Console.WriteLine("Passed: distinguished saved histories written before and after the matched ESO client start");
+    }
+
+    private static void CheckLongSessionSavedHistory(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var saved = Directory.CreateDirectory(Path.Combine(profile, "SavedVariables")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+        var occurredAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var startedAt = occurredAt.AddHours(-8);
+        var earlySave = startedAt.UtcDateTime.AddMinutes(10);
+        var addonSave = Path.Combine(saved, "GeurtsWoodlandHUD.lua");
+        const string history = "GeurtsWoodlandHUDVerboseLog =\n{\n    [\"message\"] = \"early session event\",\n}\n";
+        File.WriteAllText(addonSave, history);
+        File.SetLastWriteTimeUtc(addonSave, earlySave);
+        var optionalSave = Path.Combine(saved, "LibDebugLogger.lua");
+        File.WriteAllText(optionalSave, "early optional diagnostic");
+        File.SetLastWriteTimeUtc(optionalSave, earlySave);
+        var olderSave = Path.Combine(saved, "GeurtsESOBeastMinimap.lua");
+        File.WriteAllText(olderSave, history.Replace("GeurtsWoodlandHUD", "GeurtsESOBeastMinimap", StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(olderSave, startedAt.UtcDateTime.AddMinutes(-1));
+        var reporter = new EsoReporterObservation(occurredAt, string.Empty, (42, startedAt.LocalDateTime.Ticks));
+
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0,
+            "Old saves were captured before matching the crashed client.");
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive, reporter: reporter) == 3,
+            "Early saves from the matched ESO client were lost during a long session.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        Require(File.ReadAllText(Path.Combine(bundle, "GeurtsWoodlandHUD.verbose.log")).ReplaceLineEndings("\n") == history
+            && File.ReadAllText(Path.Combine(bundle, "LibDebugLogger.lua")) == "early optional diagnostic"
+            && !File.Exists(Path.Combine(bundle, "GeurtsESOBeastMinimap.verbose.log"))
+            && !File.Exists(Path.Combine(bundle, "previous-session-GeurtsESOBeastMinimap.verbose.log")),
+            "Long-session evidence included an unrelated save or omitted a matched save.");
+        Console.WriteLine("Passed: retained early saves from the matching ESO process during a long session");
     }
 
     private static void CheckLateReporterFiles(string root)
