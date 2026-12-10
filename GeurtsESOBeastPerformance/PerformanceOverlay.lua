@@ -7,6 +7,8 @@ local BIN_WIDTH_MS = 0.5
 local LAST_BIN = 501
 local LEFT, TOP = 14, 24
 local PANEL_GAP = 6
+local PANEL_WIDTH = 450
+local GRAPH_TOP = 113
 
 local function CreateSampler()
     local samples, histogram = {}, {}
@@ -110,7 +112,7 @@ local function StartOverlay(panelData)
     local sampler = CreateSampler()
     local panel = wm:CreateTopLevelWindow(NAME)
     panel:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, LEFT, TOP)
-    panel:SetDimensions(398, 114)
+    panel:SetDimensions(PANEL_WIDTH, 114)
     panel:SetClampedToScreen(true)
     panel:SetMouseEnabled(false)
     panel:SetHidden(true)
@@ -125,9 +127,12 @@ local function StartOverlay(panelData)
     local title = AddLabel(panel, "ZoFontGameBold", 8, mint)
     local headline = AddLabel(panel, "ZoFontWinH3", 28, white)
     local stats = AddLabel(panel, "ZoFontGameSmall", 55, white)
-    local client = AddLabel(panel, "ZoFontGameSmall", 117, white)
-    local hardwareHeading = AddLabel(panel, "ZoFontGameBold", 207, mint)
-    local hardware = AddLabel(panel, "ZoFontGameSmall", 228, white)
+    local graphs = performance.CreateGraphs(panel, PANEL_WIDTH - 24)
+    graphs.control:SetAnchor(TOPLEFT, panel, TOPLEFT, 12, GRAPH_TOP)
+    local clientTop = GRAPH_TOP + graphs.height + 8
+    local client = AddLabel(panel, "ZoFontGameSmall", clientTop, white)
+    local hardwareHeading = AddLabel(panel, "ZoFontGameBold", clientTop + 62, mint)
+    local hardware = AddLabel(panel, "ZoFontGameSmall", clientTop + 83, white)
     title:SetText("ESO Beast Performance")
 
     local computerText, computerRows = ComputerText()
@@ -178,12 +183,6 @@ local function StartOverlay(panelData)
         end
         lines[#lines + 1] = table.concat(rendering, " · ")
 
-        local memory = string.format("Lua VM %.1f MiB", collectgarbage("count") / 1024)
-        local pool = GetTotalUserAddOnMemoryPoolUsageMB()
-        local addonCpu = GetTotalUserAddOnCPUTimeUsedLastFrameMS()
-        if pool > 0 then memory = memory .. string.format(" · Add-on pool %.1f MB", pool) end
-        if addonCpu > 0 then memory = memory .. string.format(" · Add-on CPU %.2f ms/frame", addonCpu) end
-        lines[#lines + 1] = memory
         client:SetText(table.concat(lines, "\n"))
     end
 
@@ -221,14 +220,19 @@ local function StartOverlay(panelData)
         end
     end
 
-    local function RefreshReadout()
-        headline:SetText(string.format("%.0f FPS    %d ms ping", GetFramerate(), GetLatency()))
+    local function RefreshReadout(now)
+        local ping = GetLatency()
+        headline:SetText(string.format("%.0f FPS    %d ms ping", GetFramerate(), ping))
         local avg, p95, p99, worst, slow, hitches, count = sampler.Read()
         if avg then
             stats:SetText(string.format("15s avg %.1f FPS  ·  p95 %s / p99 %s ms\nWorst %.1f ms  ·  %d slow (>33 ms)  ·  %d hitches (>50 ms)\n%d frames sampled",
                 avg, FormatPercentile(p95), FormatPercentile(p99), worst, slow, hitches, count))
         else
             stats:SetText("Sampling frame times…")
+        end
+        if prefs.mode == "full" then
+            graphs.Sample(now, avg, p95 and math.min(p95, LAST_BIN - 1) * BIN_WIDTH_MS,
+                p99 and math.min(p99, LAST_BIN - 1) * BIN_WIDTH_MS, ping)
         end
     end
 
@@ -242,7 +246,7 @@ local function StartOverlay(panelData)
         end
         if now >= nextRead then
             nextRead = now + 500
-            RefreshReadout()
+            RefreshReadout(now)
             RefreshAnchor()
         end
         if prefs.mode == "full" and now >= nextClientRead then
@@ -253,10 +257,11 @@ local function StartOverlay(panelData)
 
     local function RefreshDisplay()
         local full = prefs.mode == "full"
+        graphs.control:SetHidden(not full)
         client:SetHidden(not full)
         hardwareHeading:SetHidden(not full or not computerText)
         hardware:SetHidden(not full or not computerText)
-        panel:SetHeight(full and (computerText and (242 + computerRows * 20) or 194) or 110)
+        panel:SetHeight(full and (computerText and (clientTop + 93 + computerRows * 20) or clientTop + 59) or 110)
         if shown and prefs.mode ~= "off" then RefreshAnchor() end
         panel:SetHidden(not shown or prefs.mode == "off")
         local active = shown and prefs.mode ~= "off"
@@ -283,6 +288,7 @@ local function StartOverlay(panelData)
     HUD_SCENE:AddFragment(fragment)
     HUD_UI_SCENE:AddFragment(fragment)
     performance.overlayFragment = fragment
+    CALLBACK_MANAGER:FireCallbacks("GeurtsESOBeastPerformanceOverlayAvailable")
 
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_GAME_FOCUS_CHANGED, function(_, hasFocus)
         focused = hasFocus
@@ -294,6 +300,7 @@ local function StartOverlay(panelData)
         local command = input:match("^%s*(%S*)"):lower()
         if command == "reset" then
             ResetSample()
+            graphs.Reset()
         elseif command == "full" or command == "compact" or command == "off" then
             prefs.mode = command
             ResetSample()

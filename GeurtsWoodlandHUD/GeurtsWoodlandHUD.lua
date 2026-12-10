@@ -4961,9 +4961,14 @@ function groupLayout:LayoutCommands(width, height)
     if showTimer then self.commandWait:SetWidth(waitWidth) end
 end
 
+local function HasPerformanceOverlay()
+    local performance = GeurtsESOBeast.performance
+    return performance and performance.overlayFragment ~= nil
+end
+
 function playerLayout:PerformancePanelAvailable()
     local monitor = self.performanceMonitor
-    return settings.enabled and settings.showPerformanceMonitor and monitor.presentationShown
+    return not HasPerformanceOverlay() and settings.enabled and settings.showPerformanceMonitor and monitor.presentationShown
         and self:ShowsForCombat(settings.performanceCombatVisibility)
 end
 
@@ -6427,7 +6432,7 @@ function playerLayout:ApplyModeVisibility()
     local monitor = self.performanceMonitor
     local visible = self:PerformancePanelAvailable() and not self:PanelHidden("performance")
     local hideNative = not not (locked and settings.hideDefaultPerformanceMeterInGeurtsy
-        or not locked and settings.hideDefaultPerformanceMeter and visible)
+        or not locked and settings.hideDefaultPerformanceMeter and (visible or HasPerformanceOverlay()))
     if PERFORMANCE_METER_FRAGMENT and monitor.hidesNative ~= hideNative then
         PERFORMANCE_METER_FRAGMENT:SetHiddenForReason(ADDON, hideNative, 0, 0)
         monitor.hidesNative = hideNative
@@ -6740,6 +6745,7 @@ function playerLayout:BindPanelPositions()
     local function LayoutMinimapStack() self:LayoutMinimapStack() end
     CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastMinimapAvailable", LayoutMinimapStack)
     CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastMinimapLayoutChanged", LayoutMinimapStack)
+    CALLBACK_MANAGER:RegisterCallback("GeurtsESOBeastPerformanceOverlayAvailable", function() self:ApplyModeVisibility() end)
 end
 
 function playerLayout:StopGamePanelMotion()

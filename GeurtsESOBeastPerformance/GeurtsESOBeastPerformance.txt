@@ -2,8 +2,8 @@
 ## Description: Live performance HUD, tuning with /esoperformance, and detailed Video tooltips.
 ## Author: Geurtsy
 ## APIVersion: 101051 101052
-## Version: 1.2.0
-## AddOnVersion: 120
+## Version: 1.3.0
+## AddOnVersion: 130
 ## OptionalDependsOn: LibDebugLogger
 ## SavedVariables: GeurtsESOBeastPerformanceVerboseLog GeurtsESOBeastPerformanceWizardSaved GeurtsESOBeastPerformanceHudSaved
 
@@ -11,6 +11,7 @@ GeurtsESOBeastLog.lua
 VideoSettings.lua
 PerformanceTuning.lua
 ComputerProfile.lua
+PerformanceGraphs.lua
 PerformanceOverlay.lua
 PerformanceWizard.lua
 GeurtsESOBeastPerformance.lua
