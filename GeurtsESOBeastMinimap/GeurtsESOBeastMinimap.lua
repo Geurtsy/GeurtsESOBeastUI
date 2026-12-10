@@ -2401,10 +2401,13 @@ local function OnLoad(_, name)
         questWorldGuides.jumpRecovering = true
         ResumeRendering()
     end)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_LINKED_WORLD_POSITION_CHANGED, function()
-        trace.Event("linked-world-position-changed", "active", playerActive, "jump-pending", jumpPending)
-        if playerActive and not jumpPending then ResetWorldGuides() end
-    end)
+    for _, event in ipairs({EVENT_LINKED_WORLD_POSITION_CHANGED, EVENT_PLAYER_TELEPORTED_LOCALLY}) do
+        EVENT_MANAGER:RegisterForEvent(addonName, event, function(eventCode)
+            local name = eventCode == EVENT_PLAYER_TELEPORTED_LOCALLY and "player-teleported-locally" or "linked-world-position-changed"
+            trace.Event(name, "active", playerActive, "jump-pending", jumpPending)
+            if playerActive and not jumpPending then ResetWorldGuides() end
+        end)
+    end
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_SCREEN_RESIZED, function()
         FinishLayoutDrag(false)
         applyLayout(settings.mapSize)

@@ -248,6 +248,11 @@ local function StartDiagnostics(addon, packageName)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_LINKED_WORLD_POSITION_CHANGED, function()
         Capture("linked-world-position-changed")
     end)
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_TELEPORTED_LOCALLY, function()
+        -- A local teleport can leave the loading flags unchanged while position data catches up.
+        trace.Event("player-teleported-locally", "last-zone", lastKnownZone,
+            "transition", transition and transitionId or 0, "world-suspended", worldSuspended)
+    end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_START_FAST_TRAVEL_INTERACTION, function(_, nodeIndex)
         Capture("fast-travel-opened", "node", nodeIndex)
     end)
