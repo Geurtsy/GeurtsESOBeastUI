@@ -366,8 +366,36 @@ internal static class CrashEvidenceChecks
             new EsoLoadingEvent(disconnectedAt, "ServerDisconnected"),
         ]), "The timeline lost or misattributed a loading event or disconnect.");
 
+        var tail = Path.Combine(bundle, "interface.tail.log");
+        var secondShownAt = disconnectedAt.AddSeconds(1);
+        File.WriteAllLines(tail,
+        [
+            Line(disconnectedAt, "OnDisconnectedFromServer"),
+            Line(secondShownAt, "Show"),
+        ]);
+        File.SetLastWriteTimeUtc(tail, secondShownAt.UtcDateTime);
+        CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit,
+            hang: new EsoApplicationHang(exit.ProcessId, exit.StartedAt, secondShownAt));
+        entries = JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(path));
+        Require(entries is not null && entries.SequenceEqual(
+        [
+            new EsoLoadingEvent(shownAt, "LoadingScreenShown"),
+            new EsoLoadingEvent(loadedAt, "SystemsLoaded"),
+            new EsoLoadingEvent(disconnectedAt, "ServerDisconnected"),
+            new EsoLoadingEvent(secondShownAt, "LoadingScreenShown"),
+        ]), "A newer interface tail erased earlier loading markers or duplicated an overlapping marker.");
+
+        File.Delete(source);
+        File.Delete(Path.Combine(bundle, "interface.log"));
+        File.WriteAllLines(tail, [Line(secondShownAt.AddSeconds(1), "Waiting On: fixture")]);
+        File.SetLastWriteTimeUtc(tail, secondShownAt.AddSeconds(1).UtcDateTime);
+        CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit,
+            reporter: new EsoReporterObservation(secondShownAt, "fixture", null));
+        Require(JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(path))?.SequenceEqual(entries!) == true,
+            "An updated interface tail without milestones erased the validated timeline.");
+
         CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit, logCutoff: disconnectedAt.AddSeconds(-1));
-        Require(!File.Exists(path) && File.Exists(Path.Combine(bundle, "after-session-interface.log")),
+        Require(!File.Exists(path) && File.Exists(Path.Combine(bundle, "after-session-interface.tail.log")),
             "A reclassified native log still had a loading timeline attributed to the matched session.");
         Console.WriteLine("Passed: preserved loading and disconnect markers inside the matched ESO session only");
     }

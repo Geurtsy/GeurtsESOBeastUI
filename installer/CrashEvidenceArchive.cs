@@ -214,19 +214,29 @@ internal static class CrashEvidenceArchive
 
     private static bool WriteLoadingTimeline(string bundle, DateTimeOffset startedAt, DateTime latestLog)
     {
-        var target = Path.Combine(bundle, LoadingTimelineRecord);
+        var target = new FileInfo(Path.Combine(bundle, LoadingTimelineRecord));
+        var endedAt = new DateTimeOffset(latestLog);
+        var previous = EsoLoadingTimeline.ReadSaved(target, startedAt, endedAt);
+        var events = new List<EsoLoadingEvent>(previous);
+        var writtenAt = previous.Length > 0 ? target.LastWriteTimeUtc : startedAt.UtcDateTime;
         var fullLog = Path.Combine(bundle, "interface.log");
-        var source = new[] { fullLog, TailPath(fullLog) }.Select(path => new FileInfo(path))
-            .Where(file => file.Exists && InTimeRange(file, startedAt.UtcDateTime, latestLog))
-            .MaxBy(file => file.LastWriteTimeUtc);
-        if (source is not null)
+        foreach (var source in new[] { fullLog, TailPath(fullLog) }.Select(path => new FileInfo(path))
+            .Where(file => file.Exists && InTimeRange(file, startedAt.UtcDateTime, latestLog)))
         {
-            var events = EsoLoadingTimeline.Read(source.FullName, startedAt, new DateTimeOffset(latestLog));
-            if (events.Count > 0)
-                return WriteRecord(target, stream => JsonSerializer.Serialize(stream, events), source.LastWriteTimeUtc, overwrite: true);
+            var markers = EsoLoadingTimeline.Read(source.FullName, startedAt, endedAt);
+            if (markers.Count == 0) continue;
+            events.AddRange(markers);
+            if (source.LastWriteTimeUtc > writtenAt) writtenAt = source.LastWriteTimeUtc;
         }
-        if (!File.Exists(target)) return false;
-        File.Delete(target);
+
+        if (events.Count > 0)
+        {
+            var recent = events.Distinct().OrderBy(item => item.Timestamp).TakeLast(EsoLoadingTimeline.EventLimit).ToArray();
+            if (previous.SequenceEqual(recent)) return false;
+            return WriteRecord(target.FullName, stream => JsonSerializer.Serialize(stream, recent), writtenAt, overwrite: true);
+        }
+        if (!target.Exists) return false;
+        target.Delete();
         return true;
     }
 
