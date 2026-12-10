@@ -21,5 +21,6 @@
     <Compile Include="../../installer/EsoProcessExitMonitor.cs" Link="EsoProcessExitMonitor.cs" />
     <Compile Include="../../installer/EsoLauncherExit.cs" Link="EsoLauncherExit.cs" />
     <Compile Include="../../installer/EsoLoadingTimeline.cs" Link="EsoLoadingTimeline.cs" />
+    <Compile Include="../../installer/EsoNativeCrashContext.cs" Link="EsoNativeCrashContext.cs" />
   </ItemGroup>
 </Project>

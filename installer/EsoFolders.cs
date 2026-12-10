@@ -12,12 +12,12 @@ internal static class EsoFolders
     internal static string? DetectAddOns(IEnumerable<string> documentRoots) =>
         DetectAddOns(documentRoots, Profiles);
 
-    private static string? DetectAddOns(IEnumerable<string> documentRoots, string[] profiles, int requiredEvidence = 1) =>
+    private static string? DetectAddOns(IEnumerable<string> documentRoots, string[] profiles, bool forCrash = false) =>
         documentRoots.Where(Path.IsPathFullyQualified)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .SelectMany((documents, priority) => profiles.Select(profile => GetCandidate(
                 Path.Combine(documents, GameFolder, profile), priority)))
-            .Where(candidate => candidate.Evidence >= requiredEvidence)
+            .Where(candidate => forCrash ? HasCrashProfile(Path.GetDirectoryName(candidate.AddOns)!) : candidate.Evidence > 0)
             .OrderByDescending(candidate => candidate.Evidence)
             .ThenBy(candidate => candidate.Priority)
             .ThenByDescending(candidate => candidate.LastUsed)
@@ -36,16 +36,18 @@ internal static class EsoFolders
         var testClient = clientChannel == ClientChannel.Test;
         var configuredProfile = configured is null ? null : Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(configured));
         var configuredForTest = string.Equals(Path.GetFileName(configuredProfile), "pts", StringComparison.OrdinalIgnoreCase);
-        if (configuredProfile is not null && testClient == configuredForTest
-            && File.Exists(Path.Combine(configuredProfile, "UserSettings.txt")))
+        if (configuredProfile is not null && testClient == configuredForTest && HasCrashProfile(configuredProfile))
             return configured;
 
         var gameSettings = configuredProfile is null ? null : Path.GetDirectoryName(configuredProfile);
         var preferredDocuments = string.Equals(Path.GetFileName(gameSettings), GameFolder, StringComparison.OrdinalIgnoreCase)
             ? Path.GetDirectoryName(gameSettings) : null;
         var roots = preferredDocuments is null ? documentRoots : documentRoots.Prepend(preferredDocuments);
-        return DetectAddOns(roots, testClient ? ["pts"] : Profiles, requiredEvidence: UserSettingsEvidence);
+        return DetectAddOns(roots, testClient ? ["pts"] : Profiles, forCrash: true);
     }
+
+    private static bool HasCrashProfile(string profile) =>
+        File.Exists(Path.Combine(profile, "UserSettings.txt")) || Directory.Exists(Path.Combine(profile, "Errors"));
 
     internal static bool CouldShareCrashProfile(string? firstGame, string? secondGame)
     {

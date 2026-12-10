@@ -16,6 +16,7 @@ internal static class CrashEvidenceArchive
     private const string LauncherExitRecord = "launcher-exit.json";
     private const string InstalledAddonsRecord = "installed-addons.json";
     private const string LoadingTimelineRecord = "loading-timeline.json";
+    private const string NativeCrashRecord = "native-crash.json";
     private const string PreviousSessionPrefix = "previous-session-";
     private const string AfterSessionPrefix = "after-session-";
     private const int BundleLimit = 12;
@@ -62,10 +63,25 @@ internal static class CrashEvidenceArchive
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime, startedAt?.UtcDateTime);
         if (written > 0)
         {
+            if (WriteNativeCrashContext(bundle)) written++;
             if (startedAt is { } started && WriteLoadingTimeline(bundle, started, latestLog)) written++;
             PruneBundles(archiveRoot);
         }
         return written;
+    }
+
+    private static bool WriteNativeCrashContext(string bundle)
+    {
+        var contexts = new DirectoryInfo(bundle).EnumerateFiles("*.extra").Where(IsReporterFile)
+            .OrderBy(file => file.Name, StringComparer.Ordinal)
+            .Select(file => new { Source = file.Name, Context = EsoNativeCrashContext.Read(file) })
+            .Where(item => item.Context is not null).ToArray();
+        if (contexts.Length == 0) return false;
+        var target = Path.Combine(bundle, NativeCrashRecord);
+        var json = JsonSerializer.SerializeToUtf8Bytes(contexts);
+        if (File.Exists(target) && new FileInfo(target).Length == json.Length && File.ReadAllBytes(target).AsSpan().SequenceEqual(json))
+            return false;
+        return WriteRecord(target, stream => stream.Write(json), overwrite: true);
     }
 
     private static bool WriteLoadingTimeline(string bundle, DateTimeOffset startedAt, DateTime latestLog)
@@ -123,7 +139,7 @@ internal static class CrashEvidenceArchive
             "AddOns", StringComparison.OrdinalIgnoreCase)) return 0;
 
         var profile = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(addOnsPath));
-        if (profile is null || !File.Exists(Path.Combine(profile, "UserSettings.txt"))) return 0;
+        if (profile is null) return 0;
 
         var written = 0;
         var recentSavedHistory = utc.AddHours(-4);
@@ -152,6 +168,7 @@ internal static class CrashEvidenceArchive
             }
         }
 
+        if (!File.Exists(Path.Combine(profile, "UserSettings.txt"))) return written;
         foreach (var (relative, retainTail) in SessionFiles)
         {
             var file = new FileInfo(Path.Combine(profile, relative));
@@ -395,6 +412,7 @@ internal static class CrashEvidenceArchive
                         || file.Name.Equals(LauncherExitRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(InstalledAddonsRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(LoadingTimelineRecord, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(NativeCrashRecord, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => IsSessionLogName(file.Name, AddonLogName(addon)))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         IsSessionLogName(file.Name, Path.GetFileName(source.Path))

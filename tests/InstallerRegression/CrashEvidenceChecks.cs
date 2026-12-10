@@ -11,6 +11,7 @@ internal static class CrashEvidenceChecks
         CheckSavedHistorySession(Path.Combine(root, "saved-history-session"));
         CheckLongSessionSavedHistory(Path.Combine(root, "long-session-saved-history"));
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
+        CheckNativeStartupCrash(Path.Combine(root, "native-startup-crash"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
         CheckCrashLogProfiles(Path.Combine(root, "crash-log-profiles"));
@@ -974,6 +975,62 @@ internal static class CrashEvidenceChecks
         Require(File.ReadAllText(Path.Combine(bundle, Path.GetFileName(extra))) == "late metadata", "Late metadata was lost.");
         Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0, "Unchanged reporter files were recopied.");
         Console.WriteLine("Passed: retained the completed dump and metadata written after native dump cleanup");
+    }
+
+    private static void CheckNativeStartupCrash(string root)
+    {
+        var profile = Path.Combine(root, "Documents", "Elder Scrolls Online", "live");
+        var errors = Directory.CreateDirectory(Path.Combine(profile, "Errors")).FullName;
+        var archive = Path.Combine(root, "archive");
+        var game = Path.Combine(root, "The Elder Scrolls Online", "game", "client", "eso64.exe");
+        var occurredAt = new DateTimeOffset(2026, 12, 10, 20, 0, 12, TimeSpan.FromHours(8));
+        var startedAt = occurredAt.AddSeconds(-13);
+        var reportName = Guid.NewGuid().ToString("D") + ".extra";
+        var source = Path.Combine(errors, reportName);
+        File.WriteAllText(source, """
+            [reporter]
+            version = 0.01
+            [extra]
+            ProductName = eso
+            Version = eso.live.12.1.7.3318083
+            exe.buildnum = 3318083
+            client.mode = teleload
+            client.renderertype = D3D11
+            client.timestamp = 2026-12-10T20:00:12.000+08:00 -frme 12-
+            client.session_start_timestamp = 2026-12-10T19:59:59.000+08:00
+            client.uptime = 13.2
+            client.time_since_load = 2
+            gfx.description = 32.0.16.3020
+            char.account = private-account-fixture
+            computer.name = private-device-fixture
+            data.dir = C:/private-installation-fixture
+            login.address = 192.0.2.10
+            [other]
+            client.mode = ignored-mode
+            """);
+        File.SetLastWriteTimeUtc(source, occurredAt.UtcDateTime);
+        var documents = Path.Combine(root, "Documents");
+        var addOns = EsoFolders.ResolveCrashAddOns(null, game, [documents]);
+        Require(addOns == Path.Combine(profile, "AddOns"), "Crash discovery skipped a fresh profile containing only native error files.");
+        Require(EsoFolders.DetectAddOns([documents]) is null, "The add-on updater treated a crash-only folder as a complete profile.");
+
+        Require(CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 2, "The native report or its context summary was lost.");
+        var bundle = Directory.GetDirectories(archive).Single();
+        var json = File.ReadAllText(Path.Combine(bundle, "native-crash.json"));
+        using var summary = JsonDocument.Parse(json);
+        var report = summary.RootElement[0];
+        var context = report.GetProperty("Context");
+        Require(report.GetProperty("Source").GetString() == reportName && File.Exists(Path.Combine(bundle, reportName)) &&
+            context.GetProperty("Mode").GetString() == "teleload" && context.GetProperty("Build").GetInt32() == 3318083 &&
+            context.GetProperty("ClientTimestamp").GetDateTimeOffset() == occurredAt &&
+            context.GetProperty("SessionStartedAt").GetDateTimeOffset() == startedAt &&
+            context.GetProperty("UptimeSeconds").GetDouble() == 13.2d &&
+            context.GetProperty("SecondsSinceLoad").GetDouble() == 2d,
+            "Native crash context did not preserve the source, phase, build, and client timing.");
+        Require(!json.Contains("private-", StringComparison.Ordinal) && !json.Contains("192.0.2.10", StringComparison.Ordinal) &&
+            CrashEvidenceArchive.Capture(addOns, occurredAt, archive) == 0,
+            "The native context included private raw fields or was rewritten on an unchanged retry.");
+        Console.WriteLine("Passed: captured native ESO crash context before the game created UserSettings.txt");
     }
 
     private static void CheckHangAndExitRecords(string root)
