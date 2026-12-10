@@ -11,6 +11,7 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
     private static readonly Version FirstSelfUpdatingInstaller = new(1, 0, 5, 0);
     internal const string WatcherMutex = @"Local\GeurtsESOBeastUI.UpdateWatcher";
     private const string RegistrationMutex = @"Local\GeurtsESOBeastUI.UpdateRegistration";
+    private const string LogMutex = @"Local\GeurtsESOBeastUI.UpdaterLog";
     internal static readonly string DataDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
     private static readonly string SettingsFile = Path.Combine(DataDirectory, "settings.json");
@@ -183,8 +184,14 @@ internal sealed record UpdaterSettings(string? AddOnsPath, bool AutoUpdate, bool
     {
         try
         {
-            Directory.CreateDirectory(DataDirectory);
-            File.AppendAllText(LogFile, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} {message}{Environment.NewLine}");
+            using var loggingLock = new Mutex(false, LogMutex);
+            if (!TryAcquire(loggingLock, TimeSpan.FromSeconds(2))) return;
+            try
+            {
+                Directory.CreateDirectory(DataDirectory);
+                File.AppendAllText(LogFile, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} {message}{Environment.NewLine}");
+            }
+            finally { loggingLock.ReleaseMutex(); }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
