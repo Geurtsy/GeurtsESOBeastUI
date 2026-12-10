@@ -564,17 +564,28 @@ local function CreateSlider(column, caption, setting, minimum, setStep, getToolt
     sliderControls[setting] = {track = track, slider = slider, plus, title, minus}
 end
 
+local function CanOpenMap()
+    return renderingReady and not jumpPending and IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
+end
+
 local function OpenMap(questIndex)
+    if not CanOpenMap() then
+        trace.Event("open-map-skipped", "reason", "world-unavailable", "quest", questIndex ~= nil)
+        return
+    end
     trace.Event("open-map", "quest", questIndex ~= nil)
-    if not renderingReady then return end
     local requestUntil = GetFrameTimeMilliseconds() + 900
     pauseUntil = requestUntil
     if questIndex and IsValidQuestIndex(questIndex) then
         ZO_WorldMap_ShowQuestOnMap(questIndex)
         zo_callLater(function()
-            if renderingReady and pauseUntil == requestUntil and not ZO_WorldMap_IsWorldMapShowing() then
-                ZO_WorldMap_ShowWorldMap()
+            if pauseUntil ~= requestUntil then return end
+            -- The loading screen can appear before the minimap's next update.
+            if not CanOpenMap() then
+                trace.Event("open-map-fallback-skipped", "reason", "world-unavailable")
+                return
             end
+            if not ZO_WorldMap_IsWorldMapShowing() then ZO_WorldMap_ShowWorldMap() end
         end, 300)
     else
         ZO_WorldMap_ShowWorldMap()
