@@ -158,7 +158,7 @@ local function FindWorldMapWaypointWayshrine(mapId, x, y)
     return closest, name
 end
 
-local function SelectWaypointMap(mapId, floor)
+local function SelectMapFloor(mapId, floor)
     if GetCurrentMapId() ~= mapId then
         if SetMapToMapId(mapId) == SET_MAP_RESULT_FAILED or GetCurrentMapId() ~= mapId then return false end
     end
@@ -176,7 +176,7 @@ function travel.OpenWaypoint(point)
         return
     end
     local previousMap, previousFloor = GetCurrentMapId(), GetMapFloorInfo()
-    local selected = not point or (SelectWaypointMap(point.mapId, point.floor)
+    local selected = not point or (SelectMapFloor(point.mapId, point.floor)
         and (not point.tileKey or GetMapTileTexture(1) == point.tileKey))
     local mapId, x, y
     if selected then
@@ -199,7 +199,7 @@ function travel.OpenWaypoint(point)
             node, name = FindNearestWayshrine(mapId, x, y)
         end
     end
-    if not SelectWaypointMap(previousMap, previousFloor) then
+    if not SelectMapFloor(previousMap, previousFloor) then
         trace.Event("waypoint-lookup-blocked", "reason", "map-restore-failed", "map", previousMap, "floor", previousFloor or 0)
         CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
         return
@@ -219,25 +219,32 @@ function travel.OpenWaypoint(point)
     end
 end
 
+local function HasLookupMap(request)
+    return GetCurrentMapId() == request.mapId and GetMapFloorInfo() == request.floor
+        and GetMapTileTexture(1) == request.tileKey
+end
+
 local function ClearLookup()
     local request = pending
     pending = nil
-    if not request then return end
+    if not request then return true end
     if request.timer then zo_removeCallLater(request.timer) end
-    if not request.origin then return end
+    if not request.origin then return true end
     if request.task then CancelRequestJournalQuestConditionAssistance(request.task) end
     if not IsWorldReady() then
         trace.Event("wayshrine-map-restore-skipped", "reason", "world-transition", "map", request.mapId)
-        return
+        return false
     end
-    if request.mapId ~= GetCurrentMapId() then return end
-    if request.mapId ~= request.previousMap and SetMapToMapId(request.previousMap) == SET_MAP_RESULT_FAILED then
+    if not HasLookupMap(request) then
+        trace.Event("wayshrine-map-restore-skipped", "reason", "map-changed", "map", request.mapId, "floor", request.floor or 0)
+        return false
+    end
+    if not SelectMapFloor(request.previousMap, request.previousFloor) then
+        trace.Event("wayshrine-map-restore-skipped", "reason", "map-restore-failed", "map", request.previousMap, "floor", request.previousFloor or 0)
         CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
-        return
+        return false
     end
-    if request.previousFloor and request.previousFloor > 0 and GetMapFloorInfo() ~= request.previousFloor then
-        SetMapFloor(request.previousFloor)
-    end
+    return true
 end
 
 local function ScheduleLookup(request, resolve, delay)
@@ -254,10 +261,15 @@ local function ResolveDestination(request)
         ClearLookup()
         return
     end
+    if not HasLookupMap(request) then
+        trace.Event("recall-lookup-canceled", "reason", "map-changed", "map", request.mapId, "floor", request.floor or 0)
+        ClearLookup()
+        return
+    end
     local ping = ZO_WorldMap_GetQuestPingData()
     local mapShowing = ZO_WorldMap_IsWorldMapShowing()
     if not IsValidQuestIndex(request.index) or GetJournalQuestId(request.index) ~= request.id
-        or GetCurrentMapId() ~= request.mapId or not ping or ping.questIndex ~= request.index
+        or not ping or ping.questIndex ~= request.index
         or (request.sawMap and not mapShowing) or ZO_Dialogs_IsShowingDialog() then
         ClearLookup()
         return
@@ -292,6 +304,7 @@ local function OpenRecall(questIndex, questId)
     if not ping or ping.questIndex ~= questIndex then return end
     local request = {
         index = questIndex, id = questId, mapId = GetCurrentMapId(),
+        floor = GetMapFloorInfo(), tileKey = GetMapTileTexture(1),
         deadline = GetFrameTimeMilliseconds() + LOOKUP_TIMEOUT_MS,
     }
     pending = request
@@ -349,16 +362,24 @@ local function FinishShrineLookup(request, x, y)
         CloseShrineSession(false)
         return
     end
+    if not HasLookupMap(request) then
+        trace.Event("wayshrine-lookup-canceled", "reason", "map-changed", "map", request.mapId, "floor", request.floor or 0)
+        CloseShrineSession(false)
+        return
+    end
     trace.Event("wayshrine-lookup-finished", "has-location", x ~= nil and y ~= nil)
     local validQuest = IsValidQuestIndex(request.index) and GetJournalQuestId(request.index) == request.id
     local canResolve = validQuest and ActiveWayshrine() == request.origin and CanTravel()
-        and GetCurrentMapId() == request.mapId and not ZO_Dialogs_IsShowingDialog()
+        and not ZO_Dialogs_IsShowingDialog()
     local node, name
     if canResolve then
         if not x then x, y = ReadQuestPOI(request.index) end
         if x then node, name = FindNearestWayshrine(request.mapId, x, y) end
     end
-    ClearLookup()
+    if not ClearLookup() then
+        CloseShrineSession(false)
+        return
+    end
     if canResolve then
         if node then
             if ConfirmTravel(node, name, GetJournalQuestName(request.index), request.origin, request.session) then
@@ -379,6 +400,7 @@ local function OpenFromWayshrine(questIndex, questId, origin, session)
     local found, step, condition = SetMapToObjective(questIndex)
     local request = {
         origin = origin, session = session, index = questIndex, id = questId, mapId = GetCurrentMapId(),
+        floor = GetMapFloorInfo(), tileKey = GetMapTileTexture(1),
         previousMap = previousMap, previousFloor = previousFloor,
     }
     pending = request
