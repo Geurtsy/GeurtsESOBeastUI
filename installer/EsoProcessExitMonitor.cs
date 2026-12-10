@@ -156,8 +156,14 @@ internal sealed class EsoProcessExitMonitor : IDisposable
     {
         var key = (identity.ProcessId, identity.StartedAt.LocalDateTime.Ticks);
         if (tracked.TryGetValue(key, out var client)) return client.SamplesBefore(eventAt);
-        return exited.TryGetValue(key, out var stopped) ? WithinSampleWindow(stopped.Samples, eventAt) : [];
+        if (!exited.TryGetValue(key, out var stopped)) return [];
+        // Windows can publish a fault after the process has already exited.
+        var sampleCutoff = eventAt < stopped.ExitedAt ? eventAt : stopped.ExitedAt;
+        return WithinSampleWindow(stopped.Samples, sampleCutoff);
     }
+
+    internal EsoApplicationError? WithFaultSamples(EsoApplicationError? fault) =>
+        fault is null ? null : fault with { RecentSamples = SamplesBefore(fault.Process, fault.OccurredAt) };
 
     private static EsoProcessSample[] WithinSampleWindow(IEnumerable<EsoProcessSample> samples, DateTimeOffset eventAt) =>
         samples.Where(sample => sample.SampledAt <= eventAt && eventAt - sample.SampledAt <= SampleWindow).ToArray();

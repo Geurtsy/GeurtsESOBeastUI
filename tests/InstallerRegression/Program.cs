@@ -3,6 +3,12 @@ using System.Net;
 using System.Security.Cryptography;
 using GeurtsESOBeastUI;
 
+if (args is ["--process-sample-fixture"])
+{
+    Console.ReadLine();
+    return;
+}
+
 if (args.Length != 6)
     throw new ArgumentException("Provide the HUD, Minimap and Build Snapshot ZIP paths and versions.");
 

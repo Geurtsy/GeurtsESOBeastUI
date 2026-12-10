@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Globalization;
+using System.Diagnostics;
 using GeurtsESOBeastUI;
 
 internal static class CrashEvidenceChecks
@@ -15,6 +16,7 @@ internal static class CrashEvidenceChecks
         CheckInstalledAddonSnapshot(Path.Combine(root, "installed-addon-snapshot"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
+        CheckLateFaultProcessSamples(Path.Combine(root, "late-fault-samples"));
         CheckWindowsReport(Path.Combine(root, "windows-report"));
         CheckLauncherExit(Path.Combine(root, "launcher-exit"));
         CheckReporterOnly(Path.Combine(root, "reporter-only"));
@@ -207,6 +209,55 @@ internal static class CrashEvidenceChecks
         Require(EsoApplicationError.Read(fields, occurredAt) is { FaultModule: null, FaultOffset: null },
             "An invalid fault offset or full module path entered local metadata.");
         Console.WriteLine("Passed: captured and matched Windows ESO fault records without a WER report");
+    }
+
+    private static void CheckLateFaultProcessSamples(string root)
+    {
+        var startInfo = new ProcessStartInfo(Environment.ProcessPath!)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+        };
+        if (Path.GetFileNameWithoutExtension(startInfo.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            startInfo.ArgumentList.Add(typeof(CrashEvidenceChecks).Assembly.Location);
+        startInfo.ArgumentList.Add("--process-sample-fixture");
+        using var child = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start a fixture client.");
+        using var monitor = new EsoProcessExitMonitor();
+        try
+        {
+            var startedAt = new DateTimeOffset(child.StartTime);
+            var identity = new EsoProcessIdentity(child.Id, startedAt);
+            Require(!monitor.Observe(new HashSet<(int, long)> { (child.Id, startedAt.LocalDateTime.Ticks) }).Any()
+                && monitor.SamplesBefore(identity, DateTimeOffset.UtcNow).Length > 0,
+                "The live process fixture was not sampled.");
+            child.StandardInput.WriteLine();
+            child.StandardInput.Flush();
+            Require(child.WaitForExit(5000) && child.ExitCode == 0, "The process fixture did not exit cleanly.");
+            var exitedAt = new DateTimeOffset(child.ExitTime);
+            Require(!monitor.Observe(new HashSet<(int, long)>()).Any(), "A clean exit was classified as a failure.");
+            var faultAt = exitedAt.AddMinutes(3);
+            Require(monitor.SamplesBefore(identity, faultAt) is { Length: > 0 } samples
+                && samples.All(sample => sample.SampledAt <= exitedAt),
+                "A delayed Windows fault lost the final samples from a cleanly exited process.");
+            Require(monitor.SamplesBefore(identity with { StartedAt = startedAt.AddSeconds(1) }, faultAt).Length == 0,
+                "A delayed fault adopted samples from a different process lifetime.");
+            var fault = monitor.WithFaultSamples(new EsoApplicationError(identity, faultAt, "0xc0000005"));
+            Require(CrashEvidenceArchive.Capture(null, faultAt, root, windowsError: fault) == 1,
+                "A delayed Windows fault without an abnormal exit was not archived.");
+            var bundle = Directory.GetDirectories(root).Single();
+            using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundle, "application-error.json")));
+            var archived = evidence.RootElement.GetProperty("RecentSamples");
+            Require(archived.GetArrayLength() > 0 && archived[0].GetProperty("SampledAt").GetDateTimeOffset() <= exitedAt
+                && archived[0].GetProperty("WorkingSetBytes").GetInt64() > 0
+                && !File.Exists(Path.Combine(bundle, "process-exit.json")),
+                "The fault archive dropped its process samples or invented an abnormal exit.");
+            Console.WriteLine("Passed: retained pre-exit process samples for a delayed Windows fault");
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill();
+        }
     }
 
     private static void CheckFinalSessionLogs(string root)

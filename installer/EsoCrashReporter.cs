@@ -133,7 +133,7 @@ internal static class EsoCrashReporter
                     UpdaterSettings.Log("Windows recorded an ESO application hang. Checking for local diagnostic evidence.");
                 }
                 foreach (var item in evidence.GetPending(now))
-                    TryCaptureEvidence(settings, item, item.GetLogCutoff(recentGames.Keys));
+                    TryCaptureEvidence(settings, item, item.GetLogCutoff(recentGames.Keys), processExits);
                 while (pendingSummaries.TryPeek(out var summary) && TryQueue(summary))
                     pendingSummaries.Dequeue();
 
@@ -163,12 +163,13 @@ internal static class EsoCrashReporter
         }
     }
 
-    private static void TryCaptureEvidence(UpdaterSettings settings, EsoCrashEvidence item, DateTimeOffset? logCutoff)
+    private static void TryCaptureEvidence(UpdaterSettings settings, EsoCrashEvidence item, DateTimeOffset? logCutoff,
+        EsoProcessExitMonitor processExits)
     {
         try
         {
             if (CrashEvidenceArchive.Capture(settings.ResolveAddOnsPath(), item.OccurredAt, EvidenceRoot, item.Exit,
-                item.Hang, logCutoff, item.WindowsReportId, item.Reporter, item.WindowsError) > 0)
+                item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError)) > 0)
                 UpdaterSettings.Log("Preserved local ESO crash evidence.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

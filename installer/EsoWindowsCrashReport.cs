@@ -3,7 +3,8 @@ using System.Globalization;
 namespace GeurtsESOBeastUI;
 
 internal sealed record EsoApplicationError(EsoProcessIdentity Process, DateTimeOffset OccurredAt, string? ExceptionCode,
-    string? ApplicationVersion = null, string? FaultModule = null, string? ModuleVersion = null, string? FaultOffset = null)
+    string? ApplicationVersion = null, string? FaultModule = null, string? ModuleVersion = null, string? FaultOffset = null,
+    IReadOnlyList<EsoProcessSample>? RecentSamples = null)
 {
     internal static readonly TimeSpan ExitMatchWindow = TimeSpan.FromMinutes(2);
 
