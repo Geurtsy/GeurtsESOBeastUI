@@ -539,7 +539,8 @@ local function TravelButtonEnabled(button)
     return not button:IsControlHidden() and button:IsEnabled()
 end
 
-local function TravelUnavailableReason()
+local function TravelUnavailableReason(self)
+    if not self.watchingTravel then return "disabled" end
     if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return "world-transition" end
     if IsInGamepadPreferredMode() then return "gamepad-mode" end
 end
@@ -571,7 +572,7 @@ function panel:GetTravelView(dialog, nativeButtons)
             local pressed = pressedFor
             pressedFor = nil
             if not pressed then return end
-            local reason = TravelUnavailableReason()
+            local reason = TravelUnavailableReason(self)
             if reason or pressed ~= active or dialog.instanceId ~= pressed.instanceId or dialog.data ~= pressed.data
                 or dialog.hiding or ZO_Dialogs_FindDialog(pressed.name) ~= dialog then
                 trace.Event("travel-confirmation-click-discarded", "dialog", pressed.name, "instance", pressed.instanceId,
@@ -695,12 +696,13 @@ function panel:RestoreTravel(reason)
 end
 
 function panel:UpdateTravel()
-    trace.Sample("travel-confirmation-update")
-    local reason = TravelUnavailableReason()
+    local reason = TravelUnavailableReason(self)
     if reason then
+        trace.Sample("travel-confirmation-update-skipped", "reason", reason)
         self:RestoreTravel(reason)
         return
     end
+    trace.Sample("travel-confirmation-update")
     local dialog
     for _, name in ipairs(TRAVEL_DIALOGS) do
         dialog = ZO_Dialogs_FindDialog(name)
@@ -787,15 +789,15 @@ function panel:UpdateTravel()
     end
 end
 
-function panel:ConfigureTravel(enabled)
+function panel:ConfigureTravel(enabled, reason)
     if enabled == self.watchingTravel then return end
     trace.Event("travel-dialog", "enabled", enabled == true)
     self.watchingTravel = enabled
     if enabled then
-        self:UpdateTravel()
         EVENT_MANAGER:RegisterForUpdate(TRAVEL_UPDATE, 125, function() self:UpdateTravel() end)
+        self:UpdateTravel()
     else
         EVENT_MANAGER:UnregisterForUpdate(TRAVEL_UPDATE)
-        self:RestoreTravel("disabled")
+        self:RestoreTravel(reason or "disabled")
     end
 end

@@ -6268,6 +6268,7 @@ function playerLayout.SuspendForTransition(event)
     end
     EVENT_MANAGER:UnregisterForUpdate(transition.updateName)
     activeCharacter = false
+    playerLayout.interaction:ConfigureTravel(false, "world-transition")
     playerLayout.mode.debugCombat = nil
     playerLayout.interaction:ClosePlayerDialog()
     hud.consumables:Close()
