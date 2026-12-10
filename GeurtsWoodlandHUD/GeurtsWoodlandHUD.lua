@@ -6300,6 +6300,7 @@ function playerLayout.ResumeAfterTransition()
         playerLayout.inCombat = IsUnitInCombat(PLAYER)
         playerLayout.trace.Event("transition-resumed")
         hud.deathRecap:OnDeath()
+        playerLayout.lootLog:ResumeInventory(playerLayout.inCombat)
         UpdateRunning()
     end)
 end
@@ -6648,7 +6649,9 @@ local function CreateUI()
         Control = Control, Backdrop = Backdrop, Label = Label, Button = CreateHudButton,
         RoundPanel = matrix.RoundPanel, Color = SetThemedColor, Anchor = AnchorControl, colors = COLORS,
         Pulse = matrix.PulsePanel, pulseScale = matrix.panelPulseScale,
-    }, function() playerLayout:ExpandRightPanel("loot") end)
+    }, function() playerLayout:ExpandRightPanel("loot") end, function()
+        return activeCharacter
+    end)
     hud.chatBox:Initialize(root, settings, {
         Control = Control, Backdrop = Backdrop, Button = CreateHudButton, Label = Label, Color = SetThemedColor,
         Hover = matrix.AddButtonHover,

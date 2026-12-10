@@ -104,14 +104,19 @@ local function StorageUsage(bag, extraBag)
     return capacity > 0 and string.format("%d/%d", used, capacity) or "–"
 end
 
+local function IsWorldReady(self)
+    return self.isHudActive() and IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
+end
+
 function log:RefreshStorageReadouts()
-    if not IsPlayerActivated() or SCENE_MANAGER.isLoadingScreenShown then return false end
+    if not IsWorldReady(self) then return false end
     self.bagUsage:SetText(StorageUsage(BAG_BACKPACK))
     self.bankUsage:SetText(StorageUsage(BAG_BANK, BAG_SUBSCRIBER_BANK))
     return true
 end
 
 function log:RefreshCurrencySelection()
+    if not IsWorldReady(self) then return end
     local currencies = {}
     for _, currency in ipairs(WalletCurrencies()) do
         if self.settings.lootLogDisplayedCurrencies[currency] then
@@ -123,6 +128,10 @@ function log:RefreshCurrencySelection()
 end
 
 function log:RefreshCurrencyReadouts()
+    if not IsWorldReady(self) then
+        if self.visible then trace.Sample("currency-readouts-skipped", "reason", "world-transition") end
+        return
+    end
     for index, currency in ipairs(self.currencies) do
         local label = self.currencyLabels[index]
         if not label then
@@ -132,7 +141,9 @@ function log:RefreshCurrencyReadouts()
             label:SetDrawLayer(DL_TEXT)
             label:SetMouseEnabled(true)
             BindTooltip(label, function(owner)
-                ZO_Tooltips_ShowTextTooltip(owner, TOP, CurrencyName(owner.currency) .. ": " .. CurrencyBalance(owner.currency))
+                if IsWorldReady(self) then
+                    ZO_Tooltips_ShowTextTooltip(owner, TOP, CurrencyName(owner.currency) .. ": " .. CurrencyBalance(owner.currency))
+                end
             end)
             self.currencyLabels[index] = label
         end
@@ -401,22 +412,26 @@ function log:Record(kind, name, amount, icon, detail, link)
     return true
 end
 
-function log:RegisterEvents()
-    local function UpdateCombatState(_, inCombat)
-        -- Start a group on entry so rewards picked up after the fight stay with it.
-        if inCombat and not self.inCombat then
-            self.combatSession = self.combatSession + 1
-            trace.Sample("combat-group-started", "group", self.combatSession)
-        end
-        self.inCombat = inCombat
+function log:UpdateCombatState(inCombat)
+    -- Start a group on entry so rewards picked up after the fight stay with it.
+    if inCombat and not self.inCombat then
+        self.combatSession = self.combatSession + 1
+        trace.Sample("combat-group-started", "group", self.combatSession)
     end
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_COMBAT_STATE, UpdateCombatState)
-    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_ACTIVATED, function()
-        UpdateCombatState(nil, IsUnitInCombat("player"))
-        self:RefreshCurrencySelection()
-        if self.visible then self:RefreshStorageReadouts() end
+    self.inCombat = inCombat
+end
+
+function log:ResumeInventory(inCombat)
+    self:UpdateCombatState(inCombat)
+    self:RefreshCurrencySelection()
+    if self.visible then self:RefreshStorageReadouts() end
+    trace.Sample("inventory-readouts-resumed", "currencies", #self.currencies)
+end
+
+function log:RegisterEvents()
+    EVENT_MANAGER:RegisterForEvent(NAME, EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
+        self:UpdateCombatState(inCombat)
     end)
-    UpdateCombatState(nil, IsUnitInCombat("player"))
 
     -- Use ESO's loot-history acquisition event once for items, including stacked harvests in the craft bag.
     local function RecordItem(_, bag, slot, _, _, _, change)
@@ -719,13 +734,14 @@ function log:DockTo(anchor, width, height, expanded, insetX, top)
     self:Anchor()
 end
 
-function log:Initialize(parent, settings, style, expand)
+function log:Initialize(parent, settings, style, expand, isHudActive)
     self.settings, self.style, self.rows, self.offset = settings, style, {}, 0
+    self.isHudActive = isHudActive
     self.width, self.listHeight, self.height, self.viewEntries = WIDTH, LIST_HEIGHT, nil, {}
     settings.lootLogLimit = NormalizeLimit(settings.lootLogLimit)
     if type(settings.lootLogEntries) ~= "table" then settings.lootLogEntries = {} end
     if type(settings.lootLogDisplayedCurrencies) ~= "table" then settings.lootLogDisplayedCurrencies = {[CURT_MONEY] = true} end
-    self.currencyLabels = {}
+    self.currencies, self.currencyLabels = {}, {}
     self.entries = settings.lootLogEntries
     self.inCombat = false
     self:Trim()
@@ -878,6 +894,7 @@ function log:Initialize(parent, settings, style, expand)
     self.currencyGrid = style.Control(panel, CT_CONTROL, WIDTH - 2 * INSET, CURRENCY_ROW_HEIGHT, 0, 0)
     local currencyPicker, currencyPickerLabel
     currencyPicker, currencyPickerLabel = style.Button(panel, CURRENCY_PICKER_WIDTH, CURRENCY_ROW_HEIGHT, 0, 0, function()
+        if not IsWorldReady(self) then return end
         if IsMenuVisible() and GetMenuOwner() == currencyPicker then
             ClearMenu()
             return
@@ -894,7 +911,7 @@ function log:Initialize(parent, settings, style, expand)
     end, {rounded = true, stretch = true})
     self.currencyPicker = currencyPicker
     currencyPickerLabel:SetText("Select ▾")
-    self:RefreshCurrencySelection()
+    self:Anchor()
     self:RegisterEvents()
 end
 
