@@ -50,12 +50,13 @@ function log.For(addon, feature)
             end
         end
         local message = NormalizeMessage(table.concat(parts, " "))
+        writeSequence = writeSequence + 1
         local entry = {
             time = GetTimeStamp(),
             elapsed = GetGameTimeMilliseconds(),
+            sequence = writeSequence,
             message = message,
         }
-        writeSequence = writeSequence + 1
         writeOrder[entry] = writeSequence
         history.entries[history.next] = entry
         history.next = history.next % capacity + 1
@@ -391,6 +392,9 @@ function log.Attach(addon, history, packageName)
             history.entries[index] = nil
         else
             entry.message = NormalizeMessage(entry.message)
+            if type(entry.sequence) ~= "number" or not (entry.sequence >= 1 and entry.sequence < math.huge) then
+                entry.sequence = nil
+            end
         end
     end
     histories[addon] = history
@@ -427,6 +431,9 @@ local function IsNewer(left, right)
     if leftOrder ~= rightOrder then return leftOrder > rightOrder end
     if leftEntry.time ~= rightEntry.time then return leftEntry.time > rightEntry.time end
     if leftEntry.elapsed ~= rightEntry.elapsed then return leftEntry.elapsed > rightEntry.elapsed end
+    -- Saved entries can share both timestamps after their in-memory write order is gone.
+    local leftSequence, rightSequence = leftEntry.sequence or 0, rightEntry.sequence or 0
+    if leftSequence ~= rightSequence then return leftSequence > rightSequence end
     return left.addon < right.addon
 end
 
