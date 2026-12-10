@@ -564,11 +564,11 @@ local function CreateSlider(column, caption, setting, minimum, setStep, getToolt
     sliderControls[setting] = {track = track, slider = slider, plus, title, minus}
 end
 
-local function CanOpenMap()
-    return renderingReady and not jumpPending and IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
-end
-
 local function OpenMap(questIndex)
+    local function CanOpenMap()
+        return renderingReady and not jumpPending and IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
+    end
+
     if not CanOpenMap() then
         trace.Event("open-map-skipped", "reason", "world-unavailable", "quest", questIndex ~= nil)
         return
@@ -2374,8 +2374,8 @@ local function OnLoad(_, name)
         end
         RefreshQuestOffers()
     end)
-    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, function(event, _, questIndex)
-        InvalidateQuestObjectives(event, questIndex)
+    EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_REMOVED, function(event, _, questIndex, _, _, _, questId)
+        InvalidateQuestObjectives(event, questIndex, questId)
         RefreshQuestOffers()
     end)
     EVENT_MANAGER:RegisterForEvent(addonName, EVENT_QUEST_CONDITION_COUNTER_CHANGED, function(event, questIndex, ...)

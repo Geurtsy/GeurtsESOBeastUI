@@ -233,14 +233,13 @@ function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
 
     local function Show(selection)
         local title = selection and selection.title
-        local quest = selection and selection.quest
         clickableSelection = selection and selection.destination and selection or nil
         if title then
             if label:GetText() ~= title then label:SetText(title) end
             label:ClearAnchors()
             label:SetAnchor(BOTTOM, GuiRoot, TOPLEFT, selection.x, selection.y)
         end
-        if quest or clickableSelection then
+        if clickableSelection then
             hint:ClearAnchors()
             if title then
                 hint:SetAnchor(BOTTOM, label, TOP, 0, -1)
@@ -254,7 +253,7 @@ function worldGuide.CreateHoverLabel(parent, name, color, openDetails)
             button:SetDimensions(selection.width, selection.height)
         end
         label:SetHidden(not title)
-        hint:SetHidden(not (quest or clickableSelection))
+        hint:SetHidden(not clickableSelection)
         button:SetHidden(not clickableSelection)
     end
 
