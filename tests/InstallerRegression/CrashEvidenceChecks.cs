@@ -13,6 +13,7 @@ internal static class CrashEvidenceChecks
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
+        CheckLoadingTimeline(Path.Combine(root, "loading-timeline"));
         CheckInstalledAddonSnapshot(Path.Combine(root, "installed-addon-snapshot"));
         CheckHangAndExitRecords(Path.Combine(root, "hang-and-exit"));
         CheckApplicationErrorRecord(Path.Combine(root, "application-error"));
@@ -206,6 +207,51 @@ internal static class CrashEvidenceChecks
             && File.ReadAllText(previous) == "previous client log",
             "A log file reused by the current client was not archived with the matching exit.");
         Console.WriteLine("Passed: separated previous ESO logs while retaining files reused by the current session");
+    }
+
+    private static void CheckLoadingTimeline(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var addOns = Directory.CreateDirectory(Path.Combine(profile, "AddOns")).FullName;
+        var logs = Directory.CreateDirectory(Path.Combine(profile, "Logs")).FullName;
+        var archive = Path.Combine(root, "archive");
+        File.WriteAllText(Path.Combine(profile, "UserSettings.txt"), "fixture");
+
+        var startedAt = new DateTimeOffset(2026, 12, 10, 3, 0, 0, TimeSpan.FromHours(8));
+        var shownAt = startedAt.AddMinutes(1);
+        var loadedAt = shownAt.AddSeconds(5);
+        var disconnectedAt = loadedAt.AddMinutes(20);
+        var exit = new EsoProcessExit(42, startedAt, disconnectedAt.AddSeconds(5), 0);
+        var source = Path.Combine(logs, "interface.log");
+        string Line(DateTimeOffset time, string message) =>
+            time.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture) + " Load Screen - " + message;
+        File.WriteAllLines(source,
+        [
+            Line(startedAt.AddSeconds(-1), "OnDisconnectedFromServer"),
+            Line(shownAt, "Show"),
+            Line(shownAt, "Waiting On: fixture character name"),
+            Line(loadedAt, "Systems Loaded And Not Waiting For Teleport"),
+            Line(disconnectedAt, "OnDisconnectedFromServer"),
+            Line(disconnectedAt, "Hide"),
+            Line(exit.OccurredAt.AddSeconds(2), "Show"),
+        ]);
+        File.SetLastWriteTimeUtc(source, disconnectedAt.UtcDateTime);
+
+        CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit);
+        var bundle = Directory.GetDirectories(archive).Single();
+        var path = Path.Combine(bundle, "loading-timeline.json");
+        var entries = JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(path));
+        Require(entries is not null && entries.SequenceEqual(
+        [
+            new EsoLoadingEvent(shownAt, "LoadingScreenShown"),
+            new EsoLoadingEvent(loadedAt, "SystemsLoaded"),
+            new EsoLoadingEvent(disconnectedAt, "ServerDisconnected"),
+        ]), "The timeline lost or misattributed a loading event or disconnect.");
+
+        CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit, logCutoff: disconnectedAt.AddSeconds(-1));
+        Require(!File.Exists(path) && File.Exists(Path.Combine(bundle, "after-session-interface.log")),
+            "A reclassified native log still had a loading timeline attributed to the matched session.");
+        Console.WriteLine("Passed: preserved loading and disconnect markers inside the matched ESO session only");
     }
 
     private static void CheckApplicationErrorRecord(string archive)

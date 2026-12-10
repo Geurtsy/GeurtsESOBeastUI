@@ -15,6 +15,7 @@ internal static class CrashEvidenceArchive
     private const string ReporterObservationRecord = "reporter-observation.json";
     private const string LauncherExitRecord = "launcher-exit.json";
     private const string InstalledAddonsRecord = "installed-addons.json";
+    private const string LoadingTimelineRecord = "loading-timeline.json";
     private const string PreviousSessionPrefix = "previous-session-";
     private const string AfterSessionPrefix = "after-session-";
     private const int BundleLimit = 12;
@@ -59,8 +60,30 @@ internal static class CrashEvidenceArchive
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
         var startedAt = exit?.StartedAt ?? windowsError?.Process.StartedAt ?? hang?.StartedAt ?? reporter?.ClientStartedAt;
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime, startedAt?.UtcDateTime);
-        if (written > 0) PruneBundles(archiveRoot);
+        if (written > 0)
+        {
+            if (startedAt is { } started && WriteLoadingTimeline(bundle, started, latestLog)) written++;
+            PruneBundles(archiveRoot);
+        }
         return written;
+    }
+
+    private static bool WriteLoadingTimeline(string bundle, DateTimeOffset startedAt, DateTime latestLog)
+    {
+        var target = Path.Combine(bundle, LoadingTimelineRecord);
+        var fullLog = Path.Combine(bundle, "interface.log");
+        var source = new[] { fullLog, TailPath(fullLog) }.Select(path => new FileInfo(path))
+            .Where(file => file.Exists && InTimeRange(file, startedAt.UtcDateTime, latestLog))
+            .MaxBy(file => file.LastWriteTimeUtc);
+        if (source is not null)
+        {
+            var events = EsoLoadingTimeline.Read(source.FullName, startedAt, new DateTimeOffset(latestLog));
+            if (events.Count > 0)
+                return WriteRecord(target, stream => JsonSerializer.Serialize(stream, events), source.LastWriteTimeUtc, overwrite: true);
+        }
+        if (!File.Exists(target)) return false;
+        File.Delete(target);
+        return true;
     }
 
     private static bool CopyWindowsReport(string bundle, Guid reportId, DateTimeOffset occurredAt)
@@ -371,6 +394,7 @@ internal static class CrashEvidenceArchive
                         || file.Name.Equals(ReporterObservationRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(LauncherExitRecord, StringComparison.OrdinalIgnoreCase)
                         || file.Name.Equals(InstalledAddonsRecord, StringComparison.OrdinalIgnoreCase)
+                        || file.Name.Equals(LoadingTimelineRecord, StringComparison.OrdinalIgnoreCase)
                         || AddonLogs.Any(addon => IsSessionLogName(file.Name, AddonLogName(addon)))
                         || IsReporterFile(file) || SessionFiles.Any(source =>
                         IsSessionLogName(file.Name, Path.GetFileName(source.Path))
