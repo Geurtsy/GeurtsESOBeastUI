@@ -2205,11 +2205,12 @@ local function RegisterSettings()
 end
 
 local function OnMapPing(_, eventType, pinType, _, x, y, isOwner)
-    if pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner or IsMeasuringMap() then return end
+    if pinType ~= MAP_PIN_TYPE_PLAYER_WAYPOINT or not isOwner then return end
     if eventType == PING_EVENT_REMOVED then
+        -- Removing a waypoint needs no coordinates from LibGPS's temporary map.
         waypoint = nil
-        trace.Event("waypoint-removed")
-    elseif eventType == PING_EVENT_ADDED and RememberWaypoint(x, y) then
+        trace.Event("waypoint-removed", "measuring-map", IsMeasuringMap() == true)
+    elseif eventType == PING_EVENT_ADDED and not IsMeasuringMap() and RememberWaypoint(x, y) then
         trace.Event("waypoint-added", waypoint.mapId, "floor", waypoint.floor or 0)
     end
 end
