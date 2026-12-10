@@ -6273,7 +6273,7 @@ function playerLayout.SuspendForTransition(event)
     hud.consumables:Close()
     hud.equipmentRepair:Suspend()
     indicatorLayout.target:Forget()
-    hud.questTravel.Suspend()
+    hud.questTravel.Suspend(event)
     UpdateRunning()
     StopGroupPreview()
     StopSkillPreview()
@@ -6577,6 +6577,8 @@ local function CreateUI()
     hud.boons.Initialize(panelStyle)
     hud.questTravel.Initialize(panelStyle, function()
         return settings.enabled and settings.showWayshrineQuestPicker
+    end, function()
+        return activeCharacter
     end)
     quickslots = CreateQuickslots(playerWindow)
     hud.quickslotPicker:Initialize(root, {

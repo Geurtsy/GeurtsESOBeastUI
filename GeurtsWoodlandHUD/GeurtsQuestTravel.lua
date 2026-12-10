@@ -7,6 +7,7 @@ local LOOKUP_TIMEOUT_MS, LOOKUP_INTERVAL_MS = 3000, 100
 local NAME = "GeurtsWoodlandQuestTravel"
 local PICKER_DIALOG = "GEURTS_WOODLAND_WAYSHRINE_QUESTS"
 local pending, shrineSession, preferredQuestId
+local isHudActive
 
 local function Alert(message)
     ZO_Alert(UI_ALERT_CATEGORY_ERROR, SOUNDS.NEGATIVE_CLICK, message)
@@ -99,7 +100,7 @@ local function ActiveWayshrine()
 end
 
 local function IsWorldReady()
-    return IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
+    return isHudActive and isHudActive() and IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown
 end
 
 local function CanTravel()
@@ -204,7 +205,10 @@ local function ClearLookup()
     if request.timer then zo_removeCallLater(request.timer) end
     if not request.origin then return end
     if request.task then CancelRequestJournalQuestConditionAssistance(request.task) end
-    if not IsWorldReady() then return end
+    if not IsWorldReady() then
+        trace.Event("wayshrine-map-restore-skipped", "reason", "world-transition", "map", request.mapId)
+        return
+    end
     if request.mapId ~= GetCurrentMapId() then return end
     if request.mapId ~= request.previousMap and SetMapToMapId(request.previousMap) == SET_MAP_RESULT_FAILED then
         CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
@@ -451,7 +455,7 @@ local function RegisterPicker(style)
     shrine:SetDrawLayer(DL_TEXT)
     local _, mapLabel = style.Button(window, width - 2 * inset, 42, inset, 72, function()
         local session = window.data
-        if session and shrineSession == session and ActiveWayshrine() == session.origin
+        if session and shrineSession == session and IsWorldReady() and ActiveWayshrine() == session.origin
             and ZO_Dialogs_ReleaseDialogOnButtonPress(PICKER_DIALOG) then
             session.mode = "map"
             if SetMapToPlayerLocation() == SET_MAP_RESULT_MAP_CHANGED then
@@ -554,7 +558,8 @@ local function RegisterPicker(style)
     })
 end
 
-function travel.Initialize(style, pickerEnabled)
+function travel.Initialize(style, pickerEnabled, hudActive)
+    isHudActive = hudActive
     travel.IsPickerEnabled = pickerEnabled
     RegisterPicker(style)
     ZO_PreHook("ZO_WorldMap_ShowWorldMap", function()
@@ -594,8 +599,9 @@ function travel.Initialize(style, pickerEnabled)
     end)
 end
 
-function travel.Suspend()
-    trace.Event("transition-suspend")
+function travel.Suspend(event)
+    trace.Event("transition-suspend", "trigger", event or "activation-reset",
+        "had-lookup", pending ~= nil, "had-picker", shrineSession ~= nil)
     preferredQuestId = nil
     CloseShrineSession(false)
 end
