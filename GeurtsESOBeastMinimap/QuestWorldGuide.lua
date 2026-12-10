@@ -290,14 +290,19 @@ local function ReadJournalTasks(index, stepIndex, numConditions)
         if visible and not failed and name and name ~= "" then
             local label = name
             if maximum and maximum > 1 then label = string.format("%s (%d/%d)", name, current, maximum) end
-            if complete then label = ZO_DISABLED_TEXT:Colorize(label) end
+            if complete or (maximum and maximum > 0 and current >= maximum) then
+                label = ZO_DISABLED_TEXT:Colorize(label)
+            end
             tasks[#tasks + 1] = {name = name, label = label}
         end
     end
     return tasks
 end
 
-local function AddJournalTasks(tooltip, tasks, description, override)
+local function AddJournalTasks(tooltip, tasks, description, override, stepType)
+    if stepType == QUEST_STEP_TYPE_OR and #tasks > 1 then
+        AddJournalText(tooltip, GetString(SI_QUEST_OR_DESCRIPTION))
+    end
     for _, task in ipairs(tasks) do
         if task.label ~= task.name or (task.name ~= description and task.name ~= override) then
             AddJournalText(tooltip, task.label)
@@ -336,20 +341,18 @@ local function AddJournalDetails(tooltip, index)
     if override ~= step then AddJournalText(tooltip, override) end
     local tasks = ReadJournalTasks(index, QUEST_MAIN_STEP_INDEX,
         GetJournalQuestNumConditions(index, QUEST_MAIN_STEP_INDEX))
-    if stepType == QUEST_STEP_TYPE_OR and #tasks > 1 then
-        AddJournalText(tooltip, GetString(SI_QUEST_OR_DESCRIPTION))
-    end
-    AddJournalTasks(tooltip, tasks, step, override)
+    AddJournalTasks(tooltip, tasks, step, override, stepType)
 
     for stepIndex = QUEST_MAIN_STEP_INDEX + 1, GetJournalQuestNumSteps(index) do
-        local description, visibility, _, stepOverride, numConditions = GetJournalQuestStepInfo(index, stepIndex)
-        if visibility == QUEST_STEP_VISIBILITY_OPTIONAL or visibility == QUEST_STEP_VISIBILITY_HINT then
+        local description, visibility, stepType, stepOverride, numConditions = GetJournalQuestStepInfo(index, stepIndex)
+        local optional = visibility == QUEST_STEP_VISIBILITY_OPTIONAL
+        if stepType ~= QUEST_STEP_TYPE_END and (optional or visibility == QUEST_STEP_VISIBILITY_HINT) then
             local details = ReadJournalTasks(index, stepIndex, numConditions)
             if (description and description ~= "") or (stepOverride and stepOverride ~= "") or #details > 0 then
-                AddJournalHeading(tooltip, visibility == QUEST_STEP_VISIBILITY_OPTIONAL and "Optional Objective" or "Hint")
+                AddJournalHeading(tooltip, optional and "Optional Objective" or "Hint")
                 AddJournalText(tooltip, description)
                 if stepOverride ~= description then AddJournalText(tooltip, stepOverride) end
-                AddJournalTasks(tooltip, details, description, stepOverride)
+                AddJournalTasks(tooltip, details, description, stepOverride, stepType)
             end
         end
     end
