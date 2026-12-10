@@ -194,6 +194,11 @@ local function CombatDividerSpace(entries, index)
     elseif entry.character and previous.character and entry.character ~= previous.character then
         return DIVIDER_SPACE
     end
+    local zone, previousZone = entry.zone, previous.zone
+    if type(zone) == "string" and zone ~= "" and type(previousZone) == "string"
+        and previousZone ~= "" and zone ~= previousZone then
+        return DIVIDER_SPACE
+    end
     return 0
 end
 
