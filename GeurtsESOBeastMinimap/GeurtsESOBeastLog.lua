@@ -97,6 +97,7 @@ local function StartDiagnostics(addon, packageName)
     local lastSample = GetFrameTimeMilliseconds()
     local lastActive, lastLoading, lastZone
     local lastKnownZone = 0
+    local worldSuspended = false
     local guiProgress = {}
     local transitionId, transition = 0, nil
     local errors, firstErrorAt, suppressedErrors = {}, nil, 0
@@ -126,22 +127,31 @@ local function StartDiagnostics(addon, packageName)
         return zone
     end
 
+    local function CanReadWorld(active, loading)
+        return active and not loading and not worldSuspended
+    end
+
     local function Capture(event, ...)
         local context = transition and string.format("transition %d elapsed-ms %d", transitionId,
             math.max(0, GetGameTimeMilliseconds() - transition.startedAt))
         local active, loading = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true
-        if active and not loading then
+        if CanReadWorld(active, loading) then
             trace.Event(event, context, "zone", PlayerZone(), "active", active, "loading", loading,
                 "dead", IsUnitDead("player"), "combat", IsUnitInCombat("player"),
                 "fps", math.floor(GetFramerate() + 0.5), "ping", GetLatency(), ...)
         else
             trace.Event(event, context, "last-zone", lastKnownZone, "active", active, "loading", loading,
-                "fps", math.floor(GetFramerate() + 0.5), "ping", GetLatency(), ...)
+                "world-suspended", worldSuspended, "fps", math.floor(GetFramerate() + 0.5), "ping", GetLatency(), ...)
         end
     end
 
     local function StartTransition(source)
-        if transition then return end
+        -- A transition event can arrive before ESO updates the scene and activation flags.
+        worldSuspended = true
+        if transition then
+            if source ~= "loading-screen" then transition.activated = nil end
+            return
+        end
         transitionId = transitionId + 1
         transition = {startedAt = GetGameTimeMilliseconds()}
         guiProgress = {}
@@ -159,6 +169,7 @@ local function StartDiagnostics(addon, packageName)
         Capture("prepare-for-jump", "destination", destination, "display-type", displayType)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_PLAYER_ACTIVATED, function(_, initial)
+        worldSuspended = false
         Capture("player-activated", "initial", initial)
         if transition then
             transition.activated = true
@@ -172,9 +183,13 @@ local function StartDiagnostics(addon, packageName)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_JUMP_FAILED, function(_, reason)
         Capture("jump-failed", "reason", reason)
-        FinishTransition("jump-failed")
+        if transition then
+            FinishTransition("jump-failed")
+            worldSuspended = false
+        end
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_DISCONNECTED_FROM_SERVER, function()
+        worldSuspended = true
         Capture("server-disconnected")
         FinishTransition("server-disconnected")
     end)
@@ -244,7 +259,7 @@ local function StartDiagnostics(addon, packageName)
     end)
     EVENT_MANAGER:RegisterForEvent(namespace, EVENT_CLIENT_INTERACT_RESULT, function(_, result)
         -- Interaction targets may be other players. Keep the action and result only.
-        if IsPlayerActivated() and not SCENE_MANAGER.isLoadingScreenShown then
+        if CanReadWorld(IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown) then
             Capture("interact-result", "result", result, "interaction-type", GetInteractionType(),
                 "crosshair-action", (GetGameCameraInteractableActionInfo()))
         else
@@ -286,11 +301,12 @@ local function StartDiagnostics(addon, packageName)
     -- The scene flag and activation state can change without a prepare-for-jump event.
     EVENT_MANAGER:RegisterForUpdate(namespace, 250, function()
         local active, loading = IsPlayerActivated(), SCENE_MANAGER.isLoadingScreenShown == true
-        local zone = active and not loading and PlayerZone() or nil
         local now = GetFrameTimeMilliseconds()
         FlushExpiredErrors(now)
         if loading and not lastLoading then StartTransition("loading-screen") end
         local returned = transition and active and not loading and (transition.activated or lastLoading)
+        if returned then worldSuspended = false end
+        local zone = CanReadWorld(active, loading) and PlayerZone() or nil
         if active ~= lastActive or loading ~= lastLoading or zone ~= lastZone then
             lastActive, lastLoading, lastZone = active, loading, zone
             lastSample = now
