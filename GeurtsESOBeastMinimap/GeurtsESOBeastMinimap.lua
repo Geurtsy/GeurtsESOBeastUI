@@ -1954,6 +1954,10 @@ local function Update()
         playerActive, inCombat = true, IsUnitInCombat("player")
         questOffers.Resume()
         trace.Event("jump-recovery-world-ready")
+        if not (settings.enabled or mode.active) then
+            EVENT_MANAGER:UnregisterForUpdate(addonName)
+            return
+        end
     end
     if not mode.active and not ShowsForCombat(settings.combatVisibility) then
         if renderingReady then
@@ -2012,7 +2016,7 @@ end
 
 local function ResumeRendering()
     SuspendRendering()
-    if (settings.enabled or mode.active) and (playerActive or questWorldGuides.jumpRecovering) and not jumpPending then
+    if not jumpPending and (questWorldGuides.jumpRecovering or playerActive and (settings.enabled or mode.active)) then
         EVENT_MANAGER:RegisterForUpdate(addonName, updateMs, Update)
     end
 end
@@ -2417,7 +2421,6 @@ local function OnLoad(_, name)
         if not jumpPending then return end
         jumpPending = false
         questWorldGuides.jumpRecovering = true
-        questOffers.Resume()
         ResumeRendering()
     end)
     for _, event in ipairs({EVENT_LINKED_WORLD_POSITION_CHANGED, EVENT_PLAYER_TELEPORTED_LOCALLY}) do
