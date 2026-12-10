@@ -1,5 +1,6 @@
 local ADDON_NAME = "GeurtsESOBeastPerformance"
-local descriptions = GeurtsESOBeast.performance.descriptions
+local performance = GeurtsESOBeast.performance
+local descriptions = performance.descriptions
 local log = GeurtsESOBeast.log
 local trace = log.For("Performance", "VideoTooltips")
 
@@ -137,6 +138,8 @@ local function OnAddOnLoaded(_, addonName)
     SLASH_COMMANDS["/esobeastlog"] = log.ShowRecent
 
     local panelData = ZO_SharedOptions_SettingsData and ZO_SharedOptions_SettingsData[SETTING_PANEL_VIDEO]
+    performance.StartOverlay(panelData)
+    performance.StartWizard(panelData)
     if not panelData then
         trace.Event("video-panel-unavailable")
         return

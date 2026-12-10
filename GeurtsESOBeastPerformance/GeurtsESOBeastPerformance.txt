@@ -1,12 +1,16 @@
 ## Title: ! Geurts ESOBeast Performance
-## Description: Detailed video-setting tooltips with performance impact and explanations of available values.
+## Description: Live performance HUD, tuning with /esoperformance, and detailed Video tooltips.
 ## Author: Geurtsy
-## APIVersion: 101051
-## Version: 1.0.4
-## AddOnVersion: 104
+## APIVersion: 101051 101052
+## Version: 1.2.0
+## AddOnVersion: 120
 ## OptionalDependsOn: LibDebugLogger
-## SavedVariables: GeurtsESOBeastPerformanceVerboseLog
+## SavedVariables: GeurtsESOBeastPerformanceVerboseLog GeurtsESOBeastPerformanceWizardSaved GeurtsESOBeastPerformanceHudSaved
 
 GeurtsESOBeastLog.lua
 VideoSettings.lua
+PerformanceTuning.lua
+ComputerProfile.lua
+PerformanceOverlay.lua
+PerformanceWizard.lua
 GeurtsESOBeastPerformance.lua
