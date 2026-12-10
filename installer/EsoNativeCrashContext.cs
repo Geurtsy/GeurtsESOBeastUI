@@ -1,10 +1,12 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace GeurtsESOBeastUI;
 
 internal sealed record EsoNativeCrashContext(string? ClientVersion, int? Build, string? Mode, string? Renderer,
     DateTimeOffset? SessionStartedAt, DateTimeOffset? ClientTimestamp, double? UptimeSeconds,
-    double? SecondsSinceLoad, string? GraphicsDriverVersion)
+    double? SecondsSinceLoad, string? GraphicsDriverVersion,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UsedUtcWallClock = false)
 {
     private const long MetadataLimit = 128 * 1024;
 
@@ -37,6 +39,23 @@ internal sealed record EsoNativeCrashContext(string? ClientVersion, int? Build, 
             Token(fields.GetValueOrDefault("client.renderertype"), 24), Timestamp(fields.GetValueOrDefault("client.session_start_timestamp")),
             Timestamp(fields.GetValueOrDefault("client.timestamp")), Seconds(fields.GetValueOrDefault("client.uptime")),
             Seconds(fields.GetValueOrDefault("client.time_since_load")), graphics);
+    }
+
+    internal EsoNativeCrashContext AlignToObservedSession(DateTimeOffset? observedStart, DateTimeOffset observedCrash)
+    {
+        if (observedStart is not { } clientStart || SessionStartedAt is not { } session || ClientTimestamp is not { } crash
+            || UptimeSeconds is not { } uptime || session.Offset == TimeSpan.Zero || session.Offset != crash.Offset
+            || crash < session || Math.Abs((crash - session).TotalSeconds - uptime) > 2)
+            return this;
+
+        // Some native reports append a local offset to UTC clock readings.
+        var utcStart = new DateTimeOffset(session.DateTime, TimeSpan.Zero);
+        var utcCrash = new DateTimeOffset(crash.DateTime, TimeSpan.Zero);
+        if (utcStart < clientStart.AddSeconds(-2) || utcStart > clientStart.AddSeconds(15)
+            || utcCrash < observedCrash.AddMinutes(-1) || utcCrash > observedCrash.AddSeconds(2))
+            return this;
+
+        return this with { SessionStartedAt = utcStart, ClientTimestamp = utcCrash, UsedUtcWallClock = true };
     }
 
     private static string? Token(string? value, int maximum) =>

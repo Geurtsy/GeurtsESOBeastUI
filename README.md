@@ -45,6 +45,7 @@ When a native interface log matches the client session, `loading-timeline.json` 
 asset-loading, screen dismissal, and server-disconnect timestamps across the full log and refreshed tails.
 It also keeps the last recognized list of pending game systems for each load.
 When ESO writes a native `.extra` report, `native-crash.json` records available client phase, build, renderer, and timing.
+The watcher flags a clock correction when the reported uptime and observed Windows session corroborate it.
 If a captured report predates the matched client, its raw files receive the `previous-session-` prefix.
 The watcher saves local crash reporter observations and process exit records even when ESO produces no logs or dump.
 It can detect a fresh native reporter even if the game exits before the first process sample.

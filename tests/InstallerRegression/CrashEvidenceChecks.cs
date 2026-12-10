@@ -1298,7 +1298,12 @@ internal static class CrashEvidenceChecks
             !File.Exists(Path.Combine(provisional, previousId + ".dmp")) && !File.Exists(summaryFile),
             "An older native report and its dump stayed attributed to the matched ESO process.");
 
-        WriteReport(currentId, startedAt, occurredAt);
+        // The reported wall clock is UTC, even though the appended suffix claims Perth time.
+        DateTimeOffset MislabeledUtc(DateTimeOffset time) => new(time.UtcDateTime.AddSeconds(1).Ticks, time.Offset);
+        WriteReport(currentId, MislabeledUtc(startedAt), MislabeledUtc(occurredAt));
+        var currentMetadata = Path.Combine(errors, currentId + ".extra");
+        File.AppendAllText(currentMetadata, "\nclient.uptime = 60");
+        File.SetLastWriteTimeUtc(currentMetadata, occurredAt.UtcDateTime);
         CrashEvidenceArchive.Capture(addOns, occurredAt, attributedArchive, exit);
         var attributed = Directory.GetDirectories(attributedArchive).Single();
         Require(File.Exists(Path.Combine(attributed, currentId + ".extra")) &&
@@ -1307,6 +1312,13 @@ internal static class CrashEvidenceChecks
             !File.Exists(Path.Combine(attributed, previousId + ".dmp")) &&
             !File.ReadAllText(Path.Combine(attributed, "native-crash.json")).Contains(previousId, StringComparison.Ordinal),
             "A fresh file write made an older native report look current, or a matching report was lost.");
+
+        using var corrected = JsonDocument.Parse(File.ReadAllText(Path.Combine(attributed, "native-crash.json")));
+        var context = corrected.RootElement[0].GetProperty("Context");
+        Require(context.GetProperty("UsedUtcWallClock").GetBoolean()
+            && context.GetProperty("SessionStartedAt").GetDateTimeOffset() == startedAt.AddSeconds(1)
+            && context.GetProperty("ClientTimestamp").GetDateTimeOffset() == occurredAt.AddSeconds(1),
+            "The archived report did not disclose and correct the corroborated UTC wall clock.");
 
         File.Delete(Path.Combine(errors, previousId + ".extra"));
         CrashEvidenceArchive.Capture(addOns, occurredAt, provisionalArchive, exit);
@@ -1345,7 +1357,18 @@ internal static class CrashEvidenceChecks
             File.SetLastWriteTimeUtc(metadata, exitedAt.AddSeconds(31).UtcDateTime);
         }
         WriteReport(unrelated, startedAt.AddHours(-2), startedAt.AddHours(-1));
-        WriteReport(report, startedAt.AddSeconds(1), exitedAt.AddSeconds(-1));
+        DateTimeOffset MislabeledUtc(DateTimeOffset time) => new(time.UtcDateTime.Ticks, time.Offset);
+        WriteReport(report, MislabeledUtc(startedAt.AddSeconds(1)), MislabeledUtc(exitedAt.AddSeconds(-1)));
+        var source = Path.Combine(errors, report.ToString("D") + ".extra");
+        Require(CrashEvidenceArchive.FindNativeReportExits(addOns, [exit], []).Length == 0,
+            "A mislabeled report without an uptime check was recovered.");
+        File.AppendAllText(source, "\nclient.uptime = 30");
+        File.SetLastWriteTimeUtc(source, exitedAt.AddSeconds(31).UtcDateTime);
+        Require(CrashEvidenceArchive.FindNativeReportExits(addOns, [exit], []).Length == 0,
+            "An inconsistent uptime was accepted as UTC wall-clock evidence.");
+        WriteReport(report, MislabeledUtc(startedAt.AddSeconds(1)), MislabeledUtc(exitedAt.AddSeconds(-1)));
+        File.AppendAllText(source, "\nclient.uptime = 3598");
+        File.SetLastWriteTimeUtc(source, exitedAt.AddSeconds(31).UtcDateTime);
         Require(CrashEvidenceArchive.FindNativeReportExits(addOns, [exit], [startedAt]).Length == 0 &&
             CrashEvidenceArchive.FindNativeReportExits(addOns, [exit, exit with { ProcessId = 73 }], []).Length == 0 &&
             CrashEvidenceArchive.FindNativeReportExits(addOns, [exit with { ExitCode = 1 }], []).Length == 0,

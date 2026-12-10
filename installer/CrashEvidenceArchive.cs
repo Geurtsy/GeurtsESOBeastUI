@@ -78,13 +78,14 @@ internal static class CrashEvidenceArchive
         var utc = (exit?.OccurredAt ?? occurredAt).UtcDateTime;
         var latestLog = logCutoff is { } cutoff && cutoff.UtcDateTime < utc ? cutoff.UtcDateTime : utc;
         var startedAt = exit?.StartedAt ?? windowsError?.Process.StartedAt ?? hang?.StartedAt ?? reporter?.ClientStartedAt;
+        var observedCrash = reporter?.OccurredAt ?? exit?.OccurredAt ?? occurredAt;
         if (startedAt is { } knownStart)
-            written += ReclassifyEarlierReporterFiles(bundle, knownStart);
+            written += ReclassifyEarlierReporterFiles(bundle, knownStart, observedCrash);
         written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime,
             startedAt?.UtcDateTime, nativeReportId, captureCrashFiles: true);
         if (savedSession is { } session)
             written += RestoreClosedSessionLogs(session.Folder, bundle, session.Exit.StartedAt.UtcDateTime, latestLog);
-        if (written > 0 && WriteNativeCrashContext(bundle)) written++;
+        if (written > 0 && WriteNativeCrashContext(bundle, startedAt, observedCrash)) written++;
         if ((written > 0 || savedSession is not null) && startedAt is { } started
             && WriteLoadingTimeline(bundle, started, latestLog, savedSession?.Folder))
             written++;
@@ -168,7 +169,7 @@ internal static class CrashEvidenceArchive
         if (profile is null || exits.Length == 0) return [];
         var errors = Path.Combine(profile, "Errors");
         if (!Directory.Exists(errors)) return [];
-        var earliest = exits.Min(exit => exit.OccurredAt).UtcDateTime.AddSeconds(-15);
+        var earliest = exits.Min(exit => exit.OccurredAt - NativeExitDelay(exit)).UtcDateTime;
         var found = new List<(Guid, EsoProcessExit)>();
         try
         {
@@ -176,11 +177,8 @@ internal static class CrashEvidenceArchive
             {
                 if (file.LastWriteTimeUtc < earliest) continue;
                 var report = ReadNativeContext(file);
-                if (report is not { SessionStartedAt: { } started, ClientTimestamp: { } time } || started > time) continue;
-                if (runningStarts.Any(active => active - started <= NativeTimestampTolerance)) continue;
-                var matches = exits.Where(exit => exit.StartedAt - started <= NativeTimestampTolerance
-                    && exit.OccurredAt - time <= TimeSpan.FromSeconds(15)
-                    && time - exit.OccurredAt <= NativeTimestampTolerance).Take(2).ToArray();
+                if (report is null) continue;
+                var matches = exits.Where(exit => MatchesNativeReport(report, exit, runningStarts)).Take(2).ToArray();
                 if (matches is [var match] && match.ExitCode == 0)
                     found.Add((Guid.ParseExact(ReporterId(file.Name), "D"), match));
             }
@@ -189,11 +187,21 @@ internal static class CrashEvidenceArchive
         return found.ToArray();
     }
 
-    private static bool WriteNativeCrashContext(string bundle)
+    private static TimeSpan NativeExitDelay(EsoProcessExit exit) =>
+        exit.UsedObservedExitTime ? RetryWindow : TimeSpan.FromSeconds(15);
+
+    private static bool MatchesNativeReport(EsoNativeCrashContext report, EsoProcessExit exit, DateTimeOffset[] runningStarts) =>
+        report.AlignToObservedSession(exit.StartedAt, exit.OccurredAt) is
+            { SessionStartedAt: { } started, ClientTimestamp: { } crashed }
+        && started <= crashed && exit.StartedAt - started <= NativeTimestampTolerance
+        && exit.OccurredAt - crashed <= NativeExitDelay(exit) && crashed - exit.OccurredAt <= NativeTimestampTolerance
+        && !runningStarts.Any(active => active - started <= NativeTimestampTolerance);
+
+    private static bool WriteNativeCrashContext(string bundle, DateTimeOffset? startedAt, DateTimeOffset observedCrash)
     {
         var contexts = new DirectoryInfo(bundle).EnumerateFiles("*.extra").Where(IsReporterFile)
             .OrderBy(file => file.Name, StringComparer.Ordinal)
-            .Select(file => new { Source = file.Name, Context = ReadNativeContext(file) })
+            .Select(file => new { Source = file.Name, Context = ReadNativeContext(file)?.AlignToObservedSession(startedAt, observedCrash) })
             .Where(item => item.Context is not null).ToArray();
         var target = Path.Combine(bundle, NativeCrashRecord);
         if (contexts.Length == 0)
@@ -208,14 +216,14 @@ internal static class CrashEvidenceArchive
         return WriteRecord(target, stream => stream.Write(json), overwrite: true);
     }
 
-    private static int ReclassifyEarlierReporterFiles(string bundle, DateTimeOffset startedAt)
+    private static int ReclassifyEarlierReporterFiles(string bundle, DateTimeOffset startedAt, DateTimeOffset observedCrash)
     {
         if (!Directory.Exists(bundle)) return 0;
         var files = new DirectoryInfo(bundle).EnumerateFiles().ToArray();
         var earlier = files.Where(IsPreviousReporterFile).Select(PreviousReporterId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var metadata in files.Where(IsReporterMetadata))
         {
-            if (IsEarlierNativeReport(metadata, startedAt)) earlier.Add(ReporterId(metadata.Name));
+            if (IsEarlierNativeReport(metadata, startedAt, observedCrash)) earlier.Add(ReporterId(metadata.Name));
         }
         return files.Count(file => IsReporterFile(file) && earlier.Contains(ReporterId(file.Name))
             && MoveSnapshot(file.FullName, PrefixedLogPath(file.FullName, PreviousSessionPrefix)));
@@ -331,7 +339,8 @@ internal static class CrashEvidenceArchive
                 foreach (var file in reporterFiles.Where(IsReporterMetadata))
                 {
                     var id = ReporterId(file.Name);
-                    if (crashIds.Contains(id) && IsEarlierNativeReport(file, new DateTimeOffset(sessionStart))) crashIds.Remove(id);
+                    if (crashIds.Contains(id) && IsEarlierNativeReport(file, new DateTimeOffset(sessionStart),
+                        new DateTimeOffset(reporterAt ?? utc))) crashIds.Remove(id);
                 }
             }
             var recent = reporterFiles.Where(file => crashIds.Contains(ReporterId(file.Name)))
@@ -515,9 +524,9 @@ internal static class CrashEvidenceArchive
 
     private static string PreviousReporterId(FileInfo file) => ReporterId(file.Name[PreviousSessionPrefix.Length..]);
 
-    private static bool IsEarlierNativeReport(FileInfo file, DateTimeOffset startedAt)
+    private static bool IsEarlierNativeReport(FileInfo file, DateTimeOffset startedAt, DateTimeOffset observedCrash)
     {
-        var report = ReadNativeContext(file);
+        var report = ReadNativeContext(file)?.AlignToObservedSession(startedAt, observedCrash);
         return report is { SessionStartedAt: { } session, ClientTimestamp: { } timestamp }
             && session <= timestamp && startedAt - timestamp > NativeTimestampTolerance;
     }
