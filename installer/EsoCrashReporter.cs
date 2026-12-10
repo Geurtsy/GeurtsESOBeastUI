@@ -46,7 +46,8 @@ internal static class EsoCrashReporter
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var recentGames = new Dictionary<(int Id, long Started), DateTimeOffset>();
         var evidence = new EsoCrashEvidenceQueue();
-        EventLogWatcher? windows = null;
+        var windows = new EsoWindowsEventSubscription(
+            reportFailure => WatchWindowsEvents(account.User, events, hangs, reportFailure), UpdaterSettings.Log);
         CancellationTokenSource? enabled = null;
         var upload = Task.CompletedTask;
         var nextUpload = DateTimeOffset.MinValue;
@@ -63,8 +64,7 @@ internal static class EsoCrashReporter
                 {
                     if (enabled is not null)
                     {
-                        windows?.Dispose();
-                        windows = null;
+                        windows.Stop();
                         await enabled.CancelAsync();
                         await upload;
                         enabled.Dispose();
@@ -85,11 +85,11 @@ internal static class EsoCrashReporter
                 if (enabled is null)
                 {
                     enabled = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-                    windows = WatchWindowsEvents(account.User, events, hangs);
                     nextUpload = now;
                     UpdaterSettings.Log("ESO crash reporting is monitoring this Windows session.");
                 }
 
+                windows.Poll(now);
                 var running = EsoWatcher.FindGameProcesses(session);
                 if (running.Count != 0) lastGame = now;
                 foreach (var game in running) recentGames[game] = now;
@@ -153,7 +153,7 @@ internal static class EsoCrashReporter
         }
         finally
         {
-            windows?.Dispose();
+            windows.Dispose();
             if (enabled is not null)
             {
                 await enabled.CancelAsync();
@@ -178,7 +178,7 @@ internal static class EsoCrashReporter
     }
 
     private static EventLogWatcher? WatchWindowsEvents(SecurityIdentifier? user, ConcurrentQueue<CrashSummary> events,
-        ConcurrentQueue<EsoApplicationHang> hangs)
+        ConcurrentQueue<EsoApplicationHang> hangs, Action<Exception> reportFailure)
     {
         EventLogWatcher? watcher = null;
         try
@@ -186,6 +186,11 @@ internal static class EsoCrashReporter
             watcher = new EventLogWatcher(new EventLogQuery("Application", PathType.LogName, EsoFailures));
             watcher.EventRecordWritten += (_, args) =>
             {
+                if (args.EventException is { } failure)
+                {
+                    reportFailure(failure);
+                    return;
+                }
                 using var record = args.EventRecord;
                 try
                 {
@@ -213,7 +218,7 @@ internal static class EsoCrashReporter
         catch (Exception error) when (error is EventLogException or UnauthorizedAccessException)
         {
             watcher?.Dispose();
-            UpdaterSettings.Log("Windows crash events are unavailable. Monitoring the ESO crash reporter process.");
+            reportFailure(error);
             return null;
         }
     }

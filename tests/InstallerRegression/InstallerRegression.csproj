@@ -13,6 +13,7 @@
     <Compile Include="../../installer/EsoInstalledAddonSnapshot.cs" Link="EsoInstalledAddonSnapshot.cs" />
     <Compile Include="../../installer/EsoApplicationHang.cs" Link="EsoApplicationHang.cs" />
     <Compile Include="../../installer/EsoWindowsCrashReport.cs" Link="EsoWindowsCrashReport.cs" />
+    <Compile Include="../../installer/EsoWindowsEventSubscription.cs" Link="EsoWindowsEventSubscription.cs" />
     <Compile Include="../../installer/EsoProcessExitMonitor.cs" Link="EsoProcessExitMonitor.cs" />
     <Compile Include="../../installer/EsoLauncherExit.cs" Link="EsoLauncherExit.cs" />
   </ItemGroup>

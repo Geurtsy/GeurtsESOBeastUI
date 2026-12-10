@@ -23,6 +23,61 @@ internal static class CrashEvidenceChecks
         CheckReporterProcessMatch(Path.Combine(root, "reporter-process-match"));
         CheckEvidenceProcessIsolation();
         CheckDelayedWindowsFaultMatch();
+        CheckWindowsEventSubscriptionRecovery();
+    }
+
+    private sealed class TestEventSubscription(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
+
+    private static void CheckWindowsEventSubscriptionRecovery()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var logs = new List<string>();
+        var attempts = 0;
+        var disposed = 0;
+        Action<Exception>? report = null;
+        using var subscription = new EsoWindowsEventSubscription(onFailure =>
+        {
+            report = onFailure;
+            attempts++;
+            if (attempts == 1)
+            {
+                onFailure(new UnauthorizedAccessException());
+                return null;
+            }
+            if (attempts == 3) onFailure(new IOException());
+            return new TestEventSubscription(() => disposed++);
+        }, logs.Add);
+
+        subscription.Poll(now);
+        subscription.Poll(now.AddSeconds(29));
+        Require(attempts == 1 && disposed == 0 && logs.Count == 1,
+            "A failed initial subscription was retried too soon or was not logged.");
+        subscription.Poll(now.AddSeconds(30));
+        subscription.Poll(now.AddSeconds(31));
+        Require(attempts == 2 && logs.Count == 2 && logs[^1].Contains("resumed", StringComparison.Ordinal),
+            "Windows crash monitoring did not resume after the initial failure.");
+
+        report!(new IOException());
+        report!(new IOException());
+        subscription.Poll(now.AddSeconds(35));
+        Require(disposed == 1 && logs.Count == 3,
+            "The running subscription did not release its failed Windows watcher and log the interruption.");
+        subscription.Poll(now.AddSeconds(65));
+        Require(attempts == 3 && disposed == 2 && logs.Count == 3,
+            "An error during startup kept a failed watcher alive or incorrectly logged a recovery.");
+        subscription.Poll(now.AddSeconds(95));
+        Require(attempts == 4 && logs.Count == 4 && logs[^1].Contains("resumed", StringComparison.Ordinal),
+            "Repeated failures prevented the watcher from resuming Windows crash monitoring.");
+
+        report!(new IOException());
+        subscription.Stop();
+        subscription.Poll(now.AddSeconds(96));
+        Require(attempts == 5 && disposed == 3 && logs.Count == 4,
+            "Disabling and re-enabling crash reporting reused a stale subscription failure.");
+        Console.WriteLine("Passed: retried initial and asynchronous Windows crash subscription failures");
     }
 
     private static void CheckInstalledAddonSnapshot(string root)
