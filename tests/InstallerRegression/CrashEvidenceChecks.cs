@@ -353,12 +353,16 @@ internal static class CrashEvidenceChecks
         File.WriteAllLines(source,
         [
             Line(startedAt.AddSeconds(-1), "OnDisconnectedFromServer"),
+            Line(shownAt, "Waiting On: RESUME_FROM_SUSPEND, "),
             Line(shownAt, "Show"),
             Line(shownAt, "Waiting On: fixture character name"),
+            Line(shownAt.AddMilliseconds(150), "Waiting On: PLAYER, RENDERER, TEXTURES, "),
             Line(playerAt, "PLAYER Complete"),
             Line(rendererAt, "RENDERER Complete"),
             Line(texturesAt, "TEXTURES Complete"),
             Line(keepsAt, "KEEPS Complete"),
+            Line(keepsAt.AddMilliseconds(500), "Waiting On: USER_INTERFACE, CHARACTER_ACTIVATED, "),
+            Line(keepsAt.AddMilliseconds(750), "Waiting On: CHARACTER_ACTIVATED, fixture character name, "),
             Line(loadedAt, "Systems Loaded And Not Waiting For Teleport"),
             Line(hiddenAt, "Hide"),
             Line(animationAt, "Hide - Animation Complete"),
@@ -378,6 +382,7 @@ internal static class CrashEvidenceChecks
             new EsoLoadingEvent(rendererAt, "RendererLoadComplete"),
             new EsoLoadingEvent(texturesAt, "TexturesLoadComplete"),
             new EsoLoadingEvent(keepsAt, "KeepsLoadComplete"),
+            new EsoLoadingEvent(keepsAt.AddMilliseconds(500), "LoadingDependenciesPending", "USER_INTERFACE, CHARACTER_ACTIVATED"),
             new EsoLoadingEvent(loadedAt, "SystemsLoaded"),
             new EsoLoadingEvent(hiddenAt, "LoadingScreenHidden"),
             new EsoLoadingEvent(animationAt, "LoadingScreenAnimationComplete"),
@@ -390,8 +395,10 @@ internal static class CrashEvidenceChecks
         [
             Line(disconnectedAt, "OnDisconnectedFromServer"),
             Line(secondShownAt, "Show"),
+            Line(secondShownAt.AddMilliseconds(300), "Waiting On: TERRAIN_GEOMETRY, TEXTURES, "),
+            Line(secondShownAt.AddMilliseconds(700), "Waiting On: TEXTURES, "),
         ]);
-        File.SetLastWriteTimeUtc(tail, secondShownAt.UtcDateTime);
+        File.SetLastWriteTimeUtc(tail, secondShownAt.AddMilliseconds(700).UtcDateTime);
         CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit,
             hang: new EsoApplicationHang(exit.ProcessId, exit.StartedAt, secondShownAt));
         entries = JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(path));
@@ -402,20 +409,32 @@ internal static class CrashEvidenceChecks
             new EsoLoadingEvent(rendererAt, "RendererLoadComplete"),
             new EsoLoadingEvent(texturesAt, "TexturesLoadComplete"),
             new EsoLoadingEvent(keepsAt, "KeepsLoadComplete"),
+            new EsoLoadingEvent(keepsAt.AddMilliseconds(500), "LoadingDependenciesPending", "USER_INTERFACE, CHARACTER_ACTIVATED"),
             new EsoLoadingEvent(loadedAt, "SystemsLoaded"),
             new EsoLoadingEvent(hiddenAt, "LoadingScreenHidden"),
             new EsoLoadingEvent(animationAt, "LoadingScreenAnimationComplete"),
             new EsoLoadingEvent(disconnectedAt, "ServerDisconnected"),
             new EsoLoadingEvent(secondShownAt, "LoadingScreenShown"),
+            new EsoLoadingEvent(secondShownAt.AddMilliseconds(700), "LoadingDependenciesPending", "TEXTURES"),
         ]), "A newer interface tail erased earlier loading markers or duplicated an overlapping marker.");
 
         File.Delete(source);
         File.Delete(Path.Combine(bundle, "interface.log"));
-        File.WriteAllLines(tail, [Line(secondShownAt.AddSeconds(1), "Waiting On: fixture")]);
-        File.SetLastWriteTimeUtc(tail, secondShownAt.AddSeconds(1).UtcDateTime);
+        var finalWaitAt = secondShownAt.AddSeconds(1);
+        File.WriteAllLines(tail, [Line(finalWaitAt, "Waiting On: USER_INTERFACE, ")]);
+        File.SetLastWriteTimeUtc(tail, finalWaitAt.UtcDateTime);
+        CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit,
+            reporter: new EsoReporterObservation(finalWaitAt, "later-wait-fixture", null));
+        var newerEntries = JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(path));
+        var expected = entries![..^1].Append(new EsoLoadingEvent(finalWaitAt, "LoadingDependenciesPending", "USER_INTERFACE"));
+        Require(newerEntries?.SequenceEqual(expected) == true,
+            "An updated log tail duplicated the wait snapshot or lost earlier transitions.");
+
+        File.WriteAllLines(tail, [Line(finalWaitAt.AddSeconds(1), "Waiting On: fixture")]);
+        File.SetLastWriteTimeUtc(tail, finalWaitAt.AddSeconds(1).UtcDateTime);
         CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit,
             reporter: new EsoReporterObservation(secondShownAt, "fixture", null));
-        Require(JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(path))?.SequenceEqual(entries!) == true,
+        Require(JsonSerializer.Deserialize<EsoLoadingEvent[]>(File.ReadAllText(path))?.SequenceEqual(newerEntries!) == true,
             "An updated interface tail without milestones erased the validated timeline.");
 
         CrashEvidenceArchive.Capture(addOns, exit.OccurredAt, archive, exit, logCutoff: disconnectedAt.AddSeconds(-1));

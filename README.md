@@ -41,6 +41,7 @@ Files last saved before a known client start use the `previous-session-` prefix.
 Crash evidence uses the matching Live or PTS profile when the watcher can identify the client.
 When a native interface log matches the client session, `loading-timeline.json` records the latest loading-screen,
 asset-loading, screen dismissal, and server-disconnect timestamps across the full log and refreshed tails.
+It also keeps the last recognized list of pending game systems for each load.
 When ESO writes a native `.extra` report, `native-crash.json` records available client phase, build, renderer, and timing.
 If a captured report predates the matched client, its raw files receive the `previous-session-` prefix.
 The watcher saves local crash reporter observations and process exit records even when ESO produces no logs or dump.

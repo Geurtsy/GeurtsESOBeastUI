@@ -252,7 +252,9 @@ internal static class CrashEvidenceArchive
 
         if (events.Count > 0)
         {
-            var recent = events.Distinct().OrderBy(item => item.Timestamp).TakeLast(EsoLoadingTimeline.EventLimit).ToArray();
+            var ordered = events.Distinct().OrderBy(item => item.Timestamp);
+            var recent = EsoLoadingTimeline.CollapseWaitingSnapshots(ordered)
+                .OrderBy(item => item.Timestamp).TakeLast(EsoLoadingTimeline.EventLimit).ToArray();
             if (previous.SequenceEqual(recent)) return false;
             return WriteRecord(target.FullName, stream => JsonSerializer.Serialize(stream, recent), writtenAt, overwrite: true);
         }
