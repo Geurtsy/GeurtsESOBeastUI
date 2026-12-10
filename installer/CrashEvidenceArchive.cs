@@ -38,7 +38,7 @@ internal static class CrashEvidenceArchive
 
     internal static int Capture(string? addOnsPath, DateTimeOffset occurredAt, string archiveRoot, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, DateTimeOffset? logCutoff = null, Guid? windowsReportId = null,
-        EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null)
+        EsoReporterObservation? reporter = null, EsoApplicationError? windowsError = null, Guid? nativeReportId = null)
     {
         var bundle = Path.Combine(archiveRoot, occurredAt.UtcDateTime.ToString(BundleFormat, CultureInfo.InvariantCulture));
         var written = exit is { } observed && WriteProcessExit(bundle, observed) ? 1 : 0;
@@ -63,7 +63,8 @@ internal static class CrashEvidenceArchive
         var startedAt = exit?.StartedAt ?? windowsError?.Process.StartedAt ?? hang?.StartedAt ?? reporter?.ClientStartedAt;
         if (startedAt is { } knownStart)
             written += ReclassifyEarlierReporterFiles(bundle, knownStart);
-        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime, startedAt?.UtcDateTime);
+        written += CaptureSessionFiles(addOnsPath, utc, latestLog, bundle, reporter?.OccurredAt.UtcDateTime,
+            startedAt?.UtcDateTime, nativeReportId);
         if (written > 0)
         {
             if (WriteNativeCrashContext(bundle)) written++;
@@ -73,11 +74,39 @@ internal static class CrashEvidenceArchive
         return written;
     }
 
+    internal static (Guid Id, EsoProcessExit Exit)[] FindNativeReportExits(string? addOnsPath, EsoProcessExit[] exits,
+        DateTimeOffset[] runningStarts)
+    {
+        var profile = GetProfile(addOnsPath);
+        if (profile is null || exits.Length == 0) return [];
+        var errors = Path.Combine(profile, "Errors");
+        if (!Directory.Exists(errors)) return [];
+        var earliest = exits.Min(exit => exit.OccurredAt).UtcDateTime.AddSeconds(-15);
+        var found = new List<(Guid, EsoProcessExit)>();
+        try
+        {
+            foreach (var file in new DirectoryInfo(errors).EnumerateFiles("*.extra").Where(IsReporterMetadata))
+            {
+                if (file.LastWriteTimeUtc < earliest) continue;
+                var report = ReadNativeContext(file);
+                if (report is not { SessionStartedAt: { } started, ClientTimestamp: { } time } || started > time) continue;
+                if (runningStarts.Any(active => active - started <= NativeTimestampTolerance)) continue;
+                var matches = exits.Where(exit => exit.StartedAt - started <= NativeTimestampTolerance
+                    && exit.OccurredAt - time <= TimeSpan.FromSeconds(15)
+                    && time - exit.OccurredAt <= NativeTimestampTolerance).Take(2).ToArray();
+                if (matches is [var match] && match.ExitCode == 0)
+                    found.Add((Guid.ParseExact(ReporterId(file.Name), "D"), match));
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return found.ToArray();
+    }
+
     private static bool WriteNativeCrashContext(string bundle)
     {
         var contexts = new DirectoryInfo(bundle).EnumerateFiles("*.extra").Where(IsReporterFile)
             .OrderBy(file => file.Name, StringComparer.Ordinal)
-            .Select(file => new { Source = file.Name, Context = EsoNativeCrashContext.Read(file) })
+            .Select(file => new { Source = file.Name, Context = ReadNativeContext(file) })
             .Where(item => item.Context is not null).ToArray();
         var target = Path.Combine(bundle, NativeCrashRecord);
         if (contexts.Length == 0)
@@ -153,14 +182,17 @@ internal static class CrashEvidenceArchive
         }
     }
 
-    private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle,
-        DateTime? reporterAt, DateTime? startedAt)
+    private static string? GetProfile(string? addOnsPath)
     {
         if (addOnsPath is null || !string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(addOnsPath)),
-            "AddOns", StringComparison.OrdinalIgnoreCase)) return 0;
+            "AddOns", StringComparison.OrdinalIgnoreCase)) return null;
+        return Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(addOnsPath));
+    }
 
-        var profile = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(addOnsPath));
-        if (profile is null) return 0;
+    private static int CaptureSessionFiles(string? addOnsPath, DateTime utc, DateTime latestLog, string bundle,
+        DateTime? reporterAt, DateTime? startedAt, Guid? nativeReportId)
+    {
+        if (addOnsPath is null || GetProfile(addOnsPath) is not { } profile) return 0;
 
         var written = 0;
         var recentSavedHistory = utc.AddHours(-4);
@@ -174,6 +206,8 @@ internal static class CrashEvidenceArchive
                     || (reporterAt is { } time && IsFromCrash(file, time)))
                 .Select(file => ReporterId(file.Name))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var nativeId = nativeReportId?.ToString("D");
+            if (nativeId is not null) crashIds.Add(nativeId);
             if (Directory.Exists(bundle))
             {
                 var archived = new DirectoryInfo(bundle).EnumerateFiles().ToArray();
@@ -189,7 +223,8 @@ internal static class CrashEvidenceArchive
                 }
             }
             var recent = reporterFiles.Where(file => crashIds.Contains(ReporterId(file.Name)))
-                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .OrderByDescending(file => string.Equals(ReporterId(file.Name), nativeId, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(file => file.LastWriteTimeUtc)
                 .Take(4);
             foreach (var file in recent)
             {
@@ -336,16 +371,15 @@ internal static class CrashEvidenceArchive
 
     private static bool IsEarlierNativeReport(FileInfo file, DateTimeOffset startedAt)
     {
-        try
-        {
-            var report = EsoNativeCrashContext.Read(file);
-            return report is { SessionStartedAt: { } session, ClientTimestamp: { } timestamp }
-                && session <= timestamp && startedAt - timestamp > NativeTimestampTolerance;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+        var report = ReadNativeContext(file);
+        return report is { SessionStartedAt: { } session, ClientTimestamp: { } timestamp }
+            && session <= timestamp && startedAt - timestamp > NativeTimestampTolerance;
+    }
+
+    private static EsoNativeCrashContext? ReadNativeContext(FileInfo file)
+    {
+        try { return EsoNativeCrashContext.Read(file); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static bool InTimeRange(FileInfo file, DateTime start, DateTime end) =>

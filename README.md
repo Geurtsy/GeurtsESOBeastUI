@@ -44,6 +44,7 @@ When ESO writes a native `.extra` report, `native-crash.json` records available 
 If a captured report predates the matched client, its raw files receive the `previous-session-` prefix.
 The watcher saves local crash reporter observations and process exit records even when ESO produces no logs or dump.
 It can detect a fresh native reporter even if the game exits before the first process sample.
+It can also recover a native report left on disk when its timestamps match a single recently observed ESO exit.
 These files stay local.
 The watcher logs its own activity to
 **%LOCALAPPDATA%/GeurtsESOBeastUI/updater.log**.

@@ -45,6 +45,7 @@ internal static class EsoCrashReporter
         var summaries = new EsoCrashSummaryQueue(UpdaterSettings.Log);
         var seenReporters = new HashSet<(int Id, DateTime Started)>();
         var recentGames = new Dictionary<(int Id, long Started), EsoRecentClient>();
+        var recoveredReports = new Dictionary<Guid, EsoProcessIdentity>();
         var evidence = new EsoCrashEvidenceQueue();
         var outbox = new EsoCrashOutbox(Outbox, UpdaterSettings.Log);
         var windows = new EsoWindowsEventSubscription(
@@ -71,6 +72,7 @@ internal static class EsoCrashReporter
                         hangs.Clear();
                         summaries.Clear();
                         recentGames.Clear();
+                        recoveredReports.Clear();
                         evidence.Clear();
                         processExits.Clear();
                     }
@@ -131,6 +133,7 @@ internal static class EsoCrashReporter
                     evidence.Schedule(hang.OccurredAt, now, hang: hang with { RecentSamples = samples });
                     UpdaterSettings.Log("Windows recorded an ESO application hang. Checking for local diagnostic evidence.");
                 }
+                RecoverNativeReportFiles(settings, now, running, recentGames, processExits, evidence, recoveredReports);
                 foreach (var item in evidence.GetPending(now))
                     TryCaptureEvidence(settings, item, recentGames, processExits);
                 summaries.Flush(now, outbox.TryQueue);
@@ -155,6 +158,38 @@ internal static class EsoCrashReporter
         }
     }
 
+    private static void RecoverNativeReportFiles(UpdaterSettings settings, DateTimeOffset now, IReadOnlySet<(int Id, long Started)> running,
+        IReadOnlyDictionary<(int Id, long Started), EsoRecentClient> recentGames, EsoProcessExitMonitor processExits,
+        EsoCrashEvidenceQueue evidence, Dictionary<Guid, EsoProcessIdentity> recoveredReports)
+    {
+        foreach (var id in recoveredReports.Where(report => !recentGames.ContainsKey(
+            (report.Value.ProcessId, report.Value.StartedAt.LocalDateTime.Ticks))).Select(report => report.Key).ToArray())
+            recoveredReports.Remove(id);
+
+        var recent = processExits.RecentExits(now);
+        if (!recent.Any(exit => exit.ExitCode == 0 && !recoveredReports.ContainsValue(new EsoProcessIdentity(exit.ProcessId, exit.StartedAt))))
+            return;
+
+        var configured = settings.ResolveAddOnsPath();
+        var activeClients = running.Select(client => new
+        {
+            Profile = EsoFolders.ResolveCrashAddOns(configured, processExits.GetGamePath(client)),
+            Started = new DateTimeOffset(new DateTime(client.Started, DateTimeKind.Local)),
+        }).ToArray();
+        foreach (var profile in recent.GroupBy(exit => EsoFolders.ResolveCrashAddOns(configured, exit.GamePath), StringComparer.OrdinalIgnoreCase))
+        {
+            var runningStarts = activeClients.Where(client => client.Profile is null
+                || string.Equals(client.Profile, profile.Key, StringComparison.OrdinalIgnoreCase)).Select(client => client.Started).ToArray();
+            foreach (var (id, exit) in CrashEvidenceArchive.FindNativeReportExits(profile.Key, profile.ToArray(), runningStarts))
+            {
+                var process = new EsoProcessIdentity(exit.ProcessId, exit.StartedAt);
+                if (recoveredReports.ContainsValue(process) || !recoveredReports.TryAdd(id, process)) continue;
+                evidence.Schedule(exit.OccurredAt, now, exit, nativeReportId: id);
+                UpdaterSettings.Log("Recovered local ESO crash evidence from a native report after the client exited.");
+            }
+        }
+    }
+
     private static void TryCaptureEvidence(UpdaterSettings settings, EsoCrashEvidence item,
         IReadOnlyDictionary<(int Id, long Started), EsoRecentClient> recentGames, EsoProcessExitMonitor processExits)
     {
@@ -168,7 +203,7 @@ internal static class EsoCrashReporter
             var logCutoff = item.GetLogCutoff(recentGames.Where(game => EsoFolders.CouldShareCrashProfile(gamePath, game.Value.GamePath))
                 .Select(game => game.Key));
             if (CrashEvidenceArchive.Capture(addOns, item.OccurredAt, EvidenceRoot, exit,
-                item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError)) > 0)
+                item.Hang, logCutoff, item.WindowsReportId, item.Reporter, processExits.WithFaultSamples(item.WindowsError), item.NativeReportId) > 0)
                 UpdaterSettings.Log(addOns is null ? "Preserved local ESO crash evidence. The game's log profile was unavailable."
                     : "Preserved local ESO crash evidence.");
         }

@@ -2,7 +2,7 @@ namespace GeurtsESOBeastUI;
 
 internal sealed record EsoCrashEvidence(DateTimeOffset OccurredAt, DateTimeOffset RetryUntil, EsoProcessExit? Exit,
     EsoApplicationHang? Hang, Guid? WindowsReportId, EsoReporterObservation? Reporter,
-    EsoApplicationError? WindowsError)
+    EsoApplicationError? WindowsError, Guid? NativeReportId = null)
 {
     internal DateTimeOffset MatchUntil => (Exit is null) != (WindowsError is null)
         ? RetryUntil + EsoApplicationError.ExitMatchWindow
@@ -34,10 +34,10 @@ internal sealed class EsoCrashEvidenceQueue
 
     internal void Schedule(DateTimeOffset occurredAt, DateTimeOffset observedAt, EsoProcessExit? exit = null,
         EsoApplicationHang? hang = null, Guid? windowsReportId = null,
-        EsoReporterObservation? reporterObservation = null, EsoApplicationError? windowsError = null)
+        EsoReporterObservation? reporterObservation = null, EsoApplicationError? windowsError = null, Guid? nativeReportId = null)
     {
         var incoming = new EsoCrashEvidence(occurredAt, observedAt + CrashEvidenceArchive.RetryWindow, exit, hang,
-            windowsReportId, reporterObservation, windowsError);
+            windowsReportId, reporterObservation, windowsError, nativeReportId);
         var matching = pending.Values.Where(existing => existing.MatchUntil > observedAt
                 && (existing.RetryUntil > observedAt || MatchesWindowsError(existing, incoming))
                 && CanCombine(existing, incoming))
@@ -60,7 +60,7 @@ internal sealed class EsoCrashEvidenceQueue
             bundleTime = bundleTime.AddMilliseconds(1);
         pending[bundleTime] = new EsoCrashEvidence(bundleTime, incoming.RetryUntil, exit ?? existing?.Exit,
             hang ?? existing?.Hang, windowsReportId ?? existing?.WindowsReportId,
-            reporterObservation ?? existing?.Reporter, windowsError ?? existing?.WindowsError);
+            reporterObservation ?? existing?.Reporter, windowsError ?? existing?.WindowsError, nativeReportId ?? existing?.NativeReportId);
     }
 
     private static bool CanCombine(EsoCrashEvidence existing, EsoCrashEvidence incoming) =>

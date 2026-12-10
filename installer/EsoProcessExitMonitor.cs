@@ -165,6 +165,9 @@ internal sealed class EsoProcessExitMonitor : IDisposable
         return exited.TryGetValue(process, out var exit) ? exit.GamePath : null;
     }
 
+    internal EsoProcessExit[] RecentExits(DateTimeOffset now) =>
+        exited.Values.Where(exit => EsoReporterObservation.IsWithinDetectionWindow(exit.OccurredAt, now)).ToArray();
+
     internal EsoProcessExit? FindCorroboratedZeroExit(EsoApplicationError? fault, EsoReporterObservation? reporter)
     {
         if (fault is not null && exited.TryGetValue((fault.Process.ProcessId, fault.Process.StartedAt.LocalDateTime.Ticks), out var faultExit)

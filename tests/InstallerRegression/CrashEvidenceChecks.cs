@@ -13,6 +13,7 @@ internal static class CrashEvidenceChecks
         CheckLateReporterFiles(Path.Combine(root, "late-reporter-files"));
         CheckNativeStartupCrash(Path.Combine(root, "native-startup-crash"));
         CheckEarlierNativeReportAttribution(Path.Combine(root, "earlier-native-report"));
+        CheckNativeReportAfterZeroExit(Path.Combine(root, "native-report-after-zero-exit"));
         CheckFinalSessionLogs(Path.Combine(root, "final-session-logs"));
         CheckNativeLogSession(Path.Combine(root, "native-log-session"));
         CheckCrashLogProfiles(Path.Combine(root, "crash-log-profiles"));
@@ -1093,6 +1094,61 @@ internal static class CrashEvidenceChecks
             File.Exists(Path.Combine(provisional, currentId + ".dmp")),
             "A reclassified dump was copied back into the matched session after its source metadata was removed.");
         Console.WriteLine("Passed: distinguished an earlier native report by its embedded crash timestamp");
+    }
+
+    private static void CheckNativeReportAfterZeroExit(string root)
+    {
+        var profile = Path.Combine(root, "live");
+        var errors = Directory.CreateDirectory(Path.Combine(profile, "Errors")).FullName;
+        var addOns = Path.Combine(profile, "AddOns");
+        var archive = Path.Combine(root, "archive");
+        var exitedAt = new DateTimeOffset(2026, 12, 10, 20, 30, 0, TimeSpan.FromHours(8));
+        var startedAt = exitedAt.AddHours(-1);
+        var exit = new EsoProcessExit(42, startedAt, exitedAt, 0);
+        var laterLaunch = exitedAt.AddSeconds(3);
+        Require(CrashEvidenceArchive.FindNativeReportExits(addOns, [exit], []).Length == 0,
+            "A zero exit without native report evidence was recovered as a crash.");
+
+        var unrelated = Guid.NewGuid();
+        var report = Guid.NewGuid();
+        void WriteReport(Guid id, DateTimeOffset session, DateTimeOffset time)
+        {
+            var metadata = Path.Combine(errors, id.ToString("D") + ".extra");
+            File.WriteAllText(metadata, FormattableString.Invariant($"""
+                [extra]
+                ProductName = eso
+                client.mode = teleload
+                client.session_start_timestamp = {session:O}
+                client.timestamp = {time:O}
+                """));
+            File.SetCreationTimeUtc(metadata, exitedAt.AddSeconds(30).UtcDateTime);
+            File.SetLastWriteTimeUtc(metadata, exitedAt.AddSeconds(31).UtcDateTime);
+        }
+        WriteReport(unrelated, startedAt.AddHours(-2), startedAt.AddHours(-1));
+        WriteReport(report, startedAt.AddSeconds(1), exitedAt.AddSeconds(-1));
+        Require(CrashEvidenceArchive.FindNativeReportExits(addOns, [exit], [startedAt]).Length == 0 &&
+            CrashEvidenceArchive.FindNativeReportExits(addOns, [exit, exit with { ProcessId = 73 }], []).Length == 0 &&
+            CrashEvidenceArchive.FindNativeReportExits(addOns, [exit with { ExitCode = 1 }], []).Length == 0,
+            "A report was recovered for an ambiguous or already reported exit.");
+        var match = CrashEvidenceArchive.FindNativeReportExits(addOns, [exit], [laterLaunch]).Single();
+        Require(match.Id == report && match.Exit == exit, "The late native report did not match the observed ESO exit.");
+
+        var fault = new EsoApplicationError(new EsoProcessIdentity(exit.ProcessId, startedAt), exitedAt.AddSeconds(4), "0xc0000005");
+        var observedAt = exitedAt.AddSeconds(33);
+        var queue = new EsoCrashEvidenceQueue();
+        queue.Schedule(fault.OccurredAt, observedAt, windowsError: fault);
+        queue.Schedule(exit.OccurredAt, observedAt, exit, nativeReportId: match.Id);
+        var evidence = queue.GetPending(observedAt).Single();
+        Require(evidence.Exit == exit && evidence.NativeReportId == report && evidence.WindowsError == fault,
+            "Recovery created a separate bundle for a matching Windows fault or lost the native report identifier.");
+        CrashEvidenceArchive.Capture(addOns, evidence.OccurredAt, archive, evidence.Exit,
+            windowsError: evidence.WindowsError, nativeReportId: evidence.NativeReportId);
+        var bundle = Directory.GetDirectories(archive).Single();
+        Require(File.Exists(Path.Combine(bundle, report.ToString("D") + ".extra")) &&
+            File.Exists(Path.Combine(bundle, "process-exit.json")) && File.Exists(Path.Combine(bundle, "native-crash.json")) &&
+            !File.Exists(Path.Combine(bundle, unrelated.ToString("D") + ".extra")),
+            "The explicit late native report was omitted or replaced by unrelated metadata.");
+        Console.WriteLine("Passed: recovered an unambiguous late native report for a zero-code ESO exit");
     }
 
     private static void CheckHangAndExitRecords(string root)
