@@ -9,9 +9,6 @@ namespace GeurtsESOBeastUI;
 
 internal static class EsoCrashReporter
 {
-    private const string EsoFailures = "*[System[(Provider[@Name='Application Error'] and EventID=1000) or " +
-        "(Provider[@Name='Application Hang'] and EventID=1002)] and " +
-        "EventData[Data[@Name='AppName']='eso64.exe' or Data[@Name='AppName']='eso.exe']]";
     private static readonly string Outbox = Path.Combine(UpdaterSettings.DataDirectory, "CrashReports");
     private static readonly string EvidenceRoot = Path.Combine(UpdaterSettings.DataDirectory, "CrashEvidence");
     private static readonly string ClosedSessionRoot = Path.Combine(UpdaterSettings.DataDirectory, "SessionEvidence");
@@ -51,7 +48,8 @@ internal static class EsoCrashReporter
         var closedSessions = new EsoCrashEvidenceQueue();
         var outbox = new EsoCrashOutbox(Outbox, UpdaterSettings.Log);
         var windows = new EsoWindowsEventSubscription(
-            reportFailure => WatchWindowsEvents(account.User, events, hangs, reportFailure), UpdaterSettings.Log);
+            (since, admit, reportFailure) => WatchWindowsEvents(account.User, events, hangs, since, admit, reportFailure),
+            UpdaterSettings.Log);
         CancellationTokenSource? enabled = null;
         var upload = Task.CompletedTask;
         var nextUpload = DateTimeOffset.MinValue;
@@ -232,12 +230,17 @@ internal static class EsoCrashReporter
     }
 
     private static EventLogWatcher? WatchWindowsEvents(SecurityIdentifier? user, ConcurrentQueue<CrashSummary> events,
-        ConcurrentQueue<EsoApplicationHang> hangs, Action<Exception> reportFailure)
+        ConcurrentQueue<EsoApplicationHang> hangs, DateTimeOffset since, Func<long?, DateTimeOffset, bool> admit,
+        Action<Exception> reportFailure)
     {
         EventLogWatcher? watcher = null;
         try
         {
-            watcher = new EventLogWatcher(new EventLogQuery("Application", PathType.LogName, EsoFailures));
+            var filter = $"*[System[TimeCreated[@SystemTime >= '{since.UtcDateTime:O}'] and " +
+                "((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Application Hang'] and EventID=1002))] and " +
+                "EventData[Data[@Name='AppName']='eso64.exe' or Data[@Name='AppName']='eso.exe']]";
+            var query = new EventLogQuery("Application", PathType.LogName, filter);
+            watcher = new EventLogWatcher(query, bookmark: null, readExistingEvents: true);
             watcher.EventRecordWritten += (_, args) =>
             {
                 if (args.EventException is { } failure)
@@ -249,17 +252,22 @@ internal static class EsoCrashReporter
                 try
                 {
                     if (record?.UserId is not { } owner) return;
+                    var created = record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow;
+                    var occurredAt = new DateTimeOffset(created);
                     if (record.Id == 1002)
                     {
                         if ((owner == user || owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
                             && UpdaterSettings.Load().ReportCrashes
-                            && EsoApplicationHang.Read(record.ToXml(), record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow) is { } hang)
+                            && EsoApplicationHang.Read(record.ToXml(), created) is { } hang
+                            && admit(record.RecordId, occurredAt))
                             hangs.Enqueue(hang);
                         return;
                     }
                     if (owner != user) return;
                     var settings = UpdaterSettings.Load();
-                    if (settings.ReportCrashes) events.Enqueue(ReadCrashSummary(record, settings));
+                    if (!settings.ReportCrashes) return;
+                    var summary = ReadCrashSummary(record, occurredAt, settings);
+                    if (admit(record.RecordId, occurredAt)) events.Enqueue(summary);
                 }
                 catch (Exception error)
                 {
@@ -309,12 +317,11 @@ internal static class EsoCrashReporter
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private static CrashSummary ReadCrashSummary(EventRecord record, UpdaterSettings settings)
+    private static CrashSummary ReadCrashSummary(EventRecord record, DateTimeOffset occurredAt, UpdaterSettings settings)
     {
         var data = XDocument.Parse(record.ToXml()).Descendants().Where(element => element.Name.LocalName == "Data")
             .ToDictionary(element => element.Attribute("Name")?.Value ?? "", element => element.Value, StringComparer.Ordinal);
         string? Field(string name) => data.GetValueOrDefault(name);
-        var occurredAt = new DateTimeOffset(record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow);
         return CreateSummary(occurredAt, false, Field("AppVersion"), Field("AppTimeStamp"),
             Field("ModuleName"), Field("ModuleVersion"), Field("ExceptionCode"), Field("FaultingOffset"), settings, Field("AppPath")) with
         {

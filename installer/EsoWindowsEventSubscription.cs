@@ -1,11 +1,16 @@
+using System.Collections.Concurrent;
+
 namespace GeurtsESOBeastUI;
 
-internal sealed class EsoWindowsEventSubscription(Func<Action<Exception>, IDisposable?> subscribe, Action<string> log) : IDisposable
+internal sealed class EsoWindowsEventSubscription(
+    Func<DateTimeOffset, Func<long?, DateTimeOffset, bool>, Action<Exception>, IDisposable?> subscribe, Action<string> log) : IDisposable
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(30);
+    private readonly ConcurrentDictionary<(long Id, DateTimeOffset Timestamp), byte> seenRecords = new();
     private IDisposable? watcher;
     private Exception? failure;
     private DateTimeOffset retryAt;
+    private DateTimeOffset? activeSince;
 
     internal void Poll(DateTimeOffset now)
     {
@@ -16,7 +21,11 @@ internal sealed class EsoWindowsEventSubscription(Func<Action<Exception>, IDispo
         }
         if (watcher is not null || now < retryAt) return;
 
-        watcher = subscribe(error => Interlocked.CompareExchange(ref failure, error, null));
+        activeSince ??= now;
+        var since = activeSince.Value;
+        watcher = subscribe(since,
+            (id, time) => time >= since && (id is null || seenRecords.TryAdd((id.Value, time), 0)),
+            error => Interlocked.CompareExchange(ref failure, error, null));
         var startFailure = Volatile.Read(ref failure);
         if (watcher is null || startFailure is not null)
         {
@@ -48,6 +57,8 @@ internal sealed class EsoWindowsEventSubscription(Func<Action<Exception>, IDispo
     {
         Unsubscribe();
         retryAt = default;
+        activeSince = null;
+        seenRecords.Clear();
     }
 
     public void Dispose() => Stop();

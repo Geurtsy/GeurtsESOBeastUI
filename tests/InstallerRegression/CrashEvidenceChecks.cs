@@ -145,9 +145,13 @@ internal static class CrashEvidenceChecks
         var attempts = 0;
         var disposed = 0;
         Action<Exception>? report = null;
-        using var subscription = new EsoWindowsEventSubscription(onFailure =>
+        Func<long?, DateTimeOffset, bool>? admit = null;
+        var replaySince = DateTimeOffset.MinValue;
+        using var subscription = new EsoWindowsEventSubscription((since, admitRecord, onFailure) =>
         {
             report = onFailure;
+            replaySince = since;
+            admit = admitRecord;
             attempts++;
             if (attempts == 1)
             {
@@ -166,6 +170,8 @@ internal static class CrashEvidenceChecks
         subscription.Poll(now.AddSeconds(31));
         Require(attempts == 2 && logs.Count == 2 && logs[^1].Contains("resumed", StringComparison.Ordinal),
             "Windows crash monitoring did not resume after the initial failure.");
+        Require(replaySince == now && admit!(42, now.AddSeconds(15)) && !admit(42, now.AddSeconds(15)) &&
+            !admit(12, now.AddSeconds(-1)), "Initial recovery skipped outage events or admitted a duplicate or older record.");
 
         report!(new IOException());
         report!(new IOException());
@@ -178,13 +184,19 @@ internal static class CrashEvidenceChecks
         subscription.Poll(now.AddSeconds(95));
         Require(attempts == 4 && logs.Count == 4 && logs[^1].Contains("resumed", StringComparison.Ordinal),
             "Repeated failures prevented the watcher from resuming Windows crash monitoring.");
+        Require(replaySince == now && admit is not null &&
+            !admit(42, now.AddSeconds(15)) && admit(44, now.AddSeconds(50)) && admit(42, now.AddSeconds(51)),
+            "A reconnect dropped a new record or replayed a record from the active monitoring session.");
 
         report!(new IOException());
         subscription.Stop();
-        subscription.Poll(now.AddSeconds(96));
+        var restarted = now.AddSeconds(96);
+        subscription.Poll(restarted);
         Require(attempts == 5 && disposed == 3 && logs.Count == 4,
             "Disabling and re-enabling crash reporting reused a stale subscription failure.");
-        Console.WriteLine("Passed: retried initial and asynchronous Windows crash subscription failures");
+        Require(replaySince == restarted && admit is not null && !admit(51, now.AddSeconds(95)) && admit(51, restarted),
+            "Re-enabled Windows monitoring tried to replay events from before the new monitoring session.");
+        Console.WriteLine("Passed: replayed Windows crash events across subscription failures without duplicates");
     }
 
     private static void CheckInstalledAddonSnapshot(string root)
