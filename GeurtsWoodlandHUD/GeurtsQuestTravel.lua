@@ -158,6 +158,17 @@ local function FindWorldMapWaypointWayshrine(mapId, x, y)
     return closest, name
 end
 
+local function SelectWaypointMap(mapId, floor)
+    if GetCurrentMapId() ~= mapId then
+        if SetMapToMapId(mapId) == SET_MAP_RESULT_FAILED or GetCurrentMapId() ~= mapId then return false end
+    end
+    if floor and floor > 0 and GetMapFloorInfo() ~= floor then
+        SetMapFloor(floor)
+        return GetMapFloorInfo() == floor
+    end
+    return true
+end
+
 function travel.OpenWaypoint(point)
     if ZO_Dialogs_IsShowingDialog() then return end
     if not CanTravel() or not WORLD_MAP_MANAGER:IsMapChangingAllowed() then
@@ -165,30 +176,40 @@ function travel.OpenWaypoint(point)
         return
     end
     local previousMap, previousFloor = GetCurrentMapId(), GetMapFloorInfo()
+    local selected = not point or (SelectWaypointMap(point.mapId, point.floor)
+        and (not point.tileKey or GetMapTileTexture(1) == point.tileKey))
     local mapId, x, y
-    if point then SetMapToMapId(point.mapId) end
-    -- A waypoint set before a UI reload may only be visible on an enclosing map.
-    for _ = 1, 4 do
-        local waypointX, waypointY = GetMapPlayerWaypoint()
-        if IsMapPoint(waypointX, waypointY) and (waypointX ~= 0 or waypointY ~= 0) then
-            mapId, x, y = GetCurrentMapId(), waypointX, waypointY
-            break
+    if selected then
+        -- A waypoint set before a UI reload may only be visible on an enclosing map.
+        for _ = 1, 4 do
+            local waypointX, waypointY = GetMapPlayerWaypoint()
+            if IsMapPoint(waypointX, waypointY) and (waypointX ~= 0 or waypointY ~= 0) then
+                mapId, x, y = GetCurrentMapId(), waypointX, waypointY
+                break
+            end
+            if GetMapType() == MAPTYPE_WORLD or MapZoomOut() ~= SET_MAP_RESULT_MAP_CHANGED then break end
         end
-        if GetMapType() == MAPTYPE_WORLD or MapZoomOut() ~= SET_MAP_RESULT_MAP_CHANGED then break end
     end
-    local node, name
+    local node, name, lookupFloor
     if mapId then
+        lookupFloor = GetMapFloorInfo()
         if GetMapType() == MAPTYPE_WORLD then
             node, name = FindWorldMapWaypointWayshrine(mapId, x, y)
         else
             node, name = FindNearestWayshrine(mapId, x, y)
         end
     end
-    if GetCurrentMapId() ~= previousMap and SetMapToMapId(previousMap) == SET_MAP_RESULT_FAILED then
+    if not SelectWaypointMap(previousMap, previousFloor) then
+        trace.Event("waypoint-lookup-blocked", "reason", "map-restore-failed", "map", previousMap, "floor", previousFloor or 0)
         CALLBACK_MANAGER:FireCallbacks("OnWorldMapChanged")
         return
     end
-    if previousFloor and previousFloor > 0 and GetMapFloorInfo() ~= previousFloor then SetMapFloor(previousFloor) end
+    if not selected then
+        trace.Event("waypoint-lookup-blocked", "reason", "waypoint-map-unavailable", "map", point.mapId, "floor", point.floor or 0)
+        Alert("ESO could not open the waypoint's map or floor.")
+        return
+    end
+    trace.Event("waypoint-lookup", "map", mapId or 0, "floor", lookupFloor or 0, "node", node or 0)
     if node then
         ConfirmTravel(node, name, nil, ActiveWayshrine())
     elseif mapId then
