@@ -6096,12 +6096,13 @@ function playerLayout:ApplyModeVisibility()
         or not self:ShowsForCombat(settings.cursorCombatVisibility))
     hud.questTracker:SetModeFade(self:PanelHidden("journal") and 0 or exploration)
     local lootFade = 0
-    if locked then
-        lootFade = exploration
-    elseif settings.showLootLog and self:ShowsForCombat(settings.lootCombatVisibility) then
-        lootFade = 1
+    if settings.showLootLog and not self:PanelHidden("loot") then
+        if locked then
+            lootFade = exploration
+        elseif self:ShowsForCombat(settings.lootCombatVisibility) then
+            lootFade = 1
+        end
     end
-    if self:PanelHidden("loot") then lootFade = 0 end
     self.lootLog.panel:SetAlpha(opacity * lootFade)
     self.lootLog:SetVisible(ticking and lootFade > 0)
     self:FadeModeCompass()
