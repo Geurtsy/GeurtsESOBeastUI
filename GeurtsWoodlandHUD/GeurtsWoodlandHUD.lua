@@ -57,7 +57,8 @@ local GROUP_PREVIEW_UPDATE = ADDON .. "GroupAlertPreview"
 local GROUP_PREVIEW_BUTTON = ADDON .. "GroupAlertPreviewButton"
 local PLAYER_ALERT_PREVIEW_UPDATE = ADDON .. "PlayerAlertPreview"
 local PLAYER_ALERT_PREVIEW_BUTTON = ADDON .. "PlayerAlertPreviewButton"
-local indicatorLayout = { width = 360, height = 52, reloadWidth = 94, editWidth = 150, buttonHeight = 22, buttonGap = 10 }
+local indicatorLayout = { width = 410, height = 52, reloadWidth = 94, editWidth = 150, performanceWidth = 126,
+    buttonHeight = 22, buttonGap = 10 }
 indicatorLayout.target = {
     unitTag = "reticleover", upkeepGap = 8, combatTop = 1, padding = 18,
     healthWidth = 142, percentWidth = 37, baseHeight = 50, detailHeight = 18,
@@ -1326,7 +1327,7 @@ function matrix.PositionIndicators()
         physicalWidth = Clamp(editor:Get("upkeepWidth", true, physicalWidth), math.min(215, root:GetWidth() * 0.2), root:GetWidth() * 0.8)
         physicalHeight = Clamp(editor:Get("upkeepHeight", false, physicalHeight), 32, math.max(32, root:GetHeight() * 0.25))
     end
-    local rowWidth = layout.reloadWidth + layout.buttonGap + layout.editWidth
+    local rowWidth = layout.reloadWidth + layout.editWidth + layout.performanceWidth + 2 * layout.buttonGap
     local scale = math.min(preferredScale, physicalHeight / height, physicalWidth / (rowWidth + 20))
     indicators.layoutScale, indicators.preferredScale = scale, preferredScale
     indicators.width, indicators.naturalWidth = physicalWidth / scale, width * preferredScale
@@ -1338,7 +1339,9 @@ function matrix.PositionIndicators()
     local y = (displayHeight - height) / 2
     AnchorControl(indicators.title, TOP, panel, 0, y + 6)
     AnchorControl(indicators.reload, TOPLEFT, panel, x, y + 24)
-    AnchorControl(indicators.edit, TOPLEFT, panel, x + layout.reloadWidth + layout.buttonGap, y + 24)
+    local editX = x + layout.reloadWidth + layout.buttonGap
+    AnchorControl(indicators.edit, TOPLEFT, panel, editX, y + 24)
+    AnchorControl(indicators.performance, TOPLEFT, panel, editX + layout.editWidth + layout.buttonGap, y + 24)
 end
 
 local function AnchorIndicators()
@@ -1923,7 +1926,18 @@ local function CreateIndicators(setOption)
     end, buttonStyle)
     editLabel:SetText("Edit Geurtsy Mode")
 
-    indicators = {control = panel, background = background, title = title, reload = reload, edit = edit}
+    local performanceButton, performanceLabel = CreateHudButton(panel, layout.performanceWidth, layout.buttonHeight, 0, 0, function()
+        local open = SLASH_COMMANDS["/esoperformance"]
+        if open then
+            open()
+        else
+            d("Enable Geurts ESOBeast Performance to open the performance wizard.")
+        end
+    end, buttonStyle)
+    performanceLabel:SetText("Open Performance")
+
+    indicators = {control = panel, background = background, title = title, reload = reload, edit = edit,
+        performance = performanceButton}
     matrix.PositionIndicators()
 end
 
@@ -7811,7 +7825,7 @@ local function RegisterSettings()
             "Show the QuickSlot wheel shortcuts and the selected QuickSlot. Each has its own visibility switch."),
         Checkbox("Party frames", "showGroup", "Show cards for your party members. Your companion has a separate switch."),
         Checkbox("Companion frame", "showCompanion", "Show your companion's card independently of the party.", true),
-        Checkbox("ESO Beast Manager", "showIndicators", "Show Reload UI and Edit Geurtsy Mode when the cursor is active."),
+        Checkbox("ESO Beast Manager", "showIndicators", "Show Reload UI, Edit Geurtsy Mode, and Open Performance when the cursor is active."),
         Checkbox("Target information", "showTargetInfo",
             "Show the Target Info panel. It moves to the top in combat."),
         Checkbox("FPS and Ping monitor", "showPerformanceMonitor", "Show the FPS and Ping monitor on the HUD."),
