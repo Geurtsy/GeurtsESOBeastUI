@@ -2,9 +2,9 @@
 ## Description: Live performance HUD, tuning and dungeon benchmarks with /esoperformance, and detailed Video tooltips.
 ## Author: Geurtsy
 ## APIVersion: 101051 101052
-## Version: 1.5.0
-## AddOnVersion: 150
-## OptionalDependsOn: LibDebugLogger
+## Version: 1.5.1
+## AddOnVersion: 151
+## OptionalDependsOn: GeurtsWoodlandHUD LibDebugLogger
 ## SavedVariables: GeurtsESOBeastPerformanceVerboseLog GeurtsESOBeastPerformanceWizardSaved GeurtsESOBeastPerformanceHudSaved
 
 GeurtsESOBeastLog.lua

@@ -9,39 +9,100 @@ local recommendations = performance.dungeonRecommendations
 local BENCHMARK_RESULTS_UPDATE = ADDON_NAME .. "DungeonResults"
 local wm = WINDOW_MANAGER
 
+local fallbackColors = {
+    text = {0.89, 1, 0.93, 1}, accent = {0.49, 1, 0.65, 1}, muted = {0.58, 0.76, 0.66, 1},
+    notice = {1, 0.89, 0.62, 1}, panel = {0.013, 0.042, 0.029, 0.97},
+    border = {0.17, 0.46, 0.29, 1}, field = {0.01, 0.035, 0.021, 0.98},
+}
+
+local function HudStyle()
+    local hud = GeurtsESOBeast.hud
+    return hud and hud.windowStyle
+end
+
+local function Color(role)
+    local skin = HudStyle()
+    return skin and skin.GetColor(role) or fallbackColors[role]
+end
+
+local function Font(control, size, bold)
+    local skin = HudStyle()
+    if skin then
+        skin.SetFont(control, size, bold)
+    else
+        control:SetFont(string.format("%s|%d|soft-shadow-thin", bold and "$(BOLD_FONT)" or "$(MEDIUM_FONT)", size))
+    end
+end
+
+local function SetColor(control, role)
+    local skin = HudStyle()
+    if skin then skin.SetColor(control, role) else control:SetColor(unpack(Color(role))) end
+end
+
+local function Backdrop(parent, frame)
+    local skin = HudStyle()
+    if skin then
+        skin.CreateBackdrop(parent, frame)
+        return
+    end
+    local background = wm:CreateControl(nil, parent, CT_BACKDROP)
+    background:SetAnchorFill(parent)
+    background:SetEdgeTexture("", 8, 1, 1, 0)
+    background:SetCenterColor(unpack(Color(frame and "panel" or "field")))
+    background:SetEdgeColor(unpack(Color("border")))
+    background:SetDrawLayer(DL_BACKGROUND)
+end
+
 local function At(control, point, parent, relativePoint, x, y)
     control:SetAnchor(point, parent, relativePoint, x, y)
     return control
 end
 
-local function Label(parent, font, role, fallback)
+local function Label(parent, size, bold, role)
     local label = wm:CreateControl(nil, parent, CT_LABEL)
-    local style = performance.themeStyle
-    if style then
-        style:SetFont(label, font)
-        style:SetColor(label, role or "wizardText", fallback or {ZO_NORMAL_TEXT:UnpackRGBA()})
-    else
-        label:SetFont(font)
-        if fallback then label:SetColor(unpack(fallback)) end
-    end
+    Font(label, size, bold)
+    SetColor(label, role or "text")
     label:SetHorizontalAlignment(TEXT_ALIGN_LEFT)
     label:SetVerticalAlignment(TEXT_ALIGN_TOP)
     label:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     return label
 end
 
+local function PaintButton(button)
+    local text, accent, muted = Color("text"), Color("accent"), Color("muted")
+    button:SetNormalFontColor(unpack(text))
+    button:SetMouseOverFontColor(unpack(accent))
+    button:SetPressedFontColor(unpack(accent))
+    button:SetDisabledFontColor(muted[1], muted[2], muted[3], 0.55 * muted[4])
+end
+
 local function Button(parent, text, width, callback)
-    local button = wm:CreateControlFromVirtual(nil, parent, "ZO_DefaultButton")
+    local button = wm:CreateControl(nil, parent, CT_BUTTON)
     button:SetDimensions(width, 30)
+    button:SetMouseEnabled(true)
+    button:EnableMouseButton(MOUSE_BUTTON_INDEX_LEFT, true)
+    button:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    button:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+    button:SetDrawLayer(DL_TEXT)
+    Font(button, 13, true)
+    PaintButton(button)
     button:SetText(text)
-    local style = performance.themeStyle
-    if style then
-        style:SetFont(button, "ZoFontGame")
-        style:SetColor(button, "wizardText", {ZO_NORMAL_TEXT:UnpackRGBA()}, "SetNormalFontColor")
-        style:SetColor(button, "wizardAccent", {ZO_HIGHLIGHT_TEXT:UnpackRGBA()}, "SetMouseOverFontColor")
-    end
-    button:SetHandler("OnClicked", callback)
+    local skin = HudStyle()
+    if skin then skin.StyleButton(button) else Backdrop(button, false) end
+    button:SetHandler("OnClicked", function(_, mouseButton)
+        if mouseButton == MOUSE_BUTTON_INDEX_LEFT then callback() end
+    end)
     return button
+end
+
+local function Divider(parent, left, right, y)
+    local line = wm:CreateControl(nil, parent, CT_BACKDROP)
+    line:SetAnchor(left, parent, left, 24, y)
+    line:SetAnchor(right, parent, right, -24, y)
+    line:SetHeight(1)
+    line:SetDrawLayer(DL_CONTROLS)
+    line:SetCenterColor(unpack(Color("border")))
+    return line
 end
 
 local function CurrentZone()
@@ -169,6 +230,7 @@ local function StartWizard(panelData)
     local function SetButton(button, show, enabled)
         button:SetHidden(not show)
         button:SetEnabled(not not enabled)
+        if show then PaintButton(button) end
     end
 
     local function DungeonResultsText(result)
@@ -340,8 +402,15 @@ local function StartWizard(panelData)
 
         ui.step:SetText(results and (#history > 0 and string.format("Run %d of %d", #history - wizard.runIndex + 1, #history)
             or "Before and after") or string.format("Step %d of %d", page + 1, #settings + 2))
-        local style = performance.themeStyle
-        if style then body = body:gsub("|c86ccaa", style:ColorTag("wizardAccent", {0.525, 0.8, 0.667, 1})) end
+        local accent = Color("accent")
+        body = body:gsub("|c86ccaa", "|c" .. ZO_ColorDef.FloatsToHex(accent[1], accent[2], accent[3], 1))
+        local text, muted = Color("text"), Color("muted")
+        ui.combo:SetNormalColor(unpack(text))
+        ui.combo:SetHighlightedColor(unpack(accent))
+        ui.combo:SetDisabledColor(unpack(muted))
+        local border = Color("border")
+        ui.titleDivider:SetCenterColor(unpack(border))
+        ui.footerDivider:SetCenterColor(unpack(border))
         ui.body:SetText(body)
         ui.footer:SetText(footer)
         ui.notice:SetText(wizard.message or "")
@@ -588,25 +657,17 @@ local function StartWizard(panelData)
         window:SetMouseEnabled(true)
         window:SetHidden(true)
 
-        local background = wm:CreateControl(nil, window, CT_BACKDROP)
-        background:SetAnchorFill(window)
-        background:SetEdgeTexture("", 8, 1, 1, 0)
-        local style = performance.themeStyle
-        if style then
-            style:SetColor(background, "wizardPanel", nil, "SetCenterColor")
-            style:SetColor(background, "wizardBorder", nil, "SetEdgeColor")
-        else
-            background:SetCenterColor(0.025, 0.047, 0.044, 0.98)
-            background:SetEdgeColor(0.29, 0.53, 0.43, 1)
-        end
+        Backdrop(window, true)
+        local titleDivider = Divider(window, TOPLEFT, TOPRIGHT, 72)
+        local footerDivider = Divider(window, BOTTOMLEFT, BOTTOMRIGHT, -173)
 
-        local title = At(Label(window, "ZoFontWinH2"), TOPLEFT, window, TOPLEFT, 24, 18)
+        local title = At(Label(window, 25, true, "accent"), TOPLEFT, window, TOPLEFT, 24, 18)
         title:SetText("ESO Beast Performance")
-        local step = At(Label(window, "ZoFontGame", "wizardAccent", {0.56, 0.79, 0.69, 1}),
+        local step = At(Label(window, 14, false, "muted"),
             TOPLEFT, title, BOTTOMLEFT, 0, 4)
         At(Button(window, "Close", 92, function() SCENE_MANAGER:HideCurrentScene() end),
             TOPRIGHT, window, TOPRIGHT, -20, 16)
-        local heading = At(Label(window, "ZoFontWinH3"), TOPLEFT, window, TOPLEFT, 24, 84)
+        local heading = At(Label(window, 20, true, "accent"), TOPLEFT, window, TOPLEFT, 24, 84)
         heading:SetAnchor(TOPRIGHT, window, TOPRIGHT, -24, 84)
 
         local scroll = wm:CreateControlFromVirtual(ADDON_NAME .. "WizardScroll", window, "ZO_ScrollContainer")
@@ -615,14 +676,14 @@ local function StartWizard(panelData)
         ZO_Scroll_SetUseFadeGradient(scroll, false)
         local contents = scroll:GetNamedChild("ScrollChild")
         contents:SetResizeToFitPadding(0, 8)
-        local body = At(Label(contents, "ZoFontGame"), TOPLEFT, contents, TOPLEFT, 2, 0)
+        local body = At(Label(contents, 15), TOPLEFT, contents, TOPLEFT, 2, 0)
         body:SetWidth(window:GetWidth() - 75)
         body:SetWrapMode(TEXT_WRAP_MODE_TRUNCATE)
 
-        local footer = At(Label(window, "ZoFontGameBold"), BOTTOMLEFT, window, BOTTOMLEFT, 24, -165)
+        local footer = At(Label(window, 15, true), BOTTOMLEFT, window, BOTTOMLEFT, 24, -165)
         footer:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -125)
         footer:SetWrapMode(TEXT_WRAP_MODE_TRUNCATE)
-        local notice = At(Label(window, "ZoFontGame", "wizardNotice", {1, 0.78, 0.44, 1}),
+        local notice = At(Label(window, 14, false, "notice"),
             BOTTOMLEFT, window, BOTTOMLEFT, 24, -63)
         notice:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -40)
 
@@ -630,16 +691,19 @@ local function StartWizard(panelData)
         comboControl:SetDimensions(206, 30)
         At(comboControl, BOTTOMLEFT, window, BOTTOMLEFT, 24, -84)
         local combo = ZO_ComboBox_ObjectFromContainer(comboControl)
+        comboControl:GetNamedChild("BG"):SetHidden(true)
+        Backdrop(comboControl, false)
+        Font(combo, 15)
+        SetColor(comboControl:GetNamedChild("SelectedItemText"), "text")
         combo:SetSortsItems(false)
 
-        local editBackdrop = wm:CreateControlFromVirtual(ADDON_NAME .. "WizardValue", window, "ZO_EditBackdrop")
+        local editBackdrop = wm:CreateControl(ADDON_NAME .. "WizardValue", window, CT_CONTROL)
         editBackdrop:SetDimensions(86, 30)
+        Backdrop(editBackdrop, false)
         At(editBackdrop, BOTTOMLEFT, window, BOTTOMLEFT, 24, -84)
         local edit = wm:CreateControlFromVirtual(ADDON_NAME .. "WizardInput", editBackdrop, "ZO_DefaultEditForBackdrop")
-        if style then
-            style:SetFont(edit, "ZoFontEdit20NoShadow")
-            style:SetColor(edit, "wizardText", {ZO_NORMAL_TEXT:UnpackRGBA()})
-        end
+        Font(edit, 15)
+        SetColor(edit, "text")
         edit:SetMaxInputChars(10)
         edit:SetHandler("OnEnter", StageInput)
         edit:SetHandler("OnEscape", function(control) control:LoseFocus() end)
@@ -712,7 +776,7 @@ local function StartWizard(panelData)
         end)
         ui = { window = window, heading = heading, step = step, body = body, footer = footer, notice = notice,
             scroll = scroll, combo = combo, comboControl = comboControl, edit = edit, editBackdrop = editBackdrop,
-            buttons = buttons }
+            titleDivider = titleDivider, footerDivider = footerDivider, buttons = buttons }
     end
 
     Show = function(page)

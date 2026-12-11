@@ -864,6 +864,32 @@ function matrix.AddButtonHover(control, canHighlight)
     end, handler)
 end
 
+-- Shared chrome for companion windows that use the HUD's palette and typography.
+do
+    local roles = { text = COLORS.text, accent = COLORS.gold, muted = COLORS.muted, notice = COLORS.cooldownText,
+        panel = COLORS.panel, border = COLORS.border, field = COLORS.counterBackground }
+    hud.windowStyle = {
+        GetColor = function(role) return ThemeColor(roles[role]) end,
+        SetColor = function(control, role) SetThemedColor(control, roles[role]) end,
+        SetFont = function(control, size, bold)
+            local font = bold and BOLD or FONT
+            matrix.fonts[control] = {font = font, size = size}
+            SetFontForWidth(control, font, size, 1)
+        end,
+        CreateBackdrop = function(parent, frame)
+            local backdrop = Backdrop(parent, 0, 0, 0, 0, frame and COLORS.panel or COLORS.counterBackground, COLORS.border)
+            backdrop:ClearAnchors()
+            backdrop:SetAnchorFill(parent)
+            if frame then matrix.RoundPanel(backdrop) end
+        end,
+        StyleButton = function(button)
+            matrix.CreateButtonBackdrop(button, button:GetWidth(), button:GetHeight(), {stretch = true})
+            matrix.AddButtonHover(button)
+            button:SetClickSound(HUD_CLICK_SOUND)
+        end,
+    }
+end
+
 local function CreateHudButton(parent, width, height, x, y, onClick, style)
     local button = Control(parent, CT_BUTTON, width, height, x, y)
     button:SetMouseEnabled(true)
