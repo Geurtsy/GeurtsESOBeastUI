@@ -1,3 +1,4 @@
+local GeurtsESOBeast = GeurtsESOBeast
 local hud = GeurtsESOBeast.hud
 local trace = GeurtsESOBeast.log.For("HUD", "QuestTracker")
 hud.questTracker = {}
@@ -32,7 +33,7 @@ if CQuestTracker and CQuestTracker.SetSharedEnvironment and getfenv and setfenv 
     -- Calamath's shared environment is available to Lua chunks during loading.
     local addonEnvironment = getfenv(1)
     CQuestTracker:SetSharedEnvironment()
-    getCalamathTooltip = GetQuestTooltipManager
+    getCalamathTooltip = getfenv(1).GetQuestTooltipManager
     setfenv(1, addonEnvironment)
 end
 

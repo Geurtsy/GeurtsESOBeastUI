@@ -1,3 +1,4 @@
+local GeurtsESOBeast = GeurtsESOBeast
 local hud = GeurtsESOBeast.hud
 local NAME = "GeurtsWoodlandEquipmentRepair"
 local HOVER_ALPHA, PRESS_ALPHA = 0.17, 0.32

@@ -1,3 +1,4 @@
+local GeurtsESOBeast = GeurtsESOBeast
 local hud = GeurtsESOBeast.hud
 local NAME = "GeurtsWoodlandConsumables"
 local ROWS_PER_PAGE = 7

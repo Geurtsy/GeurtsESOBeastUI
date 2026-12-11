@@ -1,6 +1,7 @@
+local GeurtsESOBeast = GeurtsESOBeast
 local hud = GeurtsESOBeast.hud
 local ADDON = "GeurtsWoodlandHUD"
-local DISPLAY_NAME = "Geurts ESO Beast UI"
+hud.displayName = "Geurts ESO Beast UI"
 local HUD_CLICK_SOUND = SOUNDS.GAMEPAD_MENU_FORWARD or SOUNDS.DEFAULT_CLICK or "Click"
 local ATTRIBUTE_TEXTURE = "/GeurtsWoodlandHUD/AttributeBars.dds"
 local PLAYER = "player"
@@ -1365,10 +1366,8 @@ local function AnchorIndicators()
     panel:ClearAnchors()
     if matrix.compass.active then
         panel:SetAnchor(TOP, matrix.compass.panel, BOTTOM, 0, playerLayout.panels:PanelGap())
-    elseif ZO_CompassFrame then
-        panel:SetAnchor(TOP, ZO_CompassFrame, BOTTOM, 0, playerLayout.panels:PanelGap())
     else
-        panel:SetAnchor(TOP, root, TOP, 0, 84)
+        panel:SetAnchor(TOP, ZO_CompassFrame, BOTTOM, 0, playerLayout.panels:PanelGap())
     end
 end
 
@@ -6045,6 +6044,7 @@ local function UpdatePlayer(now, refreshDetails)
         magickaRatio = settings.playerMagickaAlerts and playerLayout.ReadWarningRatio(POWER_MAGICKA)
         staminaRatio = settings.playerStaminaAlerts and playerLayout.ReadWarningRatio(POWER_STAMINA)
     end
+    alertResize.SyncPowerEvents(attributesVisible, resources.showingMount)
     local lowHealth, lowMagicka, lowStamina = playerLayout:LowResources(healthRatio, magickaRatio, staminaRatio)
     playerLayout.resourceWarning:Update(now, lowHealth and healthRatio, lowMagicka and magickaRatio,
         lowStamina and staminaRatio, mode and resources.showingMount, settings.warnMissingFood and indicatorLayout.foodMissing)
@@ -6145,18 +6145,36 @@ function alertResize.Start()
     EVENT_MANAGER:RegisterForUpdate(alertResize.updateName, 0, alertResize.Advance)
 end
 
-function alertResize.OnPowerUpdate(_, _, _, power, current, maximum, effective)
-    if not ticking or not (settings.showAttributes or playerLayout:IsMode()) then return end
-    if power == POWER_MOUNT and resources.showingMount then power = POWER_STAMINA
-    elseif power == POWER_STAMINA and resources.showingMount then return end
-    for _, resource in ipairs(resources.primary) do
-        if power == resource.power then
-            local limit = effective > 0 and effective or maximum
-            alertResize.SetResourceTarget(resource, current, limit, Ratio(current, limit), GetFrameTimeSeconds())
-            alertResize.Start()
-            return
-        end
+function alertResize.WatchPower(power, resource)
+    local namespace = ADDON .. "Power" .. power
+    EVENT_MANAGER:RegisterForEvent(namespace, EVENT_POWER_UPDATE, function(_, _, _, _, current, maximum, effective)
+        local limit = effective > 0 and effective or maximum
+        alertResize.SetResourceTarget(resource, current, limit, Ratio(current, limit), GetFrameTimeSeconds())
+        alertResize.Start()
+    end)
+    EVENT_MANAGER:AddFilterForEvent(namespace, EVENT_POWER_UPDATE,
+        REGISTER_FILTER_UNIT_TAG, PLAYER, REGISTER_FILTER_POWER_TYPE, power)
+end
+
+function alertResize.SyncPowerEvents(attributesVisible, mounted)
+    local previousMovement = alertResize.movementPower
+    local movement = attributesVisible and (mounted and POWER_MOUNT or POWER_STAMINA) or nil
+    if movement == previousMovement then return end
+
+    if previousMovement then
+        EVENT_MANAGER:UnregisterForEvent(ADDON .. "Power" .. previousMovement, EVENT_POWER_UPDATE)
     end
+    if movement then
+        if not previousMovement then
+            alertResize.WatchPower(POWER_MAGICKA, resources.primary[1])
+            alertResize.WatchPower(POWER_HEALTH, resources.primary[2])
+        end
+        alertResize.WatchPower(movement, resources.primary[3])
+    else
+        EVENT_MANAGER:UnregisterForEvent(ADDON .. "Power" .. POWER_MAGICKA, EVENT_POWER_UPDATE)
+        EVENT_MANAGER:UnregisterForEvent(ADDON .. "Power" .. POWER_HEALTH, EVENT_POWER_UPDATE)
+    end
+    alertResize.movementPower = movement
 end
 
 function nativePanels.AddTarget(targets, target)
@@ -6585,6 +6603,7 @@ local function UpdateRunning()
         playerLayout.interaction:UpdateHud(false)
         nativePanels:Update()
         matrix.UpdateCompass()
+        alertResize.SyncPowerEvents(false)
         alertResize.Stop()
         alertResize.ResetResources()
         ClearSkillPresses()
@@ -7236,6 +7255,7 @@ function playerLayout:ReadCompanionAddons()
                     or type(provider) == "table" and provider or _G[id .. "Settings"]
                 if type(provider) == "table" and enabled ~= false then
                     addon.provider = provider
+                    addon.isInternalProvider = companion and companion.settings == provider
                     if type(provider.name) == "string" then addon.name = provider.name end
                     if type(provider.OpenStandalone) == "function" then addon.openStandalone = provider.OpenStandalone end
                     if type(provider.settingsLocation) == "string" then addon.settingsLocation = provider.settingsLocation end
@@ -7260,12 +7280,21 @@ function playerLayout:BuildCompanionSettings(addon)
     if type(addon.description) == "string" and addon.description:match("%S") then
         controls[#controls + 1] = {type = "description", text = addon.description}
     end
-    local ok, options
+    local options
     if provider and type(provider.GetControls) == "function" then
-        ok, options = pcall(provider.GetControls)
-        if not ok then self.trace.Event("companion-settings", addon.id, tostring(options)) end
+        if addon.isInternalProvider then
+            options = provider.GetControls()
+        else
+            -- Third-party providers run here. A provider failure must leave the rest of the HUD settings usable.
+            local ok, result = pcall(provider.GetControls)
+            if ok then
+                options = result
+            else
+                self.trace.Event("companion-settings", addon.id, tostring(result))
+            end
+        end
     end
-    if ok and type(options) == "table" and #options > 0 then
+    if type(options) == "table" and #options > 0 then
         local function AppendControls(destination, settings)
             for _, option in ipairs(settings) do
                 if option.type == "submenu" then
@@ -7461,7 +7490,7 @@ function playerLayout:RegisterSettingsWindow(menu, quickSettings, features, adva
         end
 
         local addons = {name = "Add-ons", controls = {
-            {type = "button", name = DISPLAY_NAME,
+            {type = "button", name = hud.displayName,
                 tooltip = "Open Quick Settings for the main ESO Beast HUD.",
                 func = function() SelectCategory(quickSettings) end},
         }}
@@ -8713,7 +8742,7 @@ local function OnSlashCommand(arguments)
     local command, option = (arguments or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
     if command == "on" or command == "off" then
         SetOption("enabled", command == "on")
-        d(DISPLAY_NAME .. (settings.enabled and " enabled." or " disabled."))
+        d(hud.displayName .. (settings.enabled and " enabled." or " disabled."))
     elseif command == "geurtsy" then
         SetOption("geurtsyMode", not settings.geurtsyMode)
         d("Geurtsy Mode " .. (settings.geurtsyMode and "enabled." or "disabled."))
@@ -8736,9 +8765,9 @@ local function OnSlashCommand(arguments)
     elseif THEMES[command] then
         SetOption("hudTheme", command)
         local names = { matrix = "Matrix", woodland = "Woodland", dark = "Dark Woodland" }
-        d(DISPLAY_NAME .. " theme: " .. names[command])
+        d(hud.displayName .. " theme: " .. names[command])
     elseif not playerLayout:OpenSettings() then
-        d(DISPLAY_NAME .. " commands: /esobeast on, off, geurtsy, edit, debugcombat [on|off], matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
+        d(hud.displayName .. " commands: /esobeast on, off, geurtsy, edit, debugcombat [on|off], matrix, woodland, dark. LibAddonMenu is required for the settings panel.")
     end
 end
 
@@ -8868,12 +8897,6 @@ local function OnLoaded(_, addonName)
             if ticking then Refresh() end
         end
     end)
-    for _, power in ipairs({POWER_HEALTH, POWER_MAGICKA, POWER_STAMINA, POWER_MOUNT}) do
-        local namespace = ADDON .. "Power" .. power
-        EVENT_MANAGER:RegisterForEvent(namespace, EVENT_POWER_UPDATE, alertResize.OnPowerUpdate)
-        EVENT_MANAGER:AddFilterForEvent(namespace, EVENT_POWER_UPDATE,
-            REGISTER_FILTER_UNIT_TAG, PLAYER, REGISTER_FILTER_POWER_TYPE, power)
-    end
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_RETICLE_TARGET_CHANGED, function()
         indicatorLayout.target:Refresh(GetFrameTimeSeconds(), true)
     end)

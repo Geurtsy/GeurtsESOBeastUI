@@ -1,3 +1,4 @@
+local GeurtsESOBeast = GeurtsESOBeast
 local hud = GeurtsESOBeast.hud
 hud.boons = {}
 local boons = hud.boons

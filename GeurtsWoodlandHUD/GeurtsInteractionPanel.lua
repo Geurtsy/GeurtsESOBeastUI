@@ -1,3 +1,4 @@
+local GeurtsESOBeast = GeurtsESOBeast
 local hud = GeurtsESOBeast.hud
 local trace = GeurtsESOBeast.log.For("HUD", "Interaction")
 hud.interactionPanel = {}
