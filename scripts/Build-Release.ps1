@@ -76,7 +76,7 @@ $snapshotArchive = New-AddonArchive 'GeurtsBuildSnapshot' "GeurtsBuildSnapshot-$
 
 $performanceVersion = Get-AddonVersion 'GeurtsESOBeastPerformance'
 $performanceArchive = New-AddonArchive 'GeurtsESOBeastPerformance' "GeurtsESOBeastPerformance-$performanceVersion.zip" @(
-    'ComputerProfile.lua', 'GeurtsESOBeastPerformance.txt', 'GeurtsESOBeastLog.lua', 'GeurtsESOBeastPerformance.lua',
+    'ComputerProfile.lua', 'DungeonBenchmark.lua', 'DungeonRecommendations.lua', 'GeurtsESOBeastPerformance.txt', 'GeurtsESOBeastLog.lua', 'GeurtsESOBeastPerformance.lua',
     'PerformanceGraphs.lua', 'PerformanceOverlay.lua', 'PerformanceTuning.lua', 'PerformanceWizard.lua', 'VideoSettings.lua'
 ) @(
     "Geurts ESOBeast Performance $performanceVersion"
@@ -85,6 +85,7 @@ $performanceArchive = New-AddonArchive 'GeurtsESOBeastPerformance' "GeurtsESOBea
     'The full HUD graphs the last 60 seconds of frame time, latency, and the Lua heap. Add-on pool and script CPU counters appear where ESO exposes them.'
     'To add a static hardware inventory to the full HUD, fill in the optional fields in ComputerProfile.lua.'
     'Review each setting and apply the planned changes. Use Undo last apply on the review page to restore your previous values.'
+    'Open Dungeon benchmarks to set a target, capture a baseline, compare matching runs, and stage one recommended setting change at a time.'
     'Measure before and after in the same place with the same camera angle. Native Video settings retain their detailed tooltips.'
 )
 

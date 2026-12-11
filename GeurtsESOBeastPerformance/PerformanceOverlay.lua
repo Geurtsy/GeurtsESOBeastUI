@@ -1,4 +1,5 @@
 local performance = GeurtsESOBeast.performance
+local benchmark = performance.dungeonBenchmark
 local tuning = performance.tuning
 local wm = WINDOW_MANAGER
 local NAME = "GeurtsESOBeastPerformanceHud"
@@ -109,6 +110,7 @@ local function StartOverlay(panelData)
     if IsConsoleUI() then return end
 
     local prefs = ZO_SavedVars:NewAccountWide("GeurtsESOBeastPerformanceHudSaved", 1, nil, { mode = "full" })
+    local mode, dungeonMeters = prefs.mode, false
     local sampler = CreateSampler()
     local panel = wm:CreateTopLevelWindow(NAME)
     panel:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, LEFT, TOP)
@@ -222,16 +224,18 @@ local function StartOverlay(panelData)
 
     local function RefreshReadout(now)
         local ping = GetLatency()
+        benchmark:SampleLatency(ping)
         headline:SetText(string.format("%.0f FPS    %d ms ping%s", GetFramerate(), ping,
             focused and "" or "  ·  Background"))
         local avg, p95, p99, worst, slow, hitches, count = sampler.Read()
         if avg then
-            stats:SetText(string.format("15s avg %.1f FPS  ·  p95 %s / p99 %s ms\nWorst %.1f ms  ·  %d slow (>33 ms)  ·  %d hitches (>50 ms)\n%d frames sampled",
-                avg, FormatPercentile(p95), FormatPercentile(p99), worst, slow, hitches, count))
+            stats:SetText(string.format("15s avg %.1f FPS  ·  p95 %s / p99 %s ms\nWorst %.1f ms  ·  %d slow (>33 ms)  ·  %d hitches (>50 ms)\n%s",
+                avg, FormatPercentile(p95), FormatPercentile(p99), worst, slow, hitches,
+                benchmark:Status() or string.format("%d frames sampled", count)))
         else
-            stats:SetText("Sampling frame times…")
+            stats:SetText(benchmark:Status() or "Sampling frame times…")
         end
-        if prefs.mode == "full" then
+        if mode == "full" then
             graphs.Sample(now, avg, p95 and math.min(p95, LAST_BIN - 1) * BIN_WIDTH_MS,
                 p99 and math.min(p99, LAST_BIN - 1) * BIN_WIDTH_MS, ping)
         end
@@ -244,34 +248,43 @@ local function StartOverlay(panelData)
             skipFrame = false
         elseif frameMs > 0 then
             sampler.Add(now, frameMs)
+            benchmark:Sample(now, frameMs)
         end
         if now >= nextRead then
             nextRead = now + 500
             RefreshReadout(now)
             RefreshAnchor()
         end
-        if prefs.mode == "full" and now >= nextClientRead then
+        if mode == "full" and now >= nextClientRead then
             nextClientRead = now + 3000
             RefreshClient()
         end
     end
 
     local function RefreshDisplay()
-        local full = prefs.mode == "full"
+        mode = dungeonMeters and "full" or prefs.mode
+        local full = mode == "full"
         graphs.control:SetHidden(not full)
         client:SetHidden(not full)
         hardwareHeading:SetHidden(not full or not computerText)
         hardware:SetHidden(not full or not computerText)
         panel:SetHeight(full and (computerText and (clientTop + 93 + computerRows * 20) or clientTop + 59) or 110)
-        if shown and prefs.mode ~= "off" then RefreshAnchor() end
-        panel:SetHidden(not shown or prefs.mode == "off")
-        local active = shown and prefs.mode ~= "off"
+        if shown and mode ~= "off" then RefreshAnchor() end
+        panel:SetHidden(not shown or mode == "off")
+        local active = shown and mode ~= "off"
         panel:SetHandler("OnUpdate", active and OnUpdate or nil)
     end
 
     local function ResetSample()
         sampler.Reset()
         nextRead, nextClientRead, skipFrame = 0, 0, true
+    end
+
+    function performance.SetDungeonMeters(enabled)
+        dungeonMeters = enabled
+        ResetSample()
+        graphs.Reset()
+        RefreshDisplay()
     end
 
     local fragment = ZO_HUDFadeSceneFragment:New(panel)

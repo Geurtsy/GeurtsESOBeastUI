@@ -4,6 +4,9 @@ local BENCHMARK_MS = 15000
 local WARMUP_MS = 1000
 local performance = GeurtsESOBeast.performance
 local tuning = performance.tuning
+local benchmark = performance.dungeonBenchmark
+local recommendations = performance.dungeonRecommendations
+local BENCHMARK_RESULTS_UPDATE = ADDON_NAME .. "DungeonResults"
 local wm = WINDOW_MANAGER
 
 local function At(control, point, parent, relativePoint, x, y)
@@ -11,9 +14,16 @@ local function At(control, point, parent, relativePoint, x, y)
     return control
 end
 
-local function Label(parent, font)
+local function Label(parent, font, role, fallback)
     local label = wm:CreateControl(nil, parent, CT_LABEL)
-    label:SetFont(font)
+    local style = performance.themeStyle
+    if style then
+        style:SetFont(label, font)
+        style:SetColor(label, role or "wizardText", fallback or {ZO_NORMAL_TEXT:UnpackRGBA()})
+    else
+        label:SetFont(font)
+        if fallback then label:SetColor(unpack(fallback)) end
+    end
     label:SetHorizontalAlignment(TEXT_ALIGN_LEFT)
     label:SetVerticalAlignment(TEXT_ALIGN_TOP)
     label:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
@@ -24,6 +34,12 @@ local function Button(parent, text, width, callback)
     local button = wm:CreateControlFromVirtual(nil, parent, "ZO_DefaultButton")
     button:SetDimensions(width, 30)
     button:SetText(text)
+    local style = performance.themeStyle
+    if style then
+        style:SetFont(button, "ZoFontGame")
+        style:SetColor(button, "wizardText", {ZO_NORMAL_TEXT:UnpackRGBA()}, "SetNormalFontColor")
+        style:SetColor(button, "wizardAccent", {ZO_HIGHLIGHT_TEXT:UnpackRGBA()}, "SetMouseOverFontColor")
+    end
     button:SetHandler("OnClicked", callback)
     return button
 end
@@ -47,10 +63,61 @@ end
 
 local function StartWizard(panelData)
     if IsConsoleUI() then return end
-    local saved = ZO_SavedVars:NewAccountWide("GeurtsESOBeastPerformanceWizardSaved", 1, nil, { undo = {} })
+    local saved = ZO_SavedVars:NewAccountWide("GeurtsESOBeastPerformanceWizardSaved", 1, nil,
+        { undo = {}, dungeonRuns = {}, dungeonTargetFps = 60 })
     local settings = tuning.CreateSettings(panelData)
-    local wizard = { page = 0, draft = {}, originals = {}, undo = type(saved.undo) == "table" and saved.undo or {} }
-    local ui
+    local history = type(saved.dungeonRuns) == "table" and saved.dungeonRuns or {}
+    if #history == 0 and type(saved.dungeonResult) == "table" then
+        history[1] = saved.dungeonResult
+    end
+    saved.dungeonRuns = history
+    saved.dungeonTargetFps = recommendations.Target(saved.dungeonTargetFps)
+    local wizard = { page = 0, draft = {}, originals = {}, restartPending = {},
+        undo = type(saved.undo) == "table" and saved.undo or {}, runIndex = 1 }
+    local reviewPage, resultsPage = #settings + 1, #settings + 2
+    local ui, Show
+
+    local extraVideoSettings = {
+        "FULLSCREEN", "ACTIVE_DISPLAY", "RESOLUTION", "ANTIALIASING_TYPE", "DLSS_MODE", "FSR_MODE",
+        "CHARACTER_RESOLUTION", "SHOW_ADDITIONAL_ALLY_EFFECTS", "VFX_SELF_INTENSITY", "VFX_FRIENDLY_INTENSITY",
+        "VFX_ENEMY_INTENSITY",
+    }
+    local graphics = panelData and panelData[SETTING_TYPE_GRAPHICS] or {}
+    local function CaptureDungeonSettings(withDetails)
+        local snapshot = CaptureSettings(settings)
+        local values = withDetails and {} or nil
+        if values then
+            for _, setting in ipairs(settings) do
+                local restart = wizard.restartPending[setting.key] and " (restart pending)" or ""
+                values[#values + 1] = setting.name .. ": " .. tuning.FormatValue(setting, snapshot[setting.key]) .. restart
+            end
+        end
+        for _, suffix in ipairs(extraVideoSettings) do
+            local key = "GRAPHICS_SETTING_" .. suffix
+            local id = _G[key]
+            local data = graphics[id]
+            if data and data.exists ~= false and (type(data.exists) ~= "function" or data.exists()) then
+                local value = GetSetting(SETTING_TYPE_GRAPHICS, id)
+                if value and value ~= "" then
+                    snapshot[key] = value
+                    if values then
+                        local numeric = tonumber(value)
+                        if numeric and data.valueStringPrefix then
+                            value = GetString(data.valueStringPrefix, numeric)
+                        elseif numeric and data.controlType == OPTIONS_CHECKBOX then
+                            value = GetString(numeric == 1 and SI_CHECK_BUTTON_ON or SI_CHECK_BUTTON_OFF)
+                        end
+                        values[#values + 1] = GetString(data.text) .. ": " .. value
+                    end
+                end
+            end
+        end
+        if not values then return snapshot end
+        local presetData = graphics[GRAPHICS_SETTING_PRESETS]
+        local preset = presetData and tonumber(GetSetting(SETTING_TYPE_GRAPHICS, GRAPHICS_SETTING_PRESETS))
+        local presetName = preset and GetString(presetData.valueStringPrefix, preset)
+        return snapshot, table.concat(values, "\n"), presetName, next(wizard.restartPending) ~= nil
+    end
 
     local function GetPlan(restoring)
         local plan = {}
@@ -104,14 +171,82 @@ local function StartWizard(panelData)
         button:SetEnabled(not not enabled)
     end
 
+    local function DungeonResultsText(result)
+        if not result then
+            return "Choose an FPS target and start a dungeon benchmark. For a highest-quality baseline, select ESO's highest Graphics Quality preset in Settings > Video and apply it before starting. You can also start with your current settings.\n\n"
+                .. "Repeat the same dungeon and difficulty with a similar group and route. For manually finished tests, stop at the same point each time."
+        end
+        local status = ({ complete = "Dungeon complete", left = "Left dungeon · partial run",
+            manual = "Finished manually" })[result.reason] or "Run saved"
+        local lines = {
+            result.name .. " · " .. (result.veteran and "Veteran" or "Normal"),
+            status,
+            string.format("Elapsed %dm %02ds  ·  %.1fs measured  ·  %d frames",
+                math.floor(result.duration / 60), math.floor(result.duration % 60), result.measured, result.frames),
+        }
+        if result.preset then lines[#lines + 1] = "Video preset: " .. result.preset end
+        if result.baseline then lines[#lines + 1] = "Marked as baseline." end
+        if result.fps then
+            local function FrameTime(value) return value == 1000 and "999+ ms" or string.format("%d ms", value) end
+            lines[#lines + 1] = string.format("%.1f FPS avg  ·  p95 %s  ·  p99 %s",
+                result.fps, FrameTime(result.p95), FrameTime(result.p99))
+            lines[#lines + 1] = string.format("Worst %.1f ms  ·  %d hitches (>50 ms)  ·  %.1f/min",
+                result.longest, result.hitches, 60 * result.hitches / result.measured)
+        else
+            lines[#lines + 1] = "No foreground gameplay frames were captured."
+        end
+        if result.ping then
+            lines[#lines + 1] = string.format("Latency %.0f ms avg  ·  %d ms peak", result.ping, result.peakPing)
+        end
+        if result.settingsChanged then lines[#lines + 1] = "Tracked settings changed during this run." end
+        if result.groupChanged then lines[#lines + 1] = "Group size changed during this run." end
+        if result.focusLost then lines[#lines + 1] = "Background frames were excluded." end
+        local baseline, previous = recommendations.References(history, result)
+        if baseline then
+            local function AddComparison(label, reference)
+                lines[#lines + 1] = string.format("\n|c86ccaa%s|r\nAverage FPS %.1f → %.1f (%+.1f)   ·   p95 %d → %d ms (%+d)",
+                    label, reference.fps, result.fps, result.fps - reference.fps,
+                    reference.p95, result.p95, result.p95 - reference.p95)
+                lines[#lines + 1] = string.format("p99 %d → %d ms (%+d)   ·   Hitches/min %.1f → %.1f", reference.p99,
+                    result.p99, result.p99 - reference.p99, 60 * reference.hitches / reference.measured,
+                    60 * result.hitches / result.measured)
+                for _, setting in ipairs(settings) do
+                    local before, after = reference.snapshot[setting.key], result.snapshot[setting.key]
+                    if not tuning.Equivalent(before, after) then
+                        lines[#lines + 1] = setting.name .. ": " .. tuning.FormatValue(setting, before)
+                            .. " → " .. tuning.FormatValue(setting, after)
+                    end
+                end
+            end
+            AddComparison("Compared with baseline", baseline)
+            if previous ~= baseline then AddComparison("Compared with previous matching run", previous) end
+            lines[#lines + 1] = "Compare similar routes, encounters, and groups when judging a settings change."
+        else
+            lines[#lines + 1] = "\nRepeat this dungeon on the same difficulty with a similar group and route for a before-and-after comparison."
+        end
+        if wizard.runIndex == 1 then
+            local change, reason = recommendations.Recommend(history, result, settings, saved.dungeonTargetFps)
+            lines[#lines + 1] = "\n|c86ccaaNext test|r\n" .. reason
+            if change then
+                local item = change.setting
+                lines[#lines + 1] = item.name .. ": " .. tuning.FormatValue(item, result.snapshot[item.key])
+                    .. " → " .. tuning.FormatValue(item, change.target)
+            end
+        end
+        lines[#lines + 1] = "\n|c86ccaaSettings at dungeon entry|r\n" .. result.settings
+        return table.concat(lines, "\n")
+    end
+
     local function Refresh(keepScroll)
         local page = wizard.page
         local setting = settings[page]
-        local home, review = page == 0, page == #settings + 1
+        local home, review, results = page == 0, page == reviewPage, page == resultsPage
         local plan = GetPlan(false)
         local buttons = ui.buttons
         local body, footer = "", ""
         local hasPlan, measuring = #plan > 0, wizard.sample ~= nil
+        local dungeonStatus, dungeonRunning = benchmark:Status()
+        local lastDungeonResult = history[wizard.runIndex]
         local choices, inputs, canEdit, showUncap
 
         if home then
@@ -120,6 +255,7 @@ local function StartWizard(panelData)
                 .. "|c86ccaaLower load|r\nReduce more visual detail and suggest a 60 FPS foreground cap if the current cap is higher.\n\n"
                 .. "|c86ccaaManual|r\nReview settings with your current values as the starting point.\n\n"
                 .. "Profiles only prepare changes. Review the estimated trade-offs before you apply them. Use ESO’s Video settings for resolution, display mode, DLSS and FSR."
+                .. "\n\nOpen Dungeon benchmarks to choose a target, record runs, and compare settings."
             footer = GetMeasurementText()
         elseif setting then
             local before = wizard.originals[setting.key]
@@ -184,18 +320,28 @@ local function StartWizard(panelData)
                 lines[#lines + 1] = item.name .. "  |c86ccaa" .. tuning.FormatValue(item, change.before)
                     .. " → " .. tuning.FormatValue(item, change.target) .. restart .. "|r\n" .. item.info.performance
             end
-            local results = GetResultsText()
+            local operationResults = GetResultsText()
             body = table.concat(lines, "\n\n")
-            if results ~= "" then
+            if operationResults ~= "" then
                 if body ~= "" then body = body .. "\n\n" end
-                body = body .. "|c86ccaaLast operation|r\n\n" .. results
+                body = body .. "|c86ccaaLast operation|r\n\n" .. operationResults
             elseif body == "" then
                 body = "No changes queued."
             end
-            footer = GetMeasurementText()
+            footer = dungeonStatus or GetMeasurementText()
+            if next(wizard.restartPending) and not dungeonStatus then
+                footer = "Some saved graphics settings need an ESO restart to take effect."
+            end
+        elseif results then
+            ui.heading:SetText("Dungeon benchmarks")
+            body = DungeonResultsText(lastDungeonResult)
+            footer = dungeonStatus or ""
         end
 
-        ui.step:SetText(string.format("Step %d of %d", page + 1, #settings + 2))
+        ui.step:SetText(results and (#history > 0 and string.format("Run %d of %d", #history - wizard.runIndex + 1, #history)
+            or "Before and after") or string.format("Step %d of %d", page + 1, #settings + 2))
+        local style = performance.themeStyle
+        if style then body = body:gsub("|c86ccaa", style:ColorTag("wizardAccent", {0.525, 0.8, 0.667, 1})) end
         ui.body:SetText(body)
         ui.footer:SetText(footer)
         ui.notice:SetText(wizard.message or "")
@@ -206,13 +352,26 @@ local function StartWizard(panelData)
         SetButton(buttons.balanced, home, not measuring and #settings > 0)
         SetButton(buttons.low, home, not measuring and #settings > 0)
         SetButton(buttons.manual, home, not measuring and #settings > 0)
-        SetButton(buttons.undo, review, not measuring and #GetPlan(true) > 0)
-        SetButton(buttons.review, not review and not home, not measuring)
+        SetButton(buttons.undo, review, not measuring and not dungeonStatus and #GetPlan(true) > 0)
+        SetButton(buttons.review, setting ~= nil, not measuring)
         SetButton(buttons.openReview, home, not measuring)
         SetButton(buttons.back, not home, not measuring)
         SetButton(buttons.next, setting ~= nil, not measuring)
-        SetButton(buttons.apply, review, not measuring and hasPlan)
-        SetButton(buttons.measure, review, not measuring)
+        SetButton(buttons.apply, review, not measuring and not dungeonStatus and hasPlan)
+        SetButton(buttons.measure, review, not measuring and not dungeonStatus)
+        SetButton(buttons.dungeon, review or results, not measuring and (dungeonStatus or not hasPlan))
+        buttons.dungeon:SetText(dungeonRunning and "Finish benchmark"
+            or dungeonStatus and "Cancel benchmark" or "Start dungeon benchmark")
+        SetButton(buttons.dungeonResults, home or review, not measuring)
+        SetButton(buttons.dungeonTarget, results, not dungeonStatus)
+        buttons.dungeonTarget:SetText(string.format("Target: %d FPS", saved.dungeonTargetFps))
+        SetButton(buttons.olderRun, results, wizard.runIndex < #history)
+        SetButton(buttons.newerRun, results, wizard.runIndex > 1)
+        SetButton(buttons.markBaseline, results, lastDungeonResult and not lastDungeonResult.baseline
+            and recommendations.IsQualified(lastDungeonResult))
+        local nextChange = results and wizard.runIndex == 1 and lastDungeonResult
+            and recommendations.Recommend(history, lastDungeonResult, settings, saved.dungeonTargetFps)
+        SetButton(buttons.stageDungeon, results, nextChange and not dungeonStatus and not hasPlan)
         buttons.measure:SetText(wizard.appliedSnapshot and "Measure after" or "Measure before")
         SetButton(buttons.stage, inputs, inputs)
         SetButton(buttons.uncap, showUncap, showUncap)
@@ -253,6 +412,18 @@ local function StartWizard(panelData)
             saved.undo = undoOrError
         end
         wizard.results = changes
+        for _, result in ipairs(changes) do
+            local setting = result.setting
+            if setting.data and setting.data.mustRestartToApply and result.actual
+                and not tuning.Equivalent(result.before, result.actual) then
+                local original = wizard.restartPending[setting.key] or result.before
+                if tuning.Equivalent(original, result.actual) then
+                    wizard.restartPending[setting.key] = nil
+                else
+                    wizard.restartPending[setting.key] = original
+                end
+            end
+        end
         wizard.originals = CaptureSettings(settings)
         wizard.draft = {}
 
@@ -341,6 +512,60 @@ local function StartWizard(panelData)
         end)
     end
 
+    local function ReceiveDungeonResult(result)
+        if not result then
+            wizard.message = "Dungeon benchmark canceled before entering a dungeon."
+            Refresh(true)
+            return
+        end
+        saved.dungeonResult = result
+        recommendations.AddRun(history, result)
+        wizard.runIndex = 1
+        if SCENE_MANAGER:GetCurrentSceneName() == SCENE_NAME then
+            Show(resultsPage)
+            return
+        end
+        EVENT_MANAGER:RegisterForUpdate(BENCHMARK_RESULTS_UPDATE, 250, function()
+            local scene = SCENE_MANAGER:GetCurrentSceneName()
+            if IsPlayerActivated() and not IsUnitInCombat("player") and not ZO_Dialogs_IsShowingDialog()
+                and (scene == "hud" or scene == "hudui" or scene == SCENE_NAME) then
+                Show(resultsPage)
+            end
+        end)
+    end
+
+    local function ToggleDungeonBenchmark()
+        if benchmark:Status() then
+            benchmark:Stop()
+            return
+        end
+        if wizard.sample or #GetPlan(false) > 0 or not IsPlayerActivated() or IsUnitInCombat("player") then
+            wizard.message = "Apply your planned changes and start while out of combat."
+            Refresh(true)
+            return
+        end
+        benchmark:Arm(function() return CaptureDungeonSettings(true) end, function(snapshot)
+            local current = CaptureDungeonSettings()
+            return recommendations.SameSettings(snapshot, current)
+        end, ReceiveDungeonResult)
+        SCENE_MANAGER:HideCurrentScene()
+    end
+
+    local function StageDungeonRecommendation()
+        local result = history[1]
+        local change = recommendations.Recommend(history, result, settings, saved.dungeonTargetFps)
+        if not change then return end
+        local current = CaptureDungeonSettings()
+        if not recommendations.SameSettings(result.snapshot, current) then
+            wizard.message = "Video settings changed since this benchmark. Run another test to get a recommendation for the current settings."
+            Refresh(true)
+            return
+        end
+        wizard.originals = CaptureSettings(settings)
+        wizard.draft = { [change.setting.key] = change.target }
+        GoTo(reviewPage)
+    end
+
     local function StageInput()
         local setting = settings[wizard.page]
         local value = tuning.GetInputValue(setting, ui.edit:GetText())
@@ -365,21 +590,27 @@ local function StartWizard(panelData)
 
         local background = wm:CreateControl(nil, window, CT_BACKDROP)
         background:SetAnchorFill(window)
-        background:SetCenterColor(0.025, 0.047, 0.044, 0.98)
         background:SetEdgeTexture("", 8, 1, 1, 0)
-        background:SetEdgeColor(0.29, 0.53, 0.43, 1)
+        local style = performance.themeStyle
+        if style then
+            style:SetColor(background, "wizardPanel", nil, "SetCenterColor")
+            style:SetColor(background, "wizardBorder", nil, "SetEdgeColor")
+        else
+            background:SetCenterColor(0.025, 0.047, 0.044, 0.98)
+            background:SetEdgeColor(0.29, 0.53, 0.43, 1)
+        end
 
         local title = At(Label(window, "ZoFontWinH2"), TOPLEFT, window, TOPLEFT, 24, 18)
         title:SetText("ESO Beast Performance")
-        local step = At(Label(window, "ZoFontGame"), TOPLEFT, title, BOTTOMLEFT, 0, 4)
-        step:SetColor(0.56, 0.79, 0.69, 1)
+        local step = At(Label(window, "ZoFontGame", "wizardAccent", {0.56, 0.79, 0.69, 1}),
+            TOPLEFT, title, BOTTOMLEFT, 0, 4)
         At(Button(window, "Close", 92, function() SCENE_MANAGER:HideCurrentScene() end),
             TOPRIGHT, window, TOPRIGHT, -20, 16)
         local heading = At(Label(window, "ZoFontWinH3"), TOPLEFT, window, TOPLEFT, 24, 84)
         heading:SetAnchor(TOPRIGHT, window, TOPRIGHT, -24, 84)
 
         local scroll = wm:CreateControlFromVirtual(ADDON_NAME .. "WizardScroll", window, "ZO_ScrollContainer")
-        At(scroll, TOPLEFT, window, TOPLEFT, 22, 119)
+        At(scroll, TOPLEFT, heading, BOTTOMLEFT, -2, 6)
         scroll:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, -22, -175)
         ZO_Scroll_SetUseFadeGradient(scroll, false)
         local contents = scroll:GetNamedChild("ScrollChild")
@@ -391,9 +622,9 @@ local function StartWizard(panelData)
         local footer = At(Label(window, "ZoFontGameBold"), BOTTOMLEFT, window, BOTTOMLEFT, 24, -165)
         footer:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -125)
         footer:SetWrapMode(TEXT_WRAP_MODE_TRUNCATE)
-        local notice = At(Label(window, "ZoFontGame"), BOTTOMLEFT, window, BOTTOMLEFT, 24, -61)
-        notice:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -41)
-        notice:SetColor(1, 0.78, 0.44, 1)
+        local notice = At(Label(window, "ZoFontGame", "wizardNotice", {1, 0.78, 0.44, 1}),
+            BOTTOMLEFT, window, BOTTOMLEFT, 24, -63)
+        notice:SetAnchor(BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -40)
 
         local comboControl = wm:CreateControlFromVirtual(ADDON_NAME .. "WizardChoice", window, "ZO_ComboBox")
         comboControl:SetDimensions(206, 30)
@@ -405,6 +636,10 @@ local function StartWizard(panelData)
         editBackdrop:SetDimensions(86, 30)
         At(editBackdrop, BOTTOMLEFT, window, BOTTOMLEFT, 24, -84)
         local edit = wm:CreateControlFromVirtual(ADDON_NAME .. "WizardInput", editBackdrop, "ZO_DefaultEditForBackdrop")
+        if style then
+            style:SetFont(edit, "ZoFontEdit20NoShadow")
+            style:SetColor(edit, "wizardText", {ZO_NORMAL_TEXT:UnpackRGBA()})
+        end
         edit:SetMaxInputChars(10)
         edit:SetHandler("OnEnter", StageInput)
         edit:SetHandler("OnEscape", function(control) control:LoseFocus() end)
@@ -441,6 +676,28 @@ local function StartWizard(panelData)
             BOTTOMRIGHT, buttons.apply, BOTTOMLEFT, -8, 0)
         buttons.measure = At(Button(window, "Measure before", 155, Measure),
             BOTTOMLEFT, window, BOTTOMLEFT, 24, -84)
+        buttons.dungeon = At(Button(window, "Start dungeon benchmark", 186, ToggleDungeonBenchmark),
+            BOTTOMLEFT, buttons.measure, BOTTOMRIGHT, 8, 0)
+        buttons.dungeonResults = At(Button(window, "Dungeon benchmarks", 172, function() Show(resultsPage) end),
+            BOTTOMLEFT, window, BOTTOMLEFT, 120, -12)
+        buttons.dungeonTarget = At(Button(window, "", 155, function()
+            saved.dungeonTargetFps = recommendations.Target(saved.dungeonTargetFps, true)
+            Refresh(true)
+        end), BOTTOMLEFT, window, BOTTOMLEFT, 24, -84)
+        buttons.stageDungeon = At(Button(window, "Stage next change", 154, StageDungeonRecommendation),
+            BOTTOMLEFT, buttons.dungeon, BOTTOMRIGHT, 8, 0)
+        buttons.newerRun = At(Button(window, "Newer run", 100, function()
+            wizard.runIndex = wizard.runIndex - 1
+            GoTo(resultsPage)
+        end), BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -12)
+        buttons.olderRun = At(Button(window, "Older run", 100, function()
+            wizard.runIndex = wizard.runIndex + 1
+            GoTo(resultsPage)
+        end), BOTTOMRIGHT, buttons.newerRun, BOTTOMLEFT, -8, 0)
+        buttons.markBaseline = At(Button(window, "Mark as baseline", 147, function()
+            history[wizard.runIndex].baseline = true
+            Refresh(false)
+        end), BOTTOMLEFT, window, BOTTOMLEFT, 120, -12)
 
         local scene = ZO_Scene:New(SCENE_NAME, SCENE_MANAGER)
         scene:AddFragment(MOUSE_UI_MODE_FRAGMENT)
@@ -458,14 +715,17 @@ local function StartWizard(panelData)
             buttons = buttons }
     end
 
-    SLASH_COMMANDS["/esoperformance"] = function()
+    Show = function(page)
         if not IsPlayerActivated() then return end
         if not ui then CreateWindow() end
+        if page == resultsPage then EVENT_MANAGER:UnregisterForUpdate(BENCHMARK_RESULTS_UPDATE) end
+        if page then GoTo(page) else Refresh() end
         if SCENE_MANAGER:GetCurrentSceneName() ~= SCENE_NAME then
-            Refresh()
             SCENE_MANAGER:Push(SCENE_NAME)
         end
     end
+
+    SLASH_COMMANDS["/esoperformance"] = function() Show() end
 end
 
 performance.StartWizard = StartWizard
