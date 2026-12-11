@@ -222,7 +222,8 @@ local function StartOverlay(panelData)
 
     local function RefreshReadout(now)
         local ping = GetLatency()
-        headline:SetText(string.format("%.0f FPS    %d ms ping", GetFramerate(), ping))
+        headline:SetText(string.format("%.0f FPS    %d ms ping%s", GetFramerate(), ping,
+            focused and "" or "  ·  Background"))
         local avg, p95, p99, worst, slow, hitches, count = sampler.Read()
         if avg then
             stats:SetText(string.format("15s avg %.1f FPS  ·  p95 %s / p99 %s ms\nWorst %.1f ms  ·  %d slow (>33 ms)  ·  %d hitches (>50 ms)\n%d frames sampled",
@@ -265,11 +266,7 @@ local function StartOverlay(panelData)
         if shown and prefs.mode ~= "off" then RefreshAnchor() end
         panel:SetHidden(not shown or prefs.mode == "off")
         local active = shown and prefs.mode ~= "off"
-        panel:SetHandler("OnUpdate", active and focused and OnUpdate or nil)
-        if active and not focused then
-            headline:SetText("Paused while ESO is unfocused")
-            stats:SetText("")
-        end
+        panel:SetHandler("OnUpdate", active and OnUpdate or nil)
     end
 
     local function ResetSample()
@@ -292,8 +289,6 @@ local function StartOverlay(panelData)
 
     EVENT_MANAGER:RegisterForEvent(NAME, EVENT_GAME_FOCUS_CHANGED, function(_, hasFocus)
         focused = hasFocus
-        ResetSample()
-        RefreshDisplay()
     end)
 
     SLASH_COMMANDS["/esoperfhud"] = function(input)
