@@ -515,7 +515,9 @@ local function ApplyTheme()
         control:SetColor(unpack(ThemeColor(color)))
     end
     for backdrop, colors in pairs(themedBackdrops) do
-        matrix.PaintPanel(backdrop, ThemeColor(colors.center), ThemeColor(colors.edge))
+        local center, edge = ThemeColor(colors.center), ThemeColor(colors.edge)
+        if colors.resolve then center, edge = colors.resolve(center, edge) end
+        matrix.PaintPanel(backdrop, center, edge)
     end
     matrix.Apply()
     hud.deathRecap:ApplyTheme()
@@ -876,12 +878,25 @@ do
             matrix.fonts[control] = {font = font, size = size}
             SetFontForWidth(control, font, size, 1)
         end,
-        CreateBackdrop = function(parent, frame)
+        CreateBackdrop = function(parent, frame, resolve)
             local backdrop = Backdrop(parent, 0, 0, 0, 0, frame and COLORS.panel or COLORS.counterBackground, COLORS.border)
             backdrop:ClearAnchors()
             backdrop:SetAnchorFill(parent)
             if frame then matrix.RoundPanel(backdrop) end
+            themedBackdrops[backdrop].resolve = resolve
+            if resolve then
+                local colors = themedBackdrops[backdrop]
+                matrix.PaintPanel(backdrop, resolve(ThemeColor(colors.center), ThemeColor(colors.edge)))
+            end
+            return backdrop
         end,
+        CreateRule = function(parent)
+            local rule = Backdrop(parent, 0, 0, 0, 0, COLORS.border, {0, 0, 0, 0})
+            rule:ClearAnchors()
+            rule:SetInsets(0, 0, 0, 0)
+            return rule
+        end,
+        PaintBackdrop = matrix.PaintPanel,
         StyleButton = function(button)
             matrix.CreateButtonBackdrop(button, button:GetWidth(), button:GetHeight(), {stretch = true})
             matrix.AddButtonHover(button)

@@ -1,15 +1,17 @@
 ## Title: ! Geurts ESOBeast Performance
-## Description: Live performance HUD, tuning and dungeon benchmarks with /esoperformance, and detailed Video tooltips.
+## Description: Live performance HUD, advanced settings, dungeon benchmarks, and detailed Video tooltips. Open with /esoperformance.
 ## Author: Geurtsy
 ## APIVersion: 101051 101052
-## Version: 1.5.1
-## AddOnVersion: 151
+## Version: 1.6.0
+## AddOnVersion: 160
 ## OptionalDependsOn: GeurtsWoodlandHUD LibDebugLogger
 ## SavedVariables: GeurtsESOBeastPerformanceVerboseLog GeurtsESOBeastPerformanceWizardSaved GeurtsESOBeastPerformanceHudSaved
 
 GeurtsESOBeastLog.lua
 VideoSettings.lua
+HiddenPerformanceSettings.lua
 PerformanceTuning.lua
+PerformanceSkin.lua
 ComputerProfile.lua
 PerformanceGraphs.lua
 DungeonBenchmark.lua

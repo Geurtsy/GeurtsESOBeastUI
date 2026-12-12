@@ -9,49 +9,9 @@ local recommendations = performance.dungeonRecommendations
 local BENCHMARK_RESULTS_UPDATE = ADDON_NAME .. "DungeonResults"
 local wm = WINDOW_MANAGER
 
-local fallbackColors = {
-    text = {0.89, 1, 0.93, 1}, accent = {0.49, 1, 0.65, 1}, muted = {0.58, 0.76, 0.66, 1},
-    notice = {1, 0.89, 0.62, 1}, panel = {0.013, 0.042, 0.029, 0.97},
-    border = {0.17, 0.46, 0.29, 1}, field = {0.01, 0.035, 0.021, 0.98},
-}
-
-local function HudStyle()
-    local hud = GeurtsESOBeast.hud
-    return hud and hud.windowStyle
-end
-
-local function Color(role)
-    local skin = HudStyle()
-    return skin and skin.GetColor(role) or fallbackColors[role]
-end
-
-local function Font(control, size, bold)
-    local skin = HudStyle()
-    if skin then
-        skin.SetFont(control, size, bold)
-    else
-        control:SetFont(string.format("%s|%d|soft-shadow-thin", bold and "$(BOLD_FONT)" or "$(MEDIUM_FONT)", size))
-    end
-end
-
-local function SetColor(control, role)
-    local skin = HudStyle()
-    if skin then skin.SetColor(control, role) else control:SetColor(unpack(Color(role))) end
-end
-
-local function Backdrop(parent, frame)
-    local skin = HudStyle()
-    if skin then
-        skin.CreateBackdrop(parent, frame)
-        return
-    end
-    local background = wm:CreateControl(nil, parent, CT_BACKDROP)
-    background:SetAnchorFill(parent)
-    background:SetEdgeTexture("", 8, 1, 1, 0)
-    background:SetCenterColor(unpack(Color(frame and "panel" or "field")))
-    background:SetEdgeColor(unpack(Color("border")))
-    background:SetDrawLayer(DL_BACKGROUND)
-end
+local skin = performance.skin
+local Color, Font, SetColor = skin.Color, skin.Font, skin.SetColor
+local Backdrop = skin.Backdrop
 
 local function At(control, point, parent, relativePoint, x, y)
     control:SetAnchor(point, parent, relativePoint, x, y)
@@ -87,8 +47,8 @@ local function Button(parent, text, width, callback)
     Font(button, 13, true)
     PaintButton(button)
     button:SetText(text)
-    local skin = HudStyle()
-    if skin then skin.StyleButton(button) else Backdrop(button, false) end
+    local hud = skin.HudStyle()
+    if hud then hud.StyleButton(button) else Backdrop(button, false) end
     button:SetHandler("OnClicked", function(_, mouseButton)
         if mouseButton == MOUSE_BUTTON_INDEX_LEFT then callback() end
     end)
@@ -96,7 +56,7 @@ local function Button(parent, text, width, callback)
 end
 
 local function Divider(parent, left, right, y)
-    local line = wm:CreateControl(nil, parent, CT_BACKDROP)
+    local line = skin.Rule(parent)
     line:SetAnchor(left, parent, left, 24, y)
     line:SetAnchor(right, parent, right, -24, y)
     line:SetHeight(1)
@@ -133,10 +93,10 @@ local function StartWizard(panelData)
     end
     saved.dungeonRuns = history
     saved.dungeonTargetFps = recommendations.Target(saved.dungeonTargetFps)
-    local wizard = { page = 0, draft = {}, originals = {}, restartPending = {},
+    local wizard = { page = 1, settingsPage = 1, draft = {}, originals = {}, restartPending = {},
         undo = type(saved.undo) == "table" and saved.undo or {}, runIndex = 1 }
     local reviewPage, resultsPage = #settings + 1, #settings + 2
-    local ui, Show
+    local ui, Show, GoTo
 
     local extraVideoSettings = {
         "FULLSCREEN", "ACTIVE_DISPLAY", "RESOLUTION", "ANTIALIASING_TYPE", "DLSS_MODE", "FSR_MODE",
@@ -149,8 +109,9 @@ local function StartWizard(panelData)
         local values = withDetails and {} or nil
         if values then
             for _, setting in ipairs(settings) do
+                local value = snapshot[setting.key]
                 local restart = wizard.restartPending[setting.key] and " (restart pending)" or ""
-                values[#values + 1] = setting.name .. ": " .. tuning.FormatValue(setting, snapshot[setting.key]) .. restart
+                if value then values[#values + 1] = setting.name .. " · " .. tuning.FormatValue(setting, value) .. restart end
             end
         end
         for _, suffix in ipairs(extraVideoSettings) do
@@ -274,7 +235,7 @@ local function StartWizard(panelData)
                     60 * result.hitches / result.measured)
                 for _, setting in ipairs(settings) do
                     local before, after = reference.snapshot[setting.key], result.snapshot[setting.key]
-                    if not tuning.Equivalent(before, after) then
+                    if before ~= nil and after ~= nil and not tuning.Equivalent(before, after) then
                         lines[#lines + 1] = setting.name .. ": " .. tuning.FormatValue(setting, before)
                             .. " → " .. tuning.FormatValue(setting, after)
                     end
@@ -302,7 +263,7 @@ local function StartWizard(panelData)
     local function Refresh(keepScroll)
         local page = wizard.page
         local setting = settings[page]
-        local home, review, results = page == 0, page == reviewPage, page == resultsPage
+        local review, results = page == reviewPage, page == resultsPage
         local plan = GetPlan(false)
         local buttons = ui.buttons
         local body, footer = "", ""
@@ -311,21 +272,14 @@ local function StartWizard(panelData)
         local lastDungeonResult = history[wizard.runIndex]
         local choices, inputs, canEdit, showUncap
 
-        if home then
-            ui.heading:SetText("Choose a tuning profile")
-            body = "|c86ccaaBalanced|r\nTrim costly shadows, reflections, clutter and distant detail while keeping the foreground cap and render resolution.\n\n"
-                .. "|c86ccaaLower load|r\nReduce more visual detail and suggest a 60 FPS foreground cap if the current cap is higher.\n\n"
-                .. "|c86ccaaManual|r\nReview settings with your current values as the starting point.\n\n"
-                .. "Profiles only prepare changes. Review the estimated trade-offs before you apply them. Use ESO’s Video settings for resolution, display mode, DLSS and FSR."
-                .. "\n\nOpen Dungeon benchmarks to choose a target, record runs, and compare settings."
-            footer = GetMeasurementText()
-        elseif setting then
+        if setting then
             local before = wizard.originals[setting.key]
             local selected = wizard.draft[setting.key] or before
             local editable, reason = tuning.IsEditable(setting)
             canEdit = editable and before ~= nil
             ui.heading:SetText(setting.name)
-            body = (setting.fps and "|c86ccaaAdvanced · client setting|r\n\n" or "|c86ccaaESO Video setting|r\n\n")
+            local category = setting.category or (setting.fps and "Hidden · in-game control" or "ESO Video")
+            body = "|c86ccaa" .. category .. "|r\n\n"
                 .. setting.info.description .. "\n\n|c86ccaaPerformance and trade-offs|r\n" .. setting.info.performance
             if type(setting.info.values) == "string" then
                 body = body .. "\n\n" .. setting.info.values
@@ -343,8 +297,13 @@ local function StartWizard(panelData)
             if setting.data and setting.data.mustRestartToApply then
                 body = body .. "\n\nRestart ESO after applying this setting."
             end
-            if not canEdit then body = body .. "\n\n" .. (reason or "This setting is currently unavailable.") end
-            footer = "Current: " .. tuning.FormatValue(setting, before) .. "     Planned: " .. tuning.FormatValue(setting, selected)
+            if setting.fileOnly then
+                body = body .. "\n\n|c86ccaaConfiguration file|r\nDocuments/Elder Scrolls Online/live/UserSettings.txt (pts for the test server)."
+            elseif not canEdit then
+                body = body .. "\n\n" .. (reason or "The client has not exposed this value.")
+            end
+            footer = "Current · " .. tuning.FormatValue(setting, before)
+            if canEdit then footer = footer .. "     Planned · " .. tuning.FormatValue(setting, selected) end
             if canEdit then
                 choices = tuning.GetChoices(setting)
                 inputs = choices == nil
@@ -358,10 +317,9 @@ local function StartWizard(panelData)
                         local entry = combo:CreateItemEntry(tuning.FormatValue(setting, value), function()
                             wizard.draft[setting.key] = value
                             wizard.message = nil
-                            ui.footer:SetText("Current: " .. tuning.FormatValue(setting, before)
-                                .. "     Planned: " .. tuning.FormatValue(setting, value))
+                            Refresh(true)
                         end)
-                    combo:AddItem(entry, ZO_COMBOBOX_SUPPRESS_UPDATE)
+                        combo:AddItem(entry, ZO_COMBOBOX_SUPPRESS_UPDATE)
                     end
                     combo:UpdateItems()
                     combo:SetSelectedItemText(tuning.FormatValue(setting, selected))
@@ -400,17 +358,25 @@ local function StartWizard(panelData)
             footer = dungeonStatus or ""
         end
 
-        ui.step:SetText(results and (#history > 0 and string.format("Run %d of %d", #history - wizard.runIndex + 1, #history)
-            or "Before and after") or string.format("Step %d of %d", page + 1, #settings + 2))
+        ui.step:SetText(results and #history > 0 and string.format("Run %d of %d", #history - wizard.runIndex + 1, #history) or "")
+        ui.settingPicker:SetHidden(results)
+        ui.picker:SetSelectedItemText(setting and setting.name or "Choose a setting")
+        if ui.showingDungeon ~= results then
+            local y = results and 110 or 148
+            ui.heading:ClearAnchors()
+            ui.heading:SetAnchor(TOPLEFT, ui.window, TOPLEFT, 24, y)
+            ui.heading:SetAnchor(TOPRIGHT, ui.window, TOPRIGHT, -24, y)
+            ui.showingDungeon = results
+        end
         local accent = Color("accent")
-        body = body:gsub("|c86ccaa", "|c" .. ZO_ColorDef.FloatsToHex(accent[1], accent[2], accent[3], 1))
+        body = body:gsub("|c86ccaa", skin.ColorTag("accent"))
         local text, muted = Color("text"), Color("muted")
-        ui.combo:SetNormalColor(unpack(text))
-        ui.combo:SetHighlightedColor(unpack(accent))
-        ui.combo:SetDisabledColor(unpack(muted))
-        local border = Color("border")
-        ui.titleDivider:SetCenterColor(unpack(border))
-        ui.footerDivider:SetCenterColor(unpack(border))
+        for _, combo in ipairs({ ui.combo, ui.picker }) do
+            combo:SetNormalColor(unpack(text))
+            combo:SetHighlightedColor(unpack(accent))
+            combo:SetDisabledColor(unpack(muted))
+            combo:SetSelectedColor(unpack(text))
+        end
         ui.body:SetText(body)
         ui.footer:SetText(footer)
         ui.notice:SetText(wizard.message or "")
@@ -418,20 +384,20 @@ local function StartWizard(panelData)
         ui.editBackdrop:SetHidden(not inputs)
         if not keepScroll then ui.scroll:GetNamedChild("ScrollBar"):SetValue(0) end
 
-        SetButton(buttons.balanced, home, not measuring and #settings > 0)
-        SetButton(buttons.low, home, not measuring and #settings > 0)
-        SetButton(buttons.manual, home, not measuring and #settings > 0)
+        SetButton(buttons.advancedTab, true, not measuring)
+        SetButton(buttons.dungeonTab, true, not measuring)
+        ui.advancedIndicator:SetHidden(results)
+        ui.dungeonIndicator:SetHidden(not results)
+        ui.picker:SetEnabled(not measuring)
         SetButton(buttons.undo, review, not measuring and not dungeonStatus and #GetPlan(true) > 0)
-        SetButton(buttons.review, setting ~= nil, not measuring)
-        SetButton(buttons.openReview, home, not measuring)
-        SetButton(buttons.back, not home, not measuring)
-        SetButton(buttons.next, setting ~= nil, not measuring)
+        buttons.review:SetText(hasPlan and string.format("Review (%d)", #plan) or "Review / undo")
+        SetButton(buttons.review, not results and not review, not measuring)
+        SetButton(buttons.back, review, not measuring)
         SetButton(buttons.apply, review, not measuring and not dungeonStatus and hasPlan)
         SetButton(buttons.measure, review, not measuring and not dungeonStatus)
-        SetButton(buttons.dungeon, review or results, not measuring and (dungeonStatus or not hasPlan))
+        SetButton(buttons.dungeon, results, not measuring and (dungeonStatus or not hasPlan))
         buttons.dungeon:SetText(dungeonRunning and "Finish benchmark"
             or dungeonStatus and "Cancel benchmark" or "Start dungeon benchmark")
-        SetButton(buttons.dungeonResults, home or review, not measuring)
         SetButton(buttons.dungeonTarget, results, not dungeonStatus)
         buttons.dungeonTarget:SetText(string.format("Target: %d FPS", saved.dungeonTargetFps))
         SetButton(buttons.olderRun, results, wizard.runIndex < #history)
@@ -447,24 +413,18 @@ local function StartWizard(panelData)
         SetButton(buttons.keep, setting ~= nil, canEdit)
     end
 
-    local function GoTo(page)
+    GoTo = function(page)
         ui.combo:HideDropdown()
+        ui.picker:HideDropdown()
         ui.edit:LoseFocus()
         wizard.page = page
+        local setting = settings[page]
+        if setting then
+            wizard.settingsPage = page
+            if not wizard.draft[setting.key] then wizard.originals[setting.key] = tuning.Read(setting) end
+        end
         wizard.message = nil
         Refresh()
-    end
-
-    local function SelectProfile(profile)
-        wizard.originals = CaptureSettings(settings)
-        wizard.draft = {}
-        if wizard.appliedSnapshot then
-            wizard.baseline, wizard.after, wizard.appliedSnapshot = nil, nil, nil
-        end
-        for _, setting in ipairs(settings) do
-            wizard.draft[setting.key] = tuning.GetProfileValue(setting, wizard.originals[setting.key], profile)
-        end
-        GoTo(#settings > 0 and 1 or #settings + 1)
     end
 
     local function ChangeSettings(restoring)
@@ -637,6 +597,7 @@ local function StartWizard(panelData)
 
     local function StageInput()
         local setting = settings[wizard.page]
+        if not setting or not tuning.IsEditable(setting) then return end
         local value = tuning.GetInputValue(setting, ui.edit:GetText())
         if value then
             wizard.draft[setting.key] = value
@@ -658,17 +619,33 @@ local function StartWizard(panelData)
         window:SetHidden(true)
 
         Backdrop(window, true)
-        local titleDivider = Divider(window, TOPLEFT, TOPRIGHT, 72)
-        local footerDivider = Divider(window, BOTTOMLEFT, BOTTOMRIGHT, -173)
+        Divider(window, TOPLEFT, TOPRIGHT, 98)
+        Divider(window, BOTTOMLEFT, BOTTOMRIGHT, -173)
 
         local title = At(Label(window, 25, true, "accent"), TOPLEFT, window, TOPLEFT, 24, 18)
         title:SetText("ESO Beast Performance")
-        local step = At(Label(window, 14, false, "muted"),
-            TOPLEFT, title, BOTTOMLEFT, 0, 4)
+        local step = At(Label(window, 14, false, "muted"), TOPRIGHT, window, TOPRIGHT, -24, 109)
         At(Button(window, "Close", 92, function() SCENE_MANAGER:HideCurrentScene() end),
             TOPRIGHT, window, TOPRIGHT, -20, 16)
-        local heading = At(Label(window, 20, true, "accent"), TOPLEFT, window, TOPLEFT, 24, 84)
-        heading:SetAnchor(TOPRIGHT, window, TOPRIGHT, -24, 84)
+        local heading = At(Label(window, 20, true, "accent"), TOPLEFT, window, TOPLEFT, 24, 148)
+        heading:SetAnchor(TOPRIGHT, window, TOPRIGHT, -24, 148)
+
+        local pickerControl = wm:CreateControlFromVirtual(ADDON_NAME .. "SettingPicker", window, "ZO_ComboBox")
+        pickerControl:SetDimensions(math.min(435, window:GetWidth() - 48), 30)
+        At(pickerControl, TOPLEFT, window, TOPLEFT, 24, 107)
+        local picker = ZO_ComboBox_ObjectFromContainer(pickerControl)
+        pickerControl:GetNamedChild("BG"):SetHidden(true)
+        Backdrop(pickerControl, false)
+        Font(picker, 15)
+        SetColor(pickerControl:GetNamedChild("SelectedItemText"), "text")
+        picker:SetSortsItems(false)
+        for page, setting in ipairs(settings) do
+            local targetPage = page
+            local category = setting.category or (setting.fps and "Hidden" or "Video")
+            local entry = picker:CreateItemEntry(category .. " · " .. setting.name, function() GoTo(targetPage) end)
+            picker:AddItem(entry, ZO_COMBOBOX_SUPPRESS_UPDATE)
+        end
+        picker:UpdateItems()
 
         local scroll = wm:CreateControlFromVirtual(ADDON_NAME .. "WizardScroll", window, "ZO_ScrollContainer")
         At(scroll, TOPLEFT, heading, BOTTOMLEFT, -2, 6)
@@ -715,25 +692,30 @@ local function StartWizard(panelData)
             Refresh()
         end), BOTTOMLEFT, window, BOTTOMLEFT, 225, -84)
         buttons.keep = At(Button(window, "Keep current", 125, function()
-            wizard.draft[settings[wizard.page].key] = nil
-            wizard.message = nil
-            Refresh()
+            local setting = settings[wizard.page]
+            wizard.draft[setting.key] = nil
+            GoTo(wizard.page)
         end), BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -84)
 
-        buttons.balanced = At(Button(window, "Balanced", 112, function() SelectProfile("balanced") end),
-            BOTTOMLEFT, window, BOTTOMLEFT, 24, -84)
-        buttons.low = At(Button(window, "Lower load", 122, function() SelectProfile("low") end),
-            BOTTOMLEFT, buttons.balanced, BOTTOMRIGHT, 8, 0)
-        buttons.manual = At(Button(window, "Manual", 104, function() SelectProfile("manual") end),
-            BOTTOMLEFT, buttons.low, BOTTOMRIGHT, 8, 0)
-        buttons.openReview = At(Button(window, "Review / undo", 140, function() GoTo(#settings + 1) end),
-            BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -12)
-        buttons.back = At(Button(window, "Back", 85, function() GoTo(wizard.page - 1) end),
+        buttons.advancedTab = At(Button(window, "Advanced Performance Settings", 246, function()
+            GoTo(wizard.settingsPage)
+        end), TOPLEFT, window, TOPLEFT, 24, 58)
+        buttons.dungeonTab = At(Button(window, "Dungeon Benchmarks", 170, function() Show(resultsPage) end),
+            TOPLEFT, buttons.advancedTab, TOPRIGHT, 8, 0)
+
+        local function TabIndicator(button)
+            local indicator = skin.Rule(button)
+            indicator:SetAnchor(TOPLEFT, button, BOTTOMLEFT, 0, 2)
+            indicator:SetAnchor(TOPRIGHT, button, BOTTOMRIGHT, 0, 2)
+            indicator:SetHeight(3)
+            return indicator
+        end
+        local advancedIndicator, dungeonIndicator = TabIndicator(buttons.advancedTab), TabIndicator(buttons.dungeonTab)
+
+        buttons.back = At(Button(window, "Back to setting", 130, function() GoTo(wizard.settingsPage) end),
             BOTTOMLEFT, window, BOTTOMLEFT, 24, -12)
-        buttons.next = At(Button(window, "Next", 85, function() GoTo(wizard.page + 1) end),
+        buttons.review = At(Button(window, "Review / undo", 142, function() GoTo(reviewPage) end),
             BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -12)
-        buttons.review = At(Button(window, "Review", 108, function() GoTo(#settings + 1) end),
-            BOTTOMRIGHT, buttons.next, BOTTOMLEFT, -8, 0)
         buttons.apply = At(Button(window, "Apply changes", 138, function() ChangeSettings(false) end),
             BOTTOMRIGHT, window, BOTTOMRIGHT, -24, -12)
         buttons.undo = At(Button(window, "Undo last apply", 143, function() ChangeSettings(true) end),
@@ -742,8 +724,6 @@ local function StartWizard(panelData)
             BOTTOMLEFT, window, BOTTOMLEFT, 24, -84)
         buttons.dungeon = At(Button(window, "Start dungeon benchmark", 186, ToggleDungeonBenchmark),
             BOTTOMLEFT, buttons.measure, BOTTOMRIGHT, 8, 0)
-        buttons.dungeonResults = At(Button(window, "Dungeon benchmarks", 172, function() Show(resultsPage) end),
-            BOTTOMLEFT, window, BOTTOMLEFT, 120, -12)
         buttons.dungeonTarget = At(Button(window, "", 155, function()
             saved.dungeonTargetFps = recommendations.Target(saved.dungeonTargetFps, true)
             Refresh(true)
@@ -770,20 +750,26 @@ local function StartWizard(panelData)
         scene:RegisterCallback("StateChange", function(_, state)
             if state == SCENE_HIDING then
                 combo:HideDropdown()
+                picker:HideDropdown()
                 edit:LoseFocus()
                 if wizard.sample then FinishMeasurement("Measurement canceled when the wizard closed.") end
             end
         end)
         ui = { window = window, heading = heading, step = step, body = body, footer = footer, notice = notice,
             scroll = scroll, combo = combo, comboControl = comboControl, edit = edit, editBackdrop = editBackdrop,
-            titleDivider = titleDivider, footerDivider = footerDivider, buttons = buttons }
+            settingPicker = pickerControl, picker = picker, advancedIndicator = advancedIndicator,
+            dungeonIndicator = dungeonIndicator, buttons = buttons }
     end
 
     Show = function(page)
         if not IsPlayerActivated() then return end
         if not ui then CreateWindow() end
         if page == resultsPage then EVENT_MANAGER:UnregisterForUpdate(BENCHMARK_RESULTS_UPDATE) end
-        if page then GoTo(page) else Refresh() end
+        if page then
+            GoTo(page)
+        elseif not wizard.sample then
+            GoTo(wizard.page)
+        end
         if SCENE_MANAGER:GetCurrentSceneName() ~= SCENE_NAME then
             SCENE_MANAGER:Push(SCENE_NAME)
         end

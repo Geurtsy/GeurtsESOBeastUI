@@ -1,4 +1,5 @@
 local performance = GeurtsESOBeast.performance
+local skin = performance.skin
 local HISTORY_SECONDS = 60
 local CHART_HEIGHT = 40
 
@@ -15,11 +16,12 @@ local function Series(key, name, color, unit, decimals)
         format = name .. " %." .. decimals .. "f" .. unit, strokes = {}, visible = 0}
 end
 
-local function Label(root, font, x, y, width)
+local function Label(root, size, bold, role, x, y, width)
     local label = WINDOW_MANAGER:CreateControl(nil, root, CT_LABEL)
     label:SetAnchor(TOPLEFT, root, TOPLEFT, x, y)
     label:SetWidth(width)
-    label:SetFont(font)
+    skin.Font(label, size, bold)
+    skin.SetColor(label, role)
     label:SetMaxLineCount(1)
     label:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     return label
@@ -30,30 +32,26 @@ local function PlotArea(root, x, y, width)
     area:SetAnchor(TOPLEFT, root, TOPLEFT, x, y)
     area:SetDimensions(width, CHART_HEIGHT)
 
-    local background = WINDOW_MANAGER:CreateControl(nil, area, CT_BACKDROP)
-    background:SetAnchorFill(area)
-    background:SetCenterColor(0.06, 0.11, 0.105, 0.97)
-    background:SetDrawLayer(DL_BACKGROUND)
+    skin.Backdrop(area, false)
     for i = 1, 3 do
-        local grid = WINDOW_MANAGER:CreateControl(nil, area, CT_BACKDROP)
-        grid:SetDimensions(width, 1)
-        grid:SetAnchor(TOPLEFT, area, TOPLEFT, 0, i * CHART_HEIGHT / 4)
-        grid:SetCenterColor(0.24, 0.38, 0.33, 0.8)
-        grid:SetDrawLayer(DL_BACKGROUND)
+        local grid = skin.Rule(area)
+        grid:SetHeight(1)
+        grid:SetAnchor(TOPLEFT, area, TOPLEFT, 1, i * CHART_HEIGHT / 4)
+        grid:SetAnchor(TOPRIGHT, area, TOPRIGHT, -1, i * CHART_HEIGHT / 4)
+        grid:SetAlpha(0.55)
         grid:SetDrawLevel(1)
     end
     return area
 end
 
 local function NewChart(root, title, x, y, width, bottomAtZero, series)
-    local caption = Label(root, "ZoFontGameSmall", x, y, width - 58)
+    local caption = Label(root, 12, true, "text", x, y, width - 58)
     caption:SetText(title)
-    local scale = Label(root, "ZoFontGameSmall", x + width - 58, y, 58)
+    local scale = Label(root, 12, false, "muted", x + width - 58, y, 58)
     scale:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
-    scale:SetColor(0.68, 0.76, 0.72, 1)
 
     local area = PlotArea(root, x, y + 18, width)
-    local legend = Label(root, "ZoFontGameSmall", x, y + CHART_HEIGHT + 19, width)
+    local legend = Label(root, 12, false, "text", x, y + CHART_HEIGHT + 19, width)
     return {area = area, width = width, scale = scale, legend = legend, bottomAtZero = bottomAtZero, series = series}
 end
 
@@ -153,7 +151,7 @@ end
 local function CreateGraphs(panel, width)
     local root = WINDOW_MANAGER:CreateControl(nil, panel, CT_CONTROL)
     root:SetDimensions(width, 270)
-    local caption = Label(root, "ZoFontGameBold", 0, 0, width)
+    local caption = Label(root, 14, true, "accent", 0, 0, width)
     caption:SetText("Last 60 seconds")
 
     local performanceWidth = 223

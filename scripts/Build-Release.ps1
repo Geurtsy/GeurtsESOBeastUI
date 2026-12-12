@@ -77,15 +77,16 @@ $snapshotArchive = New-AddonArchive 'GeurtsBuildSnapshot' "GeurtsBuildSnapshot-$
 $performanceVersion = Get-AddonVersion 'GeurtsESOBeastPerformance'
 $performanceArchive = New-AddonArchive 'GeurtsESOBeastPerformance' "GeurtsESOBeastPerformance-$performanceVersion.zip" @(
     'ComputerProfile.lua', 'DungeonBenchmark.lua', 'DungeonRecommendations.lua', 'GeurtsESOBeastPerformance.txt', 'GeurtsESOBeastLog.lua', 'GeurtsESOBeastPerformance.lua',
-    'PerformanceGraphs.lua', 'PerformanceOverlay.lua', 'PerformanceTuning.lua', 'PerformanceWizard.lua', 'VideoSettings.lua'
+    'HiddenPerformanceSettings.lua', 'PerformanceGraphs.lua', 'PerformanceOverlay.lua', 'PerformanceSkin.lua',
+    'PerformanceTuning.lua', 'PerformanceWizard.lua', 'VideoSettings.lua'
 ) @(
     "Geurts ESOBeast Performance $performanceVersion"
-    'Open the wizard with /esoperformance while logged in to ESO on PC.'
+    'Open the Performance window with /esoperformance or Open Performance in ESO Beast Manager on PC.'
     'The live benchmark appears at the top left. Use /esoperfhud full, compact, off, or reset to control it.'
     'The full HUD graphs the last 60 seconds of frame time, latency, and the Lua heap. Add-on pool and script CPU counters appear where ESO exposes them.'
     'To add a static hardware inventory to the full HUD, fill in the optional fields in ComputerProfile.lua.'
-    'Review each setting and apply the planned changes. Use Undo last apply on the review page to restore your previous values.'
-    'Open Dungeon benchmarks to set a target, capture a baseline, compare matching runs, and stage one recommended setting change at a time.'
+    'Use Advanced Performance Settings to select individual controls and review hidden UserSettings.txt keys. Review your changes before applying them. Use Undo last apply to restore the previous values.'
+    'Use Dungeon Benchmarks to set a target, capture a baseline, compare matching runs, and stage one recommended setting change at a time.'
     'Measure before and after in the same place with the same camera angle. Native Video settings retain their detailed tooltips.'
 )
 

@@ -1,6 +1,7 @@
 local performance = GeurtsESOBeast.performance
 local benchmark = performance.dungeonBenchmark
 local tuning = performance.tuning
+local skin = performance.skin
 local wm = WINDOW_MANAGER
 local NAME = "GeurtsESOBeastPerformanceHud"
 local WINDOW_SECONDS = 15
@@ -83,24 +84,25 @@ local function FormatPercentile(bin)
     return bin == LAST_BIN and ">250" or string.format("%.1f", bin * BIN_WIDTH_MS)
 end
 
-local function AddLabel(parent, font, y, color)
+local function AddLabel(parent, size, bold, y, role)
     local label = wm:CreateControl(nil, parent, CT_LABEL)
-    label:SetFont(font)
+    skin.Font(label, size, bold)
     label:SetAnchor(TOPLEFT, parent, TOPLEFT, 12, y)
     label:SetAnchor(TOPRIGHT, parent, TOPRIGHT, -12, y)
     label:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    label:SetColor(color[1], color[2], color[3], 1)
+    skin.SetColor(label, role)
     return label
 end
 
 local function ComputerText()
     local profile = performance.computerProfile
     local rows = {}
+    local caption = skin.ColorTag("muted")
     for _, field in ipairs({ { "cpu", "CPU" }, { "gpu", "GPU" }, { "ram", "RAM" }, { "os", "OS" },
             { "display", "Display" }, { "storage", "Storage" } }) do
         local value = profile[field[1]]
         if type(value) == "string" and value ~= "" then
-            rows[#rows + 1] = "|ca3c6b6" .. field[2] .. "|r  " .. value:gsub("|", "")
+            rows[#rows + 1] = caption .. field[2] .. "|r  " .. value:gsub("|", "")
         end
     end
     return #rows > 0 and table.concat(rows, "\n") or nil, #rows
@@ -119,22 +121,16 @@ local function StartOverlay(panelData)
     panel:SetMouseEnabled(false)
     panel:SetHidden(true)
 
-    local background = wm:CreateControl(nil, panel, CT_BACKDROP)
-    background:SetAnchorFill(panel)
-    background:SetEdgeTexture("", 8, 1, 1, 0)
-    background:SetCenterColor(0.025, 0.047, 0.044, 0.91)
-    background:SetEdgeColor(0.29, 0.53, 0.43, 0.95)
-
-    local mint, white = { 0.62, 0.88, 0.74 }, { 0.91, 0.96, 0.94 }
-    local title = AddLabel(panel, "ZoFontGameBold", 8, mint)
-    local headline = AddLabel(panel, "ZoFontWinH3", 28, white)
-    local stats = AddLabel(panel, "ZoFontGameSmall", 55, white)
+    skin.Backdrop(panel, true)
+    local title = AddLabel(panel, 15, true, 8, "accent")
+    local headline = AddLabel(panel, 21, true, 28, "text")
+    local stats = AddLabel(panel, 13, false, 55, "text")
     local graphs = performance.CreateGraphs(panel, PANEL_WIDTH - 24)
     graphs.control:SetAnchor(TOPLEFT, panel, TOPLEFT, 12, GRAPH_TOP)
     local clientTop = GRAPH_TOP + graphs.height + 8
-    local client = AddLabel(panel, "ZoFontGameSmall", clientTop, white)
-    local hardwareHeading = AddLabel(panel, "ZoFontGameBold", clientTop + 62, mint)
-    local hardware = AddLabel(panel, "ZoFontGameSmall", clientTop + 83, white)
+    local client = AddLabel(panel, 13, false, clientTop, "text")
+    local hardwareHeading = AddLabel(panel, 15, true, clientTop + 62, "accent")
+    local hardware = AddLabel(panel, 13, false, clientTop + 83, "text")
     title:SetText("ESO Beast Performance")
 
     local computerText, computerRows = ComputerText()
@@ -157,6 +153,7 @@ local function StartOverlay(panelData)
     end
 
     local function RefreshClient()
+        if computerRows > 0 then hardware:SetText((ComputerText())) end
         local lines = {}
         local mode = NativeValue(GRAPHICS_SETTING_FULLSCREEN)
         local resolution = NativeValue(GRAPHICS_SETTING_RESOLUTION)
